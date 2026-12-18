@@ -2,9 +2,9 @@
 
 All notable changes to this project are recorded in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No version has been released yet.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-18
 
 ### Added
 
@@ -23,3 +23,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Voice pilot (`deskhawk-pilot`) with two realtime provider backends, tested only against local stand-ins and never connected to a live provider. It asks for consent at a terminal before anything is sent.
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
+
+[0.1.0]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.0
