@@ -1,0 +1,732 @@
+//! `deskhawk`: the engine host, the command line, the skill and the bench.
+//!
+//! One engine host per desktop session (`deskhawk serve`) owns the engine.
+//! Every other command is a short-lived client of it over a per-user named
+//! pipe. With the hidden `--fake` flag the host serves a fake desktop.
+//!
+//! The commands and the skill are the way in for an agent. The cargo feature
+//! `mcp`, which is off by default, adds a second door: `deskhawk mcp`, a
+//! proxy between an MCP client on stdin and stdout and the host (`--fake
+//! mcp` serves the fake desktop in-process). In that mode stdout carries
+//! JSON-RPC lines and nothing else. A build without the feature has no MCP
+//! in it: no such command, no tool list, no instructions.
+
+// The tool replies, and with the `mcp` feature the tool schemas, are large
+// `json!` literals.
+#![recursion_limit = "256"]
+
+mod audit;
+#[cfg(any(windows, unix))]
+mod bench;
+#[cfg(any(windows, unix))]
+mod cli;
+#[cfg(any(windows, unix))]
+mod client;
+mod fake;
+mod format;
+#[cfg(any(windows, unix))]
+mod host;
+#[cfg(windows)]
+mod pipe;
+#[cfg(unix)]
+#[path = "pipe_unix.rs"]
+mod pipe;
+pub mod remote;
+mod server;
+mod shorthand;
+mod skill;
+mod state;
+mod steps;
+mod tools;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use deskhawk_core::Desktop;
+
+const HELP: &str = "\
+live eyes and hands for AI on the desktop
+
+Usage:
+  deskhawk see [--window SEL] [--scope interactive|all|text] [--max N] [--offscreen] [--colors]
+      Print one window as lines of controls. Each control has a ref such as e12.
+  deskhawk windows
+      List the windows, front to back.
+  deskhawk find TEXT [--role ROLE] [--window SEL] [--max N]
+      Search controls by text, in every window unless --window is given.
+  deskhawk act STEP [then STEP]... [--keep-going]
+      Run up to 32 steps and print what each one changed. Steps:
+        click <ref | X,Y> [--right | --middle] [--double | --triple]
+        invoke <ref>          set <ref> <text>        type <text> [--into <ref>]
+        key <chord>           scroll <ref | X,Y> <dy> [<dx>]
+        toggle <ref> [on | off]   select <ref>   expand <ref>   collapse <ref>
+        focus <window>        open <target>           wait <ms>
+        wait-for <condition> [--timeout MS]
+      Example: deskhawk act click e12 then type \"hello world\" --into e31 then key enter
+      --json FILE reads the steps as a JSON array from FILE (- for standard
+      input); --as-json prints the reply as JSON.
+  deskhawk wait <condition> [--timeout MS]
+      Conditions: change | quiet <ms> | element <text> [--role R] [--gone] [--window SEL]
+                  | text <text> [--window SEL] | window <title> [--gone]
+  deskhawk look [<ref> | window <SEL> | region X Y W H | screen] [--out FILE.png [--force]] [--max-px N]
+      Print the rectangle and the main colours. With --out, also save the PNG;
+      a file that is already there is replaced only with --force.
+  deskhawk status
+      Print the engine's state.
+  deskhawk stop [reason]
+      Stop every action at once. Only the person at the PC can resume.
+  deskhawk resume
+      Ask the person at the PC, in a Yes/No box, whether agents may act again.
+  deskhawk serve [--idle-exit-s N] [--shutdown]
+      Run the engine host. The other commands start it when it is not running.
+      --shutdown ends a running host instead; it does not undo a stop.
+  deskhawk skill [--install claude|codex] [--dir PATH] [--force]
+      Print the skill file that teaches an agent these commands, or install it.
+  deskhawk bench [--runs N] [--fixture PATH] [--sizes]
+      Measure calls through the engine host on this PC. Prints numbers only,
+      never a title or other text from the screen. With --fixture it starts
+      that copy of deskhawk-fixture, presses its Add button N times and
+      stops it again. --sizes prints only the sizes, in bytes, of what an
+      agent is shown: the skill and one reply.
+  deskhawk pilot [options...]
+      Start the live pilot, a separate program (deskhawk-pilot) installed next
+      to this one. Every option goes to it unchanged and its exit code is
+      returned; see deskhawk pilot --help.
+  deskhawk --version
+  deskhawk --help
+
+SEL is \"focused\" (the default), a window id such as 0x2a0f1c, or part of a
+window title; see and find also take \"*\" for every window.
+
+Every command that reads or acts takes:
+  --json          print the reply as JSON instead of text (act: --as-json)
+  --client NAME   keep this caller's own position in the list of changes
+
+Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
+3 the engine host cannot be reached, or refuses to run as administrator or root.
+
+Environment:
+  DESKHAWK_CLIENT        Default for --client (otherwise \"cli\").
+  DESKHAWK_STATE_DIR     Folder of the stop record.
+                          Default: {STATE_DIR}
+  DESKHAWK_AUDIT_DIR     Folder of the audit log, or \"off\".
+                          Default: the folder \"audit\" inside that default.
+  DESKHAWK_PIPE          A bare name that replaces the variable part of the host's
+                          pipe or socket name; a host of its own for tests.
+  DESKHAWK_NO_AUTOSTART  Set to 1 and no command starts the host by itself.
+  DESKHAWK_IDLE_EXIT_S   Default for serve --idle-exit-s (otherwise 600; 0 is never).
+  DESKHAWK_DEBUG         Set it to get method names and timings on stderr.
+";
+
+/// What the help adds in a build that has the MCP door.
+#[cfg(feature = "mcp")]
+const HELP_MCP: &str = "
+This build also has the MCP door:
+  deskhawk mcp
+      Serve the Model Context Protocol on stdin and stdout, through the host.
+      Tool results carry the text only; set DESKHAWK_MCP_STRUCTURED to 1 and
+      they also carry structuredContent. bench --sizes also prints the sizes
+      of the tool list and of the server instructions.
+";
+#[cfg(not(feature = "mcp"))]
+const HELP_MCP: &str = "";
+
+/// What `deskhawk mcp` says in a build without the MCP door.
+#[cfg(not(feature = "mcp"))]
+const NO_MCP: &str =
+    "this build has no MCP door; agents use the deskhawk commands, see `deskhawk skill`";
+
+/// The name of the product's own folder.
+pub(crate) const APP_DIR: &str = if cfg!(any(windows, target_os = "macos")) {
+    "DeskHawk"
+} else {
+    "deskhawk"
+};
+
+/// The default state folder, as the help text shows it.
+const STATE_DIR_SHOWN: &str = if cfg!(windows) {
+    "%LOCALAPPDATA%\\DeskHawk"
+} else if cfg!(target_os = "macos") {
+    "~/Library/Application Support/DeskHawk"
+} else {
+    "$XDG_STATE_HOME/deskhawk, or ~/.local/state/deskhawk"
+};
+
+/// The folder that holds the product's own folder: per user, on this machine.
+pub(crate) fn data_home() -> Option<OsString> {
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA");
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|h| {
+            h.join("Library")
+                .join("Application Support")
+                .into_os_string()
+        });
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| home.map(|h| h.join(".local").join("state").into_os_string()))
+}
+
+/// The engine's state folder, as the engine host resolves it:
+/// `DESKHAWK_STATE_DIR` when set, otherwise the product's folder in the
+/// per-user data folder. `None` when neither can be worked out.
+pub fn state_dir() -> Option<PathBuf> {
+    state::dir(false)
+}
+
+/// True when this build can run the real engine.
+pub(crate) const ENGINE_BUILT: bool = cfg!(all(
+    feature = "engine",
+    any(windows, target_os = "macos", target_os = "linux")
+));
+
+pub(crate) const NO_ENGINE: &str = "this build has no desktop engine: it was built without the engine feature, or for a system that has none. \
+     Only the fake desktop works here, for example: deskhawk --fake status";
+
+/// How a command ended when it did not succeed.
+#[derive(Debug)]
+pub(crate) enum Fail {
+    /// The command line is wrong: exit code 2.
+    Usage(String),
+    /// The command ran and failed: exit code 1.
+    Runtime(String),
+    /// The engine host cannot be reached: exit code 3.
+    Unreachable(String),
+}
+
+pub(crate) fn usage(text: impl Into<String>) -> Fail {
+    Fail::Usage(text.into())
+}
+
+/// What a failed command would print.
+pub(crate) fn fail_text(fail: &Fail) -> String {
+    match fail {
+        Fail::Usage(text) | Fail::Runtime(text) | Fail::Unreachable(text) => text.clone(),
+    }
+}
+
+/// Run the command line of this process and exit with its code.
+pub fn main() {
+    let code = match run(std::env::args_os().skip(1).collect()) {
+        Ok(code) => code,
+        Err(Fail::Usage(text)) => {
+            warn(&format!("{text}\nTry: deskhawk --help"));
+            2
+        }
+        Err(Fail::Runtime(text)) => {
+            warn(&text);
+            1
+        }
+        Err(Fail::Unreachable(text)) => {
+            warn(&text);
+            3
+        }
+    };
+    std::process::exit(code);
+}
+
+/// One diagnostic line on stderr. A closed stderr is not an error: `eprintln!`
+/// would panic there.
+pub(crate) fn warn(text: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "deskhawk: {text}");
+}
+
+/// Write to stdout in one piece. A reader that has gone away is not an error.
+pub(crate) fn print(text: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
+/// The options every command shares.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Common {
+    /// The hidden `--fake`: the fake desktop.
+    pub fake: bool,
+    /// Print structured content instead of text.
+    pub json: bool,
+    /// `--client NAME`.
+    pub client: Option<String>,
+    pub help: bool,
+}
+
+impl Common {
+    /// Take one of the shared options. Returns false when `name` is not one.
+    pub fn take(&mut self, name: &str, value: Option<&str>) -> bool {
+        match (name, value) {
+            ("--fake", None) => self.fake = true,
+            ("--json" | "--as-json", None) => self.json = true,
+            ("--help" | "-h", None) => self.help = true,
+            ("--client", Some(v)) => self.client = Some(v.to_string()),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The name of this caller's cursor in the host.
+    pub fn client_name(&self) -> Result<String, Fail> {
+        let name = match &self.client {
+            Some(name) => name.clone(),
+            None => std::env::var("DESKHAWK_CLIENT")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "cli".to_string()),
+        };
+        let ok = (1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+        if ok {
+            Ok(name)
+        } else {
+            Err(usage(
+                "--client: a name is 1 to 64 letters, digits, dots, dashes or underscores, for example --client claude",
+            ))
+        }
+    }
+}
+
+/// Options and positional arguments of one command.
+pub(crate) struct Parsed {
+    pub options: HashMap<&'static str, String>,
+    pub flags: Vec<&'static str>,
+    pub positional: Vec<String>,
+}
+
+impl Parsed {
+    pub fn text(&self, name: &str) -> Option<&str> {
+        self.options.get(name).map(String::as_str)
+    }
+
+    pub fn number(&self, name: &str, min: u64, max: u64) -> Result<Option<u64>, Fail> {
+        match self.text(name) {
+            None => Ok(None),
+            Some(v) => match v.parse::<u64>() {
+                Ok(n) if n >= min => Ok(Some(n.min(max))),
+                _ => Err(usage(format!(
+                    "{name}: must be a whole number of at least {min}, for example {name} {}",
+                    min.max(10)
+                ))),
+            },
+        }
+    }
+}
+
+/// Split a command's arguments. `valued` options take a value, as
+/// `--name value` or `--name=value`; `flags` take none. The shared options
+/// go into `common`. After `--` everything is positional.
+pub(crate) fn parse(
+    command: &str,
+    args: &[String],
+    valued: &[&'static str],
+    flags: &[&'static str],
+    positionals: usize,
+    common: &mut Common,
+) -> Result<Parsed, Fail> {
+    let mut p = Parsed {
+        options: HashMap::new(),
+        flags: Vec::new(),
+        positional: Vec::new(),
+    };
+    let mut it = args.iter();
+    let mut literal = false;
+    while let Some(arg) = it.next() {
+        if literal || !arg.starts_with("--") {
+            if arg == "-h" && !literal {
+                common.help = true;
+                continue;
+            }
+            p.positional.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            literal = true;
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if let Some(known) = valued.iter().copied().find(|k| *k == name) {
+            let value = match inline {
+                Some(v) => v.to_string(),
+                None => it
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| usage(format!("{known} needs a value")))?,
+            };
+            if p.options.insert(known, value).is_some() {
+                return Err(usage(format!("{known} is given twice")));
+            }
+        } else if let Some(known) = flags.iter().copied().find(|k| *k == name) {
+            if inline.is_some() {
+                return Err(usage(format!("{known} takes no value")));
+            }
+            p.flags.push(known);
+        } else if name == "--client" {
+            let value = match inline {
+                Some(v) => v.to_string(),
+                None => it
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| usage("--client needs a value"))?,
+            };
+            common.take("--client", Some(&value));
+        } else if inline.is_some() || !common.take(name, None) {
+            return Err(usage(format!(
+                "{command}: unknown option {}",
+                format::plain(name, 40)
+            )));
+        }
+    }
+    if p.positional.len() > positionals {
+        return Err(usage(match positionals {
+            0 => format!("{command} takes no further arguments"),
+            _ => format!("{command}: too many arguments (put a text of several words in quotes)"),
+        }));
+    }
+    Ok(p)
+}
+
+/// Set to 1 and MCP tool results also carry `structuredContent`.
+#[cfg(feature = "mcp")]
+pub(crate) const MCP_STRUCTURED_VAR: &str = "DESKHAWK_MCP_STRUCTURED";
+
+/// Does this MCP session want `structuredContent` next to the text? Off by
+/// default: it says the same thing a second time, and the model pays twice.
+#[cfg(feature = "mcp")]
+pub(crate) fn mcp_structured() -> bool {
+    std::env::var(MCP_STRUCTURED_VAR).is_ok_and(|v| v == "1")
+}
+
+/// The engine: the fake desktop, or the real one with its guard (the stop
+/// key, and the pause while the person uses the mouse or keyboard).
+pub(crate) fn start_engine(fake: bool) -> Result<Arc<dyn Desktop>, String> {
+    if fake {
+        return Ok(Arc::new(fake::FakeDesktop::new()));
+    }
+    real_engine()
+}
+
+/// The engine of the system this was built for.
+#[cfg(all(
+    feature = "engine",
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+fn real_engine() -> Result<Arc<dyn Desktop>, String> {
+    #[cfg(windows)]
+    let started = deskhawk_win::WinDesktop::start(deskhawk_win::WinConfig::default())
+        .map(|engine| -> Arc<dyn Desktop> { engine });
+    #[cfg(target_os = "macos")]
+    let started = deskhawk_mac::MacDesktop::start(deskhawk_mac::MacConfig::default())
+        .map(|engine| -> Arc<dyn Desktop> { engine });
+    #[cfg(target_os = "linux")]
+    let started = deskhawk_linux::start(deskhawk_linux::LinuxConfig::default());
+    started.map_err(|e| {
+        format!(
+            "cannot start the engine: {}: {}",
+            format::code_word(e.code),
+            e.message
+        )
+    })
+}
+
+#[cfg(not(all(
+    feature = "engine",
+    any(windows, target_os = "macos", target_os = "linux")
+)))]
+fn real_engine() -> Result<Arc<dyn Desktop>, String> {
+    Err(NO_ENGINE.to_string())
+}
+
+fn home_dir() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// `deskhawk skill`: print the skill file, or write it where an agent
+/// looks for skills.
+fn skill_command(rest: &[String], common: &mut Common) -> Result<i32, Fail> {
+    let p = parse(
+        "skill",
+        rest,
+        &["--install", "--dir"],
+        &["--force"],
+        0,
+        common,
+    )?;
+    if common.help {
+        return help();
+    }
+    let place = match (p.text("--install"), p.text("--dir")) {
+        (None, None) => {
+            print(skill::TEXT);
+            return Ok(0);
+        }
+        (Some(_), Some(_)) => {
+            return Err(usage("skill takes one of --install and --dir, not both"))
+        }
+        (Some("claude"), None) => skill::Place::Claude,
+        (Some("codex"), None) => skill::Place::Codex,
+        (Some(_), None) => return Err(usage("--install: must be claude or codex")),
+        (None, Some(dir)) => skill::Place::Dir(PathBuf::from(dir)),
+    };
+    let path = skill::destination(&place, home_dir().as_deref()).map_err(Fail::Runtime)?;
+    let done = skill::install(&path, p.flags.contains(&"--force")).map_err(Fail::Runtime)?;
+    print(&format!(
+        "{} {}\n",
+        match done {
+            skill::Installed::Written => "wrote",
+            skill::Installed::Unchanged => "already up to date:",
+            skill::Installed::Replaced => "replaced",
+        },
+        path.display()
+    ));
+    Ok(0)
+}
+
+pub(crate) fn help() -> Result<i32, Fail> {
+    print(&format!(
+        "deskhawk {}: {}{HELP_MCP}",
+        env!("CARGO_PKG_VERSION"),
+        HELP.replace("{STATE_DIR}", STATE_DIR_SHOWN)
+    ));
+    Ok(0)
+}
+
+fn run(args: Vec<OsString>) -> Result<i32, Fail> {
+    let mut words = Vec::with_capacity(args.len());
+    for arg in args {
+        words.push(
+            arg.into_string()
+                .map_err(|_| usage("an argument is not valid Unicode text"))?,
+        );
+    }
+    // Options before the command.
+    let mut common = Common::default();
+    let mut at = 0;
+    while let Some(word) = words.get(at) {
+        if word == "--version" || word == "-V" {
+            print(&format!("deskhawk {}\n", env!("CARGO_PKG_VERSION")));
+            return Ok(0);
+        }
+        if word == "--client" {
+            let value = words
+                .get(at + 1)
+                .ok_or_else(|| usage("--client needs a value"))?;
+            common.client = Some(value.clone());
+            at += 2;
+        } else if let Some(value) = word.strip_prefix("--client=") {
+            common.client = Some(value.to_string());
+            at += 1;
+        } else if common.take(word, None) {
+            at += 1;
+        } else {
+            break;
+        }
+    }
+    if common.help {
+        return help();
+    }
+    let Some(command) = words.get(at).cloned() else {
+        return Err(usage("no command given"));
+    };
+    let rest = &words[at + 1..];
+    match command.as_str() {
+        #[cfg(feature = "mcp")]
+        "mcp" => {
+            parse("mcp", rest, &[], &[], 0, &mut common)?;
+            if common.help {
+                return help();
+            }
+            if common.fake {
+                // In-process: the fake desktop needs no host, and the
+                // protocol tests keep their meaning.
+                let epoch = std::time::Instant::now();
+                let desktop = start_engine(true).map_err(Fail::Runtime)?;
+                let audit = crate::audit::Audit::from_env(true);
+                let session = tools::Session::new(desktop, audit, epoch);
+                return Ok(server::run(session, mcp_structured()));
+            }
+            hosted(&command, rest, common)
+        }
+        // One line, whatever follows the word: there is nothing to explain
+        // about a door this build does not have.
+        #[cfg(not(feature = "mcp"))]
+        "mcp" => {
+            let _ = writeln!(std::io::stderr().lock(), "{NO_MCP}");
+            Ok(2)
+        }
+        "skill" => skill_command(rest, &mut common),
+        "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
+        | "serve" | "bench" | "pilot" => hosted(&command, rest, common),
+        other => Err(usage(format!(
+            "unknown command: {}",
+            format::plain(other, 40)
+        ))),
+    }
+}
+
+/// The commands that need the engine host or its pipe.
+#[cfg(any(windows, unix))]
+fn hosted(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> {
+    cli::run(command, rest, common)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn hosted(_command: &str, _rest: &[String], common: Common) -> Result<i32, Fail> {
+    if common.help {
+        return help();
+    }
+    Err(usage(NO_ENGINE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn parsed(args: &[&str]) -> Result<(Parsed, Common), String> {
+        let mut common = Common::default();
+        parse(
+            "see",
+            &words(args),
+            &["--window", "--max"],
+            &["--offscreen"],
+            1,
+            &mut common,
+        )
+        .map(|p| (p, common))
+        .map_err(|f| match f {
+            Fail::Usage(t) | Fail::Runtime(t) | Fail::Unreachable(t) => t,
+        })
+    }
+
+    #[test]
+    fn options_values_flags_and_positionals() {
+        let (p, common) =
+            parsed(&["--window", "Save As", "--max=40", "text", "--offscreen"]).unwrap();
+        assert_eq!(p.text("--window"), Some("Save As"));
+        assert_eq!(p.number("--max", 1, 100).ok().flatten(), Some(40));
+        assert_eq!(p.flags, ["--offscreen"]);
+        assert_eq!(p.positional, words(&["text"]));
+        assert_eq!(common, Common::default());
+        // After `--` nothing is an option.
+        let (p, _) = parsed(&["--", "--window"]).unwrap();
+        assert_eq!(p.positional, words(&["--window"]));
+        assert!(p.options.is_empty());
+        // A value may look like an option.
+        assert_eq!(
+            parsed(&["--window", "--max"]).unwrap().0.text("--window"),
+            Some("--max")
+        );
+    }
+
+    #[test]
+    fn the_shared_options_are_taken_anywhere() {
+        let (p, common) =
+            parsed(&["--json", "--window", "x", "--client", "claude", "--fake"]).unwrap();
+        assert_eq!(p.text("--window"), Some("x"));
+        assert_eq!(
+            common,
+            Common {
+                fake: true,
+                json: true,
+                client: Some("claude".into()),
+                help: false
+            }
+        );
+        assert_eq!(common.client_name().ok().as_deref(), Some("claude"));
+        let (_, common) = parsed(&["--client=a.b-c_1", "--help"]).unwrap();
+        assert_eq!(common.client.as_deref(), Some("a.b-c_1"));
+        assert!(common.help);
+        assert!(parsed(&["-h"]).unwrap().1.help);
+        assert_eq!(
+            parsed(&["--client"]).err().unwrap(),
+            "--client needs a value"
+        );
+        for bad in ["two words", "a/b", &"x".repeat(65)] {
+            let common = Common {
+                client: Some(bad.to_string()),
+                ..Common::default()
+            };
+            assert!(matches!(common.client_name(), Err(Fail::Usage(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mistakes_on_the_command_line() {
+        assert_eq!(
+            parsed(&["--window"]).err().unwrap(),
+            "--window needs a value"
+        );
+        assert_eq!(
+            parsed(&["--window", "a", "--window", "b"]).err().unwrap(),
+            "--window is given twice"
+        );
+        assert_eq!(
+            parsed(&["--offscreen=yes"]).err().unwrap(),
+            "--offscreen takes no value"
+        );
+        assert_eq!(
+            parsed(&["--colour"]).err().unwrap(),
+            "see: unknown option --colour"
+        );
+        assert!(parsed(&["one", "two"])
+            .err()
+            .unwrap()
+            .contains("too many arguments"));
+        let (p, _) = parsed(&["--max", "lots"]).unwrap();
+        assert!(
+            matches!(p.number("--max", 1, 100), Err(Fail::Usage(t)) if t.contains("--max: must be a whole number"))
+        );
+        let (p, _) = parsed(&["--max", "0"]).unwrap();
+        assert!(p.number("--max", 1, 100).is_err());
+        let (p, _) = parsed(&["--max", "5000"]).unwrap();
+        assert_eq!(p.number("--max", 1, 100).ok().flatten(), Some(100));
+    }
+
+    #[test]
+    fn unknown_commands_and_missing_commands_are_usage_errors() {
+        for args in [
+            &[][..],
+            &["fly"],
+            &["--fake"],
+            &["--client"],
+            &["--fake", "see", "a", "b"],
+        ] {
+            let os: Vec<OsString> = args.iter().map(OsString::from).collect();
+            assert!(matches!(run(os), Err(Fail::Usage(_))), "{args:?}");
+        }
+        #[cfg(feature = "mcp")]
+        assert!(matches!(
+            run(vec!["--fake".into(), "mcp".into(), "extra".into()]),
+            Err(Fail::Usage(_))
+        ));
+    }
+
+    /// The program people get says nothing of MCP; the build with that door
+    /// adds its own paragraph at the end.
+    #[test]
+    fn the_help_mentions_mcp_only_in_a_build_that_has_it() {
+        let lower = HELP.to_lowercase();
+        assert!(!lower.contains("mcp") && !lower.contains("model context"));
+        assert!(!HELP.contains("--fake"));
+        assert_eq!(HELP_MCP.contains("deskhawk mcp"), cfg!(feature = "mcp"));
+        assert_eq!(HELP_MCP.is_empty(), !cfg!(feature = "mcp"));
+        assert!(!NO_ENGINE.to_lowercase().contains("mcp"));
+    }
+}

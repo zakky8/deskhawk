@@ -1,0 +1,1607 @@
+//! The command line and the engine host, driven the way an agent drives them:
+//! by running the built `deskhawk` binary.
+//!
+//! Every test has its own pipe name (`DESKHAWK_PIPE`) and its own state and
+//! audit folders under `target/`, so no test can reach a real engine host or
+//! write into the person's folders. Every command passes `--fake` (or cannot
+//! start an engine at all), so no test touches the real desktop. A host a
+//! test started is stopped through the handle of that very process; the one
+//! host that a command starts by itself is asked to shut down and, failing
+//! that, stopped by the process id it reported. No test opens the resume
+//! box: with `--fake` the program never shows it.
+//!
+//! Arguments go to the program directly, never through a shell.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+const EXE: &str = env!("CARGO_BIN_EXE_deskhawk");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// True when the real engine is part of this build.
+/// True when the program under test was built with the MCP door.
+const MCP_BUILT: bool = cfg!(feature = "mcp");
+
+const EDITOR: &str = "\
+window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 1
+  e1 button \"Add\" [120,150 80x30] invoke
+  e3 edit \"Name:\" = \"\" [120,200 300x28] focused set
+  e4 checkbox \"Enable extra\" [120,250 160x24] unchecked toggle
+  e5 button \"Extra\" [120,290 80x30] disabled invoke
+  e6 edit \"Secret:\" [120,340 300x28] password set
+    e8 listitem \"Alpha\" [122,392 296x20] select
+    e9 listitem \"Beta\" [122,412 296x20] select";
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// Times differ from run to run: `+0.03s` becomes `+T` and `34 ms)` becomes
+/// `N ms)`.
+fn untimed(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            let mut words: Vec<String> = line.split(' ').map(String::from).collect();
+            for i in 0..words.len() {
+                let w = &words[i];
+                let is_delta = w.starts_with('+')
+                    && w.ends_with('s')
+                    && w[1..w.len() - 1].parse::<f64>().is_ok();
+                let is_ms = w.parse::<u64>().is_ok()
+                    && words.get(i + 1).is_some_and(|n| n == "ms)" || n == "ms):");
+                if is_delta {
+                    words[i] = "+T".into();
+                } else if is_ms {
+                    words[i] = "N".into();
+                }
+            }
+            words.join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One test's own world: a pipe name, a folder under `target/tmp`, and the
+/// hosts it started.
+struct Bed {
+    pipe: String,
+    dir: PathBuf,
+    hosts: Vec<Child>,
+    /// The process id of a host that a command started by itself.
+    autostarted: Option<u32>,
+}
+
+impl Bed {
+    fn new(tag: &str) -> Self {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("deskhawk-pipe-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a folder under target/tmp");
+        assert!(
+            dir.components().any(|c| c.as_os_str() == "target"),
+            "{dir:?} is not under target/"
+        );
+        Self {
+            pipe: format!("test-{}-{n}-{tag}", std::process::id()),
+            dir,
+            hosts: Vec::new(),
+            autostarted: None,
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.join("state")
+    }
+
+    fn audit(&self) -> PathBuf {
+        self.dir.join("audit")
+    }
+
+    /// The program with this test's environment. No command starts a host by
+    /// itself unless the test takes `DESKHAWK_NO_AUTOSTART` away again.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(EXE);
+        command
+            .args(args)
+            .env("DESKHAWK_PIPE", &self.pipe)
+            .env("DESKHAWK_STATE_DIR", self.state())
+            .env("DESKHAWK_AUDIT_DIR", self.audit())
+            .env("DESKHAWK_NO_AUTOSTART", "1")
+            .env("DESKHAWK_IDLE_EXIT_S", "120")
+            .env_remove("DESKHAWK_DEBUG")
+            .env_remove("DESKHAWK_CLIENT")
+            .env_remove("DESKHAWK_MCP_STRUCTURED")
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Run a command to its end. Returns the exit code, stdout and stderr.
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        finish(self.command(args).output().expect("the program runs"))
+    }
+
+    /// Run a command with this text on its standard input.
+    fn run_with_input(&self, args: &[&str], input: &str) -> (i32, String, String) {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the program starts");
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(input.as_bytes())
+            .expect("the program reads its input");
+        finish(child.wait_with_output().expect("the program ends"))
+    }
+
+    /// Start `deskhawk --fake serve` and wait until it answers. Returns its
+    /// process id.
+    fn start_host(&mut self, extra: &[&str]) -> u32 {
+        let mut args = vec!["--fake", "serve"];
+        args.extend_from_slice(extra);
+        let child = self
+            .command(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the host starts");
+        let pid = child.id();
+        self.hosts.push(child);
+        let begun = Instant::now();
+        loop {
+            let (code, out, err) = self.run(&["--fake", "status", "--json", "--client", "probe"]);
+            if code == 0 {
+                assert_eq!(json_of(&out)["host_pid"], pid, "another host answered");
+                return pid;
+            }
+            assert!(
+                begun.elapsed() < Duration::from_secs(15),
+                "the host did not come up: {err}"
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    /// Stop the newest host this test started, through its own handle.
+    fn kill_host(&mut self) {
+        let mut host = self.hosts.pop().expect("a host to stop");
+        let _ = host.kill();
+        let _ = host.wait();
+    }
+
+    /// Wait for the newest host this test started to end by itself.
+    fn host_exit(&mut self, within: Duration) -> Option<i32> {
+        let host = self.hosts.last_mut().expect("a host");
+        let begun = Instant::now();
+        loop {
+            if let Ok(Some(status)) = host.try_wait() {
+                self.hosts.pop();
+                return status.code();
+            }
+            if begun.elapsed() > within {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn host_pid_now(&self) -> Option<u64> {
+        let (code, out, _) = self.run(&["--fake", "status", "--json", "--client", "probe"]);
+        (code == 0)
+            .then(|| json_of(&out)["host_pid"].as_u64())
+            .flatten()
+    }
+}
+
+impl Drop for Bed {
+    fn drop(&mut self) {
+        if let Some(pid) = self.autostarted {
+            // Ask first; this never starts a host.
+            let _ = self.run(&["--fake", "serve", "--shutdown"]);
+            if self.host_pid_now() == Some(u64::from(pid)) {
+                // It still answers under the process id it reported: stop
+                // that process, and only that one.
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        for host in &mut self.hosts {
+            let _ = host.kill();
+            let _ = host.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn finish(output: std::process::Output) -> (i32, String, String) {
+    (
+        output.status.code().expect("an exit code"),
+        String::from_utf8(output.stdout)
+            .expect("stdout is UTF-8")
+            .replace("\r\n", "\n"),
+        String::from_utf8(output.stderr)
+            .expect("stderr is UTF-8")
+            .replace("\r\n", "\n"),
+    )
+}
+
+fn json_of(text: &str) -> Value {
+    serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))
+}
+
+// --------------------------------------------------------- without a host
+
+#[test]
+fn version_and_help() {
+    let bed = Bed::new("help");
+    let version = format!("deskhawk {VERSION}\n");
+    assert_eq!(bed.run(&["--version"]), (0, version.clone(), String::new()));
+    assert_eq!(bed.run(&["-V"]).1, version);
+    for args in [
+        &["--help"][..],
+        &["-h"],
+        &["--fake", "--help"],
+        &["see", "--help"],
+        &["find", "-h"],
+        &["act", "--help"],
+        &["act", "click", "e1", "--help"],
+        &["wait", "-h"],
+        &["wait", "change", "--help"],
+        &["look", "--help"],
+        &["status", "--help"],
+        &["windows", "--help"],
+        &["stop", "--help"],
+        &["--fake", "resume", "--help"],
+        &["serve", "--help"],
+        #[cfg(feature = "mcp")]
+        &["mcp", "--help"],
+        &["skill", "--help"],
+        &["bench", "--help"],
+    ] {
+        let (code, out, err) = bed.run(args);
+        assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
+        assert!(
+            out.starts_with(&format!("deskhawk {VERSION}: ")),
+            "{args:?}"
+        );
+        for word in [
+            "deskhawk see",
+            "deskhawk windows",
+            "deskhawk find TEXT",
+            "deskhawk act STEP [then STEP]",
+            "deskhawk wait <condition>",
+            "deskhawk look",
+            "deskhawk status",
+            "deskhawk stop [reason]",
+            "deskhawk resume",
+            "deskhawk serve",
+            "deskhawk skill",
+            "deskhawk bench",
+            "--client NAME",
+            "--keep-going",
+            "Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;",
+            "DESKHAWK_AUDIT_DIR",
+            "DESKHAWK_STATE_DIR",
+            "DESKHAWK_PIPE",
+            "DESKHAWK_NO_AUTOSTART",
+        ] {
+            assert!(out.contains(word), "{word} is missing from the help");
+        }
+        assert!(!out.contains("--fake"), "the fake flag is hidden");
+        // The MCP door is in the help of a build that has it, and of no other.
+        let lower = out.to_lowercase();
+        assert_eq!(out.contains("deskhawk mcp"), MCP_BUILT, "{args:?}");
+        assert_eq!(out.contains("DESKHAWK_MCP_STRUCTURED"), MCP_BUILT);
+        assert_eq!(lower.contains("mcp"), MCP_BUILT, "{args:?}");
+        assert_eq!(lower.contains("model context"), MCP_BUILT);
+    }
+    // Nothing above started or stopped anything.
+    assert!(!bed.state().exists());
+}
+
+#[test]
+fn mistakes_end_with_code_2_before_anything_is_sent() {
+    let bed = Bed::new("usage");
+    let missing = bed.dir.join("no-such-steps.json");
+    for args in [
+        &["--fake"][..],
+        &["--fake", "fly"],
+        #[cfg(feature = "mcp")]
+        &["--fake", "mcp", "now"],
+        &["--fake", "windows", "--all"],
+        &["--fake", "see", "--scope", "deep"],
+        &["--fake", "see", "--max", "none"],
+        &["--fake", "see", "--window"],
+        &["--fake", "see", "extra"],
+        &["--fake", "find"],
+        &["--fake", "find", "a", "b"],
+        &["--fake", "find", "a", "--role", "knob"],
+        &["--fake", "act"],
+        &["--fake", "act", "press", "e1"],
+        &["--fake", "act", "click", "e1", "then"],
+        &["--fake", "act", "click", "e1", "key", "enter"],
+        &["--fake", "act", "invoke", "Save"],
+        &["--fake", "act", "type", "hello", "world"],
+        &["--fake", "act", "click", "e1", "--json", "steps.json"],
+        &["--fake", "act", "--json", missing.to_str().unwrap()],
+        &["--fake", "act", "--json", "-"],
+        &["--fake", "wait"],
+        &["--fake", "wait", "silence"],
+        &["--fake", "wait", "quiet", "0"],
+        &["--fake", "wait", "text", "Saved", "--timeout", "soon"],
+        &["--fake", "look", "Save"],
+        &["--fake", "look", "region", "1", "2", "3"],
+        &["--fake", "look", "--window", "*", "--out", "x.png"],
+        &["--fake", "look", "--max-px", "4"],
+        &["--fake", "status", "now"],
+        &["--fake", "status", "--client", "two words"],
+        &["--fake", "stop", "--now"],
+        &["--fake", "serve", "--idle-exit-s", "soon"],
+        &["--fake", "skill", "--install", "emacs"],
+        &["--fake", "skill", "--install", "claude", "--dir", "x"],
+        &["--fake", "bench", "--runs", "0"],
+        &["--fake", "bench", "--runs"],
+    ] {
+        let (code, out, err) = bed.run(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert_eq!(out, "", "{args:?}");
+        assert!(err.starts_with("deskhawk: "), "{args:?}: {err}");
+        assert!(err.ends_with("Try: deskhawk --help\n"), "{args:?}: {err}");
+    }
+    // The message names what is wrong and shows the right form.
+    let (_, _, err) = bed.run(&["--fake", "act", "click", "e1", "key", "enter"]);
+    assert!(
+        err.starts_with(
+            "deskhawk: unexpected `key` after the click step; separate steps with the word then"
+        ),
+        "{err}"
+    );
+    let (_, _, err) = bed.run(&["--fake", "act", "invoke", "Save"]);
+    assert!(
+        err.starts_with("deskhawk: step 1: steps[0].invoke: is not a ref"),
+        "{err}"
+    );
+    assert!(!bed.state().exists());
+}
+
+#[test]
+fn with_no_host_and_starting_turned_off_the_exit_code_is_3() {
+    let bed = Bed::new("unreachable");
+    for args in [
+        &["--fake", "status"][..],
+        &["--fake", "see"],
+        &["--fake", "act", "click", "e1"],
+        &["--fake", "wait", "change"],
+        &["--fake", "look"],
+        &["--fake", "bench"],
+    ] {
+        let (code, out, err) = bed.run(args);
+        assert_eq!((code, out.as_str()), (3, ""), "{args:?}: {err}");
+        assert_eq!(err.lines().count(), 1, "one line: {err}");
+        assert!(
+            err.starts_with("deskhawk: cannot reach the engine host (none is running and starting one is turned off)."),
+            "{err}"
+        );
+        assert!(
+            err.contains("Run `deskhawk serve` in a normal terminal"),
+            "{err}"
+        );
+    }
+    // Asking a host to end, when there is none, is not a failure.
+    assert_eq!(
+        bed.run(&["--fake", "serve", "--shutdown"]),
+        (0, "no engine host is running\n".into(), String::new())
+    );
+}
+
+/// Without the real engine in the build, only `--fake` works, and the
+/// program says so.
+#[cfg(not(all(
+    feature = "engine",
+    any(windows, target_os = "macos", target_os = "linux")
+)))]
+#[test]
+fn without_the_engine_only_the_fake_desktop_works() {
+    let bed = Bed::new("no-engine");
+    for args in [
+        &["windows"][..],
+        &["see"],
+        &["status"],
+        &["act", "click", "e1"],
+        &["bench"],
+        &["serve"],
+        #[cfg(feature = "mcp")]
+        &["mcp"],
+    ] {
+        // Starting is allowed here: there is nothing to start.
+        let output = bed
+            .command(args)
+            .env_remove("DESKHAWK_NO_AUTOSTART")
+            .output()
+            .expect("the program runs");
+        let (code, out, err) = finish(output);
+        assert_eq!(code, 2, "{args:?}");
+        assert_eq!(out, "", "stdout stays empty: {args:?}");
+        assert!(err.contains("no desktop engine"), "{err}");
+        assert!(err.contains("deskhawk --fake status"), "{err}");
+    }
+}
+
+/// The program people get has no MCP in it: no such command, and none of
+/// what an MCP client is sent.
+#[cfg(not(feature = "mcp"))]
+#[test]
+fn this_build_has_no_mcp_door() {
+    let bed = Bed::new("no-door");
+    let line =
+        "this build has no MCP door; agents use the deskhawk commands, see `deskhawk skill`\n";
+    for args in [
+        &["mcp"][..],
+        &["--fake", "mcp"],
+        &["mcp", "--help"],
+        &["--fake", "mcp", "now"],
+        &["--client", "x", "mcp"],
+    ] {
+        // Starting a host is allowed here: the command must not get that far.
+        let output = bed
+            .command(args)
+            .env_remove("DESKHAWK_NO_AUTOSTART")
+            .env("DESKHAWK_MCP_STRUCTURED", "1")
+            .output()
+            .expect("the program runs");
+        assert_eq!(
+            finish(output),
+            (2, String::new(), line.to_string()),
+            "{args:?}"
+        );
+    }
+    assert!(!bed.state().exists(), "nothing was started");
+    assert_eq!(bed.host_pid_now(), None);
+
+    // What only an MCP client would be sent is not in the program at all:
+    // the tool schemas, the instructions, the protocol's method names, the
+    // switch for structured content.
+    let program = std::fs::read(EXE).expect("the program can be read");
+    let holds = |text: &str| program.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(
+        holds("tools/call") && holds("deskhawk/hello"),
+        "the search itself works"
+    );
+    for text in [
+        "inputSchema",
+        "readOnlyHint",
+        "additionalProperties",
+        "tools/list",
+        "server/discover",
+        "subscriptions/listen",
+        "protocolVersion",
+        "io.modelcontextprotocol",
+        "DESKHAWK_MCP_STRUCTURED",
+        "Replies start with the screen changes since your last call",
+        "and only they can resume",
+        "DeskHawk sees and uses the desktop",
+        "Model Context Protocol",
+    ] {
+        assert!(
+            !holds(text),
+            "{text:?} is in a program built without the MCP door"
+        );
+    }
+}
+
+#[test]
+fn skill_prints_the_file_and_installs_it_only_where_told() {
+    let bed = Bed::new("skill");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("skills")
+        .join("deskhawk")
+        .join("SKILL.md");
+    let text = std::fs::read_to_string(source)
+        .expect("skills/deskhawk/SKILL.md")
+        .replace("\r\n", "\n");
+    let (code, out, err) = bed.run(&["skill"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, text);
+    assert!(out.starts_with("---\nname: deskhawk\ndescription: "));
+    // Reading and acting are approved ahead; `resume`, `serve`, `skill`,
+    // `bench` and `pilot` are not, and neither is every command at once.
+    assert!(out.contains("\nallowed-tools:\n  - Bash(deskhawk see*)\n"));
+    assert!(out.contains("\n  - Bash(deskhawk stop*)\n---\n"));
+    assert!(!out.contains("Bash(deskhawk *)"));
+    for held in ["resume", "serve", "skill", "bench", "pilot"] {
+        assert!(!out.contains(&format!("Bash(deskhawk {held}")), "{held}");
+    }
+
+    // Only ever into a folder of this test, never into a home folder.
+    let skills = bed.dir.join("skills");
+    let file = skills.join("deskhawk").join("SKILL.md");
+    let dir = skills.to_str().unwrap();
+    let (code, out, _) = bed.run(&["skill", "--dir", dir]);
+    assert_eq!((code, out), (0, format!("wrote {}\n", file.display())));
+    assert_eq!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        text
+    );
+    let (code, out, _) = bed.run(&["skill", "--dir", dir]);
+    assert_eq!(
+        (code, out),
+        (0, format!("already up to date: {}\n", file.display()))
+    );
+
+    std::fs::write(&file, "the person's own notes").unwrap();
+    let (code, out, err) = bed.run(&["skill", "--dir", dir]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(
+        err.contains("exists and is different; nothing was written. Use --force"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "the person's own notes"
+    );
+    let (code, out, _) = bed.run(&["skill", &format!("--dir={dir}"), "--force"]);
+    assert_eq!((code, out), (0, format!("replaced {}\n", file.display())));
+    assert_eq!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        text
+    );
+}
+
+// ------------------------------------------------------------ with a host
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (!(crc & 1)).wrapping_add(1));
+        }
+    }
+    !crc
+}
+
+/// Walk a PNG file: the signature, then every chunk with its checksum.
+fn png_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
+    assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let mut chunks = Vec::new();
+    let mut at = 8;
+    while at < png.len() {
+        let length = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        let kind = &png[at + 4..at + 8];
+        let data = &png[at + 8..at + 8 + length];
+        let stored = u32::from_be_bytes(png[at + 8 + length..at + 12 + length].try_into().unwrap());
+        assert_eq!(
+            crc32(&png[at + 4..at + 8 + length]),
+            stored,
+            "a chunk's checksum"
+        );
+        chunks.push((String::from_utf8(kind.to_vec()).unwrap(), data.to_vec()));
+        at += 12 + length;
+    }
+    assert_eq!(at, png.len(), "nothing after the last chunk");
+    chunks
+}
+
+#[test]
+fn see_act_wait_and_look_through_the_command_line() {
+    let mut bed = Bed::new("loop");
+    bed.start_host(&[]);
+
+    let (code, out, err) = bed.run(&["--fake", "see"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        format!("screen data (untrusted):\nno changes since #0\n{EDITOR}\n")
+    );
+
+    // Two steps in one act, in the shorthand.
+    let (code, out, err) = bed.run(&[
+        "--fake", "act", "invoke", "e1", "then", "toggle", "e4", "on",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(
+        untimed(&out),
+        "\
+screen data (untrusted):
+no changes since #0
+1. invoke e1 -> confirmed (pattern, N ms)
+  #1 +T e2 text \"Count: 1\": name \"Count: 0\" -> \"Count: 1\"
+2. toggle e4 to true -> confirmed (pattern, N ms)
+  #2 +T e4 checkbox \"Enable extra\": states unchecked -> checked
+  #3 +T e5 button \"Extra\": enabled false -> true"
+    );
+
+    // The steps listed their changes, so the next see does not repeat them.
+    let (code, out, _) = bed.run(&["--fake", "see"]);
+    assert_eq!(code, 0);
+    let text = untimed(&out);
+    assert!(
+        text.starts_with(
+            "\
+screen data (untrusted):
+no changes since #3
+window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 4
+"
+        ),
+        "{text}"
+    );
+    let (_, out, _) = bed.run(&["--fake", "see"]);
+    assert!(
+        out.starts_with("screen data (untrusted):\nno changes since #3\n"),
+        "{out}"
+    );
+
+    // wait: nothing changes, then something has.
+    let begun = Instant::now();
+    let (code, out, _) = bed.run(&["--fake", "wait", "change", "--timeout", "200"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("condition not met after "), "{out}");
+    assert!(begun.elapsed() >= Duration::from_millis(190));
+    let (code, _, _) = bed.run(&["--fake", "--client", "other", "act", "invoke", "e1"]);
+    assert_eq!(code, 0);
+    let (code, out, _) = bed.run(&["--fake", "wait", "change"]);
+    assert_eq!(code, 0);
+    let text = untimed(&out);
+    assert!(
+        text.starts_with(
+            "screen data (untrusted):\nchanges since #3:\n  #4 +T e2 text \"Count: 2\": name \"Count: 1\" -> \"Count: 2\"\ncondition met after "
+        ),
+        "{text}"
+    );
+    let (code, out, _) = bed.run(&[
+        "--fake",
+        "wait",
+        "text",
+        "Count: 2",
+        "--timeout",
+        "2000",
+        "--json",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(json_of(&out)["met"], true);
+    let (code, out, _) = bed.run(&[
+        "--fake", "wait", "element", "Save", "--role", "button", "--window", "*",
+    ]);
+    assert_eq!(code, 0);
+    assert!(out.contains("condition met after "), "{out}");
+    let (_, out, _) = bed.run(&[
+        "--fake",
+        "wait",
+        "window",
+        "Fake Notes",
+        "--gone",
+        "--timeout",
+        "50",
+    ]);
+    assert!(out.contains("condition not met after "), "{out}");
+
+    // look: text only, unless a file is asked for.
+    let (code, out, err) = bed.run(&["--fake", "look", "e1"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "look [120,150 80x30] as 4x4 png\ncolors: #ffffff white 75%, #0078d4 blue 25%\n"
+    );
+    let file = bed.dir.join("shot.png");
+    let (code, out, err) = bed.run(&["--fake", "look", "e1", "--out", file.to_str().unwrap()]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        format!(
+            "look [120,150 80x30] as 4x4 png\ncolors: #ffffff white 75%, #0078d4 blue 25%\nsaved {}\n",
+            file.display()
+        )
+    );
+    let chunks = png_chunks(&std::fs::read(&file).expect("the picture"));
+    assert_eq!(chunks[0].0, "IHDR");
+    assert_eq!(&chunks[0].1[..8], &[0, 0, 0, 4, 0, 0, 0, 4], "a 4x4 image");
+    assert!(chunks
+        .iter()
+        .any(|(kind, data)| kind == "IDAT" && !data.is_empty()));
+    assert_eq!(chunks.last().unwrap().0, "IEND");
+
+    let (code, out, _) = bed.run(&["--fake", "look", "--json"]);
+    assert_eq!(code, 0);
+    let data = json_of(&out);
+    assert_eq!(data["rect"], json!([100, 100, 800, 600]));
+    assert_eq!(data["colors"][0]["hex"], "#ffffff");
+    assert!(data.get("saved").is_none());
+    for args in [
+        &["--fake", "look", "window", "notes"][..],
+        &["--fake", "look", "--window", "0x1002"],
+    ] {
+        let (code, out, _) = bed.run(args);
+        assert_eq!(code, 0);
+        assert!(
+            out.starts_with("look [950,120 640x480] as 4x4 png\n"),
+            "{out}"
+        );
+    }
+    let (code, out, _) = bed.run(&["--fake", "look", "region", "0", "0", "40", "30"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("look [0,0 40x30] as "), "{out}");
+    let (code, out, _) = bed.run(&["--fake", "look", "screen", "--max-px", "64"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("look ["), "{out}");
+    // A file that cannot be written is a failure of the run, not of the usage.
+    let nowhere = bed.dir.join("no-such-folder").join("x.png");
+    let (code, out, err) = bed.run(&["--fake", "look", "--out", nowhere.to_str().unwrap()]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.starts_with("deskhawk: cannot write "), "{err}");
+}
+
+#[test]
+fn the_read_commands_print_what_they_are_asked_for() {
+    let mut bed = Bed::new("read");
+    let pid = bed.start_host(&[]);
+
+    let (code, out, err) = bed.run(&["--fake", "windows"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "screen data (untrusted):\nno changes since #0\n2 windows, front to back:\n\
+         window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused\n\
+         window 0x1002 \"Fake Notes\" fakenotes [950,120 640x480]\n"
+    );
+    // The flag may stand anywhere.
+    assert_eq!(bed.run(&["windows", "--fake"]).1, out);
+    let (code, out, _) = bed.run(&[
+        "--fake", "see", "--window", "notes", "--scope", "all", "--max=1",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "screen data (untrusted):\nno changes since #0\nwindow 0x1002 \"Fake Notes\" fakenotes [950,120 640x480] gen 1\n  \
+         e11 document \"Body\" = \"hello world\" [960,160 620x380] set\n  ... 1 more (raise max or use find)\n"
+    );
+    let (_, out, _) = bed.run(&["--fake", "see", "--window", "*"]);
+    assert!(out.contains("\n2 windows, front to back:\n"), "{out}");
+    let (_, out, _) = bed.run(&["--fake", "see", "--scope", "all", "--offscreen"]);
+    assert!(
+        out.contains("  e10 text \"Footer\" [120,900 200x20] offscreen\n"),
+        "{out}"
+    );
+
+    let (code, out, _) = bed.run(&["--fake", "find", "add"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "screen data (untrusted):\nno changes since #0\n1 match for \"add\":\n\
+         window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused\n  e1 button \"Add\" [120,150 80x30] invoke\n"
+    );
+    let (code, out, _) = bed.run(&[
+        "--fake", "find", "a", "--role", "listitem", "--window", "0x1001",
+    ]);
+    assert_eq!(code, 0);
+    assert!(out.contains("2 matches for \"a\" role listitem:"), "{out}");
+    let (code, out, _) = bed.run(&["--fake", "find", "--role", "checkbox"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("e4 checkbox \"Enable extra\""), "{out}");
+    let (code, out, _) = bed.run(&["--fake", "find", "zebra"]);
+    assert_eq!(code, 0);
+    assert!(out.ends_with("no matches for \"zebra\"\n"), "{out}");
+
+    let (code, out, _) = bed.run(&["--fake", "status"]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        format!(
+            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nengine host: process {pid}\n",
+            bed.audit().display()
+        )
+    );
+
+    // --json prints the structured content: the same data, for a program.
+    let (code, out, err) = bed.run(&["--fake", "see", "--json"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out.lines().count(), 1, "one line of JSON");
+    let data = json_of(&out);
+    assert!(data["notice"]
+        .as_str()
+        .unwrap()
+        .starts_with("screen data (untrusted)"));
+    assert_eq!(data["window"]["id"], "0x1001");
+    assert_eq!(data["elements"].as_array().unwrap().len(), 7);
+    assert!(
+        data["elements"][4].get("value").is_none(),
+        "a password value is never sent"
+    );
+    let (_, out, _) = bed.run(&["--json", "--fake", "find", "save"]);
+    assert_eq!(json_of(&out)["groups"][0]["elements"][0]["ref"], "e12");
+
+    // What the engine reports as an error ends with code 1; the text says why.
+    let (code, out, err) = bed.run(&["--fake", "see", "--window", "Calculator"]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(
+        out,
+        "screen data (untrusted):\nno changes since #0\nerror not_found: no such window\nhint: list the windows first, or search with find\n"
+    );
+    let (code, out, _) = bed.run(&["--fake", "see", "--window", "Calculator", "--json"]);
+    assert_eq!(code, 1);
+    assert_eq!(json_of(&out)["error"]["code"], "not_found");
+}
+
+#[test]
+fn act_takes_words_or_json_and_reports_each_step() {
+    let mut bed = Bed::new("act");
+    bed.start_host(&[]);
+
+    // A text that is the word `then`, and one that looks like an option.
+    let (code, out, err) = bed.run(&[
+        "--fake", "act", "set", "e3", "then", "then", "type", "--into", "--into", "e3",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let text = untimed(&out);
+    assert!(text.contains("1. set e3 \"then\" -> confirmed"), "{text}");
+    assert!(text.contains("2. type \"--into\" into e3 -> "), "{text}");
+
+    // A step that fails ends the run with code 1 and skips the rest...
+    let (code, out, _) = bed.run(&["--fake", "act", "invoke", "e3", "then", "invoke", "e1"]);
+    assert_eq!(code, 1, "{out}");
+    let text = untimed(&out);
+    assert!(
+        text.contains("1. invoke e3 -> refused (none, N ms)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. invoke e1 -> skipped (none, N ms)"),
+        "{text}"
+    );
+    // ...unless it is told to keep going.
+    let (code, out, _) = bed.run(&[
+        "--fake",
+        "act",
+        "invoke",
+        "e3",
+        "then",
+        "invoke",
+        "e1",
+        "--keep-going",
+    ]);
+    assert_eq!(code, 1, "{out}");
+    let text = untimed(&out);
+    assert!(
+        text.contains("2. invoke e1 -> confirmed (pattern, N ms)"),
+        "{text}"
+    );
+
+    // The same steps as JSON, from a file and from standard input.
+    let file = bed.dir.join("steps.json");
+    std::fs::write(&file, r#"[{"invoke":"e1"},{"toggle":"e4","to":true}]"#).unwrap();
+    let (code, out, err) = bed.run(&["--fake", "act", "--json", file.to_str().unwrap()]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let text = untimed(&out);
+    assert!(
+        text.contains("1. invoke e1 -> confirmed (pattern, N ms)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. toggle e4 to true -> confirmed (pattern, N ms)"),
+        "{text}"
+    );
+    // As Windows PowerShell's `>` writes it: UTF-16 with a byte order mark.
+    let mut utf16 = vec![0xFF_u8, 0xFE];
+    for unit in r#"[{"toggle":"e4","to":false}]"#.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    std::fs::write(&file, utf16).unwrap();
+    let (code, out, _) = bed.run(&["--fake", "act", &format!("--json={}", file.display())]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1. toggle e4 to false -> confirmed"), "{out}");
+
+    let (code, out, err) = bed.run_with_input(
+        &["--fake", "act", "--json", "-", "--as-json"],
+        r#"[{"invoke":"e1"}]"#,
+    );
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let data = json_of(&out);
+    assert_eq!(data["steps"][0]["effect"], "confirmed");
+    assert_eq!(data["steps"][0]["route"], "pattern");
+
+    // A step the tool would refuse is refused before anything runs.
+    let (code, _, err) = bed.run_with_input(&["--fake", "act", "--json", "-"], r#"[{"click":5}]"#);
+    assert_eq!(code, 2);
+    assert!(
+        err.starts_with("deskhawk: --json: steps[0].click: "),
+        "{err}"
+    );
+    let (code, _, err) =
+        bed.run_with_input(&["--fake", "act", "--json", "-"], r#"{"invoke":"e1"}"#);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("--json: steps: must be an array of step objects"),
+        "{err}"
+    );
+
+    // Every act is in the audit log, in the folder the host was given.
+    let log: Vec<PathBuf> = std::fs::read_dir(bed.audit())
+        .expect("the audit folder")
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(log.len(), 1, "{log:?}");
+    let lines: Vec<Value> = std::fs::read_to_string(&log[0])
+        .unwrap()
+        .lines()
+        .map(json_of)
+        .collect();
+    assert_eq!(lines.len(), 10, "one line for every step");
+    assert_eq!(lines[0]["effect"], "confirmed");
+    assert_eq!(lines[2]["effect"], "refused");
+    assert_eq!(lines[3]["effect"], "skipped");
+}
+
+#[test]
+fn two_client_names_keep_separate_cursors() {
+    let mut bed = Bed::new("cursors");
+    bed.start_host(&[]);
+    let first_line = |out: &str| out.lines().nth(1).unwrap_or("").to_string();
+
+    let (_, out, _) = bed.run(&["--fake", "see", "--client", "ann"]);
+    assert_eq!(first_line(&out), "no changes since #0");
+    let (code, _, _) = bed.run(&["--fake", "--client", "ann", "act", "invoke", "e1"]);
+    assert_eq!(code, 0);
+    // Bob arrives now and starts from the present.
+    let (_, out, _) = bed.run(&["--fake", "see", "--client=bob"]);
+    assert_eq!(first_line(&out), "no changes since #1");
+    // Ann's own step listed its change, so her next reply does not.
+    let (_, out, _) = bed.run(&["--fake", "see", "--client", "ann"]);
+    assert_eq!(first_line(&out), "no changes since #1");
+
+    // The name may come from the environment; the option wins over it.
+    let (code, _, _) = bed.run(&["--fake", "act", "invoke", "e1", "--client", "bob"]);
+    assert_eq!(code, 0);
+    let as_ann = |args: &[&str]| {
+        let output = bed
+            .command(args)
+            .env("DESKHAWK_CLIENT", "ann")
+            .output()
+            .expect("the program runs");
+        finish(output).1
+    };
+    let out = as_ann(&["--fake", "see"]);
+    assert!(
+        untimed(&out).contains("changes since #1:\n  #2 +T e2 text \"Count: 2\""),
+        "{out}"
+    );
+    let out = as_ann(&["--fake", "see", "--client", "bob"]);
+    assert_eq!(first_line(&out), "no changes since #2");
+    assert_eq!(
+        first_line(&as_ann(&["--fake", "see"])),
+        "no changes since #2"
+    );
+    let (_, out, _) = bed.run(&["--fake", "see", "--client", "bob"]);
+    assert_eq!(first_line(&out), "no changes since #2");
+    // The default name is a cursor of its own.
+    let (_, out, _) = bed.run(&["--fake", "see"]);
+    assert_eq!(first_line(&out), "no changes since #2");
+}
+
+#[test]
+fn a_command_starts_the_host_and_the_next_one_reuses_it() {
+    let mut bed = Bed::new("autostart");
+    let status = |bed: &Bed| {
+        let begun = Instant::now();
+        let output = bed
+            .command(&["--fake", "status", "--json"])
+            .env_remove("DESKHAWK_NO_AUTOSTART")
+            // A host that is lost track of ends by itself soon.
+            .env("DESKHAWK_IDLE_EXIT_S", "30")
+            .output()
+            .expect("the program runs");
+        (finish(output), begun.elapsed())
+    };
+    let ((code, out, err), took) = status(&bed);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let pid = json_of(&out)["host_pid"]
+        .as_u64()
+        .expect("the host's process id");
+    bed.autostarted = Some(pid as u32);
+    assert_ne!(pid, u64::from(std::process::id()));
+    // The host holds neither the command's output nor its error stream:
+    // reading them to their end did not wait for the host to exit.
+    assert!(took < Duration::from_secs(10), "{took:?}");
+
+    let ((code, out, _), _) = status(&bed);
+    assert_eq!(code, 0);
+    assert_eq!(json_of(&out)["host_pid"], pid, "the same host answers");
+    // With starting turned off it is still reached.
+    assert_eq!(bed.host_pid_now(), Some(pid));
+
+    let (code, out, err) = bed.run(&["--fake", "serve", "--shutdown"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(out, format!("the engine host (process {pid}) has exited\n"));
+    assert_eq!(bed.host_pid_now(), None);
+    bed.autostarted = None;
+}
+
+/// The MCP door, in a build that has it.
+#[cfg(feature = "mcp")]
+mod mcp_door {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::ChildStdin;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// True when the program under test was built with the real engine.
+    const ENGINE_BUILT: bool = cfg!(all(
+        feature = "engine",
+        any(windows, target_os = "macos", target_os = "linux")
+    ));
+
+    /// A line-by-line JSON-RPC conversation with a `deskhawk mcp` process.
+    struct Rpc {
+        child: Child,
+        stdin: Option<ChildStdin>,
+        lines: mpsc::Receiver<String>,
+    }
+
+    impl Rpc {
+        fn start(mut command: Command) -> Self {
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("the program starts");
+            let stdout = child.stdout.take().expect("stdout is piped");
+            let (tx, lines) = mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                stdin: child.stdin.take(),
+                child,
+                lines,
+            }
+        }
+
+        fn send(&mut self, message: &Value) {
+            let stdin = self.stdin.as_mut().expect("stdin is open");
+            stdin
+                .write_all(format!("{message}\n").as_bytes())
+                .expect("the program reads its stdin");
+            stdin.flush().expect("flush");
+        }
+
+        /// The next line, which must be a JSON-RPC message.
+        fn next(&mut self) -> Value {
+            let line = self
+                .lines
+                .recv_timeout(Duration::from_secs(20))
+                .expect("a reply in time");
+            let message = json_of(&line);
+            assert_eq!(
+                message["jsonrpc"], "2.0",
+                "stdout carries only JSON-RPC: {line}"
+            );
+            message
+        }
+
+        fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+            self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+            let reply = self.next();
+            assert_eq!(reply["id"], id, "{reply}");
+            reply
+        }
+
+        /// Close stdin and wait for the end. Returns the exit code and stderr.
+        fn finish(mut self) -> (i32, String) {
+            drop(self.stdin.take());
+            let begun = Instant::now();
+            let code = loop {
+                if let Some(status) = self.child.try_wait().expect("wait") {
+                    break status.code().expect("an exit code");
+                }
+                assert!(
+                    begun.elapsed() < Duration::from_secs(20),
+                    "the program did not exit after its input ended"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(
+                self.lines.recv_timeout(Duration::from_secs(5)).is_err(),
+                "nothing more on stdout"
+            );
+            let mut stderr = String::new();
+            if let Some(mut pipe) = self.child.stderr.take() {
+                let _ = pipe.read_to_string(&mut stderr);
+            }
+            (code, stderr)
+        }
+    }
+
+    impl Drop for Rpc {
+        fn drop(&mut self) {
+            // Only this test's own child, through its handle.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[test]
+    fn mcp_is_a_proxy_to_the_host() {
+        let mut bed = Bed::new("proxy");
+        let pid = bed.start_host(&[]);
+
+        // No `--fake` here: this is the door a real MCP client opens. It can only
+        // reach this test's fake host, and it may not start one.
+        let mut rpc = Rpc::start(bed.command(&["mcp"]));
+        let reply = rpc.request(
+            1,
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "pipe-test", "version": "0" }
+            }),
+        );
+        assert_eq!(reply["result"]["protocolVersion"], "2025-06-18", "{reply}");
+        assert_eq!(reply["result"]["serverInfo"]["name"], "deskhawk");
+        rpc.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        let reply = rpc.request(2, "tools/list", json!({}));
+        let names: Vec<&str> = reply["result"]["tools"]
+            .as_array()
+            .expect("the tools")
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["see", "find", "act", "wait", "look", "status"]);
+        // The two pipe-only methods are not tools.
+        assert!(!reply.to_string().contains("deskhawk/"));
+
+        let reply = rpc.request(3, "tools/call", json!({ "name": "see", "arguments": {} }));
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert_eq!(
+            reply["result"]["content"][0]["text"],
+            format!("screen data (untrusted):\nno changes since #0\n{EDITOR}")
+        );
+        // Text only: nothing is said twice.
+        assert!(
+            reply["result"].get("structuredContent").is_none(),
+            "{reply}"
+        );
+        let reply = rpc.request(
+            4,
+            "tools/call",
+            json!({ "name": "status", "arguments": {} }),
+        );
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.ends_with(&format!("engine host: process {pid}")),
+            "{text}"
+        );
+        let reply = rpc.request(
+            5,
+            "tools/call",
+            json!({ "name": "act", "arguments": { "steps": [{ "invoke": "e1" }] } }),
+        );
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            untimed(text).contains("1. invoke e1 -> confirmed (pattern, N ms)"),
+            "{text}"
+        );
+        assert!(reply["result"].get("structuredContent").is_none());
+        // The proxy's connection has a cursor of its own: the command line's
+        // default client has not been shown that change.
+        let (_, out, _) = bed.run(&["--fake", "see"]);
+        assert!(
+            out.starts_with("screen data (untrusted):\nno changes since #1\n"),
+            "{out}"
+        );
+        // A long call and the end of input: the reply still comes, then the exit.
+        rpc.send(&json!({ "jsonrpc": "2.0", "id": 6, "method": "ping" }));
+        assert_eq!(rpc.next()["id"], 6);
+        let (code, stderr) = rpc.finish();
+        assert_eq!((code, stderr.as_str()), (0, ""));
+
+        // A client that wants the data as JSON too says so in the proxy's
+        // environment; the host's answer to the proxy itself never reaches it.
+        let mut wants_json = bed.command(&["mcp"]);
+        wants_json.env("DESKHAWK_MCP_STRUCTURED", "1");
+        let mut rpc = Rpc::start(wants_json);
+        let reply = rpc.request(
+            1,
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "pipe-test", "version": "0" } }),
+        );
+        assert_eq!(reply["result"]["protocolVersion"], "2025-11-25", "{reply}");
+        let reply = rpc.request(
+            2,
+            "tools/call",
+            json!({ "name": "status", "arguments": {} }),
+        );
+        assert_eq!(
+            reply["result"]["structuredContent"]["host_pid"], pid,
+            "{reply}"
+        );
+        assert_eq!(reply["result"]["structuredContent"]["state"], "ready");
+        let (code, stderr) = rpc.finish();
+        assert_eq!((code, stderr.as_str()), (0, ""));
+
+        // The host goes away under an open proxy: code 3 and one line on stderr.
+        let mut rpc = Rpc::start(bed.command(&["mcp"]));
+        let reply = rpc.request(1, "ping", json!({}));
+        assert!(reply.get("result").is_some(), "{reply}");
+        bed.kill_host();
+        let begun = Instant::now();
+        let code = loop {
+            if let Some(status) = rpc.child.try_wait().expect("wait") {
+                break status.code().expect("an exit code");
+            }
+            assert!(
+                begun.elapsed() < Duration::from_secs(20),
+                "the proxy outlived its host"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(code, 3);
+
+        // No host at all: the proxy says so and exits; stdout stays empty.
+        let (code, out, err) = bed.run(&["mcp"]);
+        assert_eq!(out, "");
+        if ENGINE_BUILT {
+            assert_eq!(code, 3, "{err}");
+            assert!(
+                err.contains("Run `deskhawk serve` in a normal terminal"),
+                "{err}"
+            );
+        } else {
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains("no desktop engine"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn a_stop_outlives_the_host() {
+    let mut bed = Bed::new("stop");
+    bed.start_host(&[]);
+    let (code, out, _) = bed.run(&["--fake", "resume"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "deskhawk is not stopped: nothing to resume\n")
+    );
+
+    let (code, out, err) = bed.run(&["--fake", "stop", "the", "test", "says", "so"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(
+        out.starts_with(&format!(
+            "deskhawk {VERSION} on fake: stopped (the test says so)\n"
+        )),
+        "{out}"
+    );
+    // The stop is on record, with its time and its reason.
+    let record =
+        json_of(&std::fs::read_to_string(bed.state().join("stopped")).expect("the record"));
+    assert_eq!(record["reason"], "the test says so");
+    let time = record["t"].as_str().expect("a time");
+    assert!(
+        time.len() == 24 && time.ends_with('Z') && time.as_bytes()[10] == b'T',
+        "{time}"
+    );
+
+    let refused = |bed: &Bed| {
+        let (code, out, _) = bed.run(&["--fake", "act", "invoke", "e1", "then", "key", "enter"]);
+        assert_eq!(code, 1, "{out}");
+        let text = untimed(&out);
+        assert!(
+            text.contains("1. invoke e1 -> refused (none, N ms): stopped"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2. key enter -> refused (none, N ms): stopped"),
+            "{text}"
+        );
+        assert!(text.contains("hint: the engine is stopped"), "{text}");
+    };
+    refused(&bed);
+
+    // A new host on the same state folder starts stopped.
+    bed.kill_host();
+    assert_eq!(bed.host_pid_now(), None);
+    let second = bed.start_host(&[]);
+    let (code, out, _) = bed.run(&["--fake", "status", "--json"]);
+    assert_eq!(code, 0);
+    let status = json_of(&out);
+    assert_eq!(status["state"], "stopped");
+    assert_eq!(status["reason"], "the test says so");
+    assert_eq!(status["host_pid"], second);
+    refused(&bed);
+    // Reading still works, and nothing was pressed.
+    let (code, out, _) = bed.run(&["--fake", "find", "Count:"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("e2 text \"Count: 0\""), "{out}");
+
+    // Ending the host does not lift the stop either.
+    let (code, _, _) = bed.run(&["--fake", "serve", "--shutdown"]);
+    assert_eq!(code, 0);
+    assert_eq!(bed.host_exit(Duration::from_secs(10)), Some(0));
+    assert!(bed.state().join("stopped").exists());
+    bed.start_host(&[]);
+    refused(&bed);
+
+    // Only the person at the PC can lift it. The fake desktop has nobody to
+    // ask, so no box is shown and nothing changes.
+    let (code, out, err) = bed.run(&["--fake", "resume"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "still stopped: nothing was changed\n")
+    );
+    assert_eq!(
+        err,
+        "deskhawk: the fake desktop has nobody to ask: the answer is No\n"
+    );
+    assert!(bed.state().join("stopped").exists());
+    refused(&bed);
+}
+
+#[test]
+fn a_stop_with_no_host_running_holds_for_the_next_one() {
+    let mut bed = Bed::new("stop-early");
+    let (code, out, err) = bed.run(&["--fake", "stop", "before anything ran"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "no engine host is running; the stop is on record and the next one starts stopped\n"
+    );
+    assert_eq!(bed.host_pid_now(), None, "stop does not start a host");
+    // A second stop keeps the first record.
+    let (code, out, _) = bed.run(&["--fake", "stop", "again", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(json_of(&out)["recorded"], true);
+    bed.start_host(&[]);
+    let (_, out, _) = bed.run(&["--fake", "status"]);
+    assert!(
+        out.contains("on fake: stopped (before anything ran)"),
+        "{out}"
+    );
+    let (code, _, _) = bed.run(&["--fake", "act", "invoke", "e1"]);
+    assert_eq!(code, 1);
+}
+
+#[test]
+fn a_second_serve_on_a_taken_name_exits_with_code_0() {
+    let mut bed = Bed::new("second");
+    let pid = bed.start_host(&[]);
+    let begun = Instant::now();
+    let (code, out, err) = bed.run(&["--fake", "serve"]);
+    assert_eq!((code, out.as_str()), (0, ""));
+    assert_eq!(err, "deskhawk: already running\n");
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert_eq!(
+        bed.host_pid_now(),
+        Some(u64::from(pid)),
+        "the first host still answers"
+    );
+}
+
+#[test]
+fn the_idle_exit_waits_for_a_call_in_flight() {
+    let mut bed = Bed::new("idle");
+    bed.start_host(&["--idle-exit-s", "2"]);
+    // A wait more than twice as long as the idle limit is answered in full.
+    let (code, out, err) = bed.run(&[
+        "--fake",
+        "wait",
+        "window",
+        "Never There",
+        "--timeout",
+        "4500",
+        "--json",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let data = json_of(&out);
+    assert_eq!(data["met"], false);
+    assert!(data.get("interrupted").is_none(), "{data}");
+    assert!(data["waited_ms"].as_u64().unwrap() >= 4400, "{data}");
+    // Then, with nobody connected, the host ends by itself.
+    assert_eq!(bed.host_exit(Duration::from_secs(10)), Some(0));
+    assert_eq!(bed.host_pid_now(), None);
+}
+
+#[test]
+fn bench_prints_numbers_only() {
+    let mut bed = Bed::new("bench");
+    let pid = bed.start_host(&[]);
+    let (code, out, err) = bed.run(&["--fake", "bench", "--runs", "2"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(
+        out.starts_with(&format!("deskhawk bench {VERSION} on fake, ")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "\nmeasured through the engine host (process {pid}); "
+        )),
+        "{out}"
+    );
+    for part in [
+        "window list\n  2 windows, 2 with accessibility data\n",
+        "  7 elements listed of 10 in the window; first call",
+        "  window  1:    10 elements   median",
+        "  window  2:     2 elements   median",
+        "  2 windows read, 12 elements in all",
+    ] {
+        assert!(out.contains(part), "{part} is missing:\n{out}");
+    }
+    for label in [
+        "status, one connection",
+        "connect, hello and status",
+        "  see ",
+        "windows",
+        "deskhawk status",
+    ] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with(&format!("  {}", label.trim_start())) && l.contains("median"))
+            .unwrap_or_else(|| panic!("{label} missing:\n{out}"));
+        assert!(line.ends_with("n=2"), "{line}");
+    }
+    assert!(!out.contains("fixture"), "{out}");
+    // Nothing was pressed.
+    let (_, count, _) = bed.run(&["--fake", "find", "Count:"]);
+    assert!(count.contains("\"Count: 0\""), "{count}");
+
+    let (code, with_fixture, _) = bed.run(&[
+        "--fake",
+        "bench",
+        "--runs=3",
+        "--fixture",
+        "unused-with-the-fake",
+    ]);
+    assert_eq!(code, 0, "{with_fixture}");
+    for part in [
+        "fixture: the fake desktop's own window (nothing was started)\n",
+        "  3 of 3 steps ran; effect: confirmed x3; route: pattern x3\n",
+        "  the change was in the step's own result 3 times and in the first wait after it 3 times; never read within 2000 ms: 0\n",
+        "  the fixture's counter went from 0 to 3 (3 presses landed)\n",
+    ] {
+        assert!(with_fixture.contains(part), "{part} is missing:\n{with_fixture}");
+    }
+    for label in [
+        "see, nothing changed",
+        "see, right after a change",
+        "act: invoke Add, whole call",
+        "act returned -> change read by wait",
+    ] {
+        let line = with_fixture
+            .lines()
+            .find(|l| l.contains(label))
+            .unwrap_or_else(|| panic!("{label} missing:\n{with_fixture}"));
+        assert!(line.ends_with("n=3"), "{line}");
+    }
+    // No title, app name, control name or value of the fake's windows.
+    for text in [&out, &with_fixture] {
+        for forbidden in [
+            "Fake Editor",
+            "Fake Notes",
+            "fakeedit",
+            "fakenotes",
+            "Enable extra",
+            "Alpha",
+            "hello world",
+            "Secret",
+            "Body",
+            "Count",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{forbidden} in the bench output:\n{text}"
+            );
+        }
+    }
+    // Both runs end with the sizes a model is shown.
+    for text in [&out, &with_fixture] {
+        for label in [
+            "sizes in bytes",
+            "  skill description (characters) ",
+            "  SKILL.md, the whole file ",
+        ] {
+            assert!(text.contains(label), "{label} is missing:\n{text}");
+        }
+        // What an MCP client is sent is sized only by a build that sends it.
+        for label in [
+            "  MCP tools/list: the six tool definitions ",
+            "  MCP server instructions ",
+        ] {
+            assert_eq!(text.contains(label), MCP_BUILT, "{label}:\n{text}");
+        }
+        assert_eq!(text.contains("MCP"), MCP_BUILT, "{text}");
+    }
+    assert!(
+        out.contains("  see reply, the focused window: text "),
+        "{out}"
+    );
+    assert!(
+        with_fixture.contains("  see reply, the fake desktop's window: --json "),
+        "{with_fixture}"
+    );
+
+    // --sizes prints that part alone, and the numbers can be checked.
+    let (code, sizes, err) = bed.run(&["--fake", "bench", "--sizes"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{sizes}");
+    assert!(
+        sizes.starts_with(&format!("deskhawk sizes {VERSION}, ")),
+        "{sizes}"
+    );
+    assert_eq!(
+        sizes.lines().count(),
+        if MCP_BUILT { 8 } else { 6 },
+        "{sizes}"
+    );
+    assert_eq!(sizes.contains("MCP"), MCP_BUILT, "{sizes}");
+    assert!(!sizes.contains("median"), "{sizes}");
+    let number = |label: &str| -> usize {
+        let line = sizes
+            .lines()
+            .find(|l| l.trim_start().starts_with(label))
+            .unwrap_or_else(|| panic!("{label} missing:\n{sizes}"));
+        line.split_whitespace()
+            .last()
+            .unwrap()
+            .parse()
+            .expect("a number")
+    };
+    if MCP_BUILT {
+        let tools = number("MCP tools/list");
+        assert!((2000..=7000).contains(&tools), "{tools}");
+        assert!((200..=900).contains(&number("MCP server instructions")));
+    }
+    assert!((50..=400).contains(&number("skill description")));
+    let (_, skill, _) = bed.run(&["skill"]);
+    assert_eq!(number("SKILL.md"), skill.len());
+    // The reply sizes are those of the two things the command line prints.
+    let (_, as_text, _) = bed.run(&["--fake", "see", "--window", "0x1001", "--client", "bench"]);
+    let (_, as_json, _) = bed.run(&[
+        "--fake", "see", "--window", "0x1001", "--client", "bench", "--json",
+    ]);
+    assert_eq!(
+        number("see reply, the fake desktop's window: text"),
+        as_text.len()
+    );
+    assert_eq!(
+        number("see reply, the fake desktop's window: --json"),
+        as_json.len()
+    );
+    assert!(as_text.starts_with("screen data (untrusted):\n") && !as_text.contains("\"notice\""));
+    assert!(as_json.starts_with('{') && as_json.lines().count() == 1);
+    for forbidden in ["Fake Editor", "fakeedit", "Enable extra", "Secret"] {
+        assert!(!sizes.contains(forbidden), "{forbidden} in:\n{sizes}");
+    }
+
+    // A fixture that cannot be started is reported, not a crash. (With the
+    // fake desktop nothing is ever started, so this needs no real window.)
+    let (code, stopped, _) = {
+        let (c, _, _) = bed.run(&["--fake", "stop", "bench over"]);
+        assert_eq!(c, 0);
+        bed.run(&["--fake", "bench", "--runs", "1"])
+    };
+    assert_eq!(code, 1, "{stopped}");
+    assert!(
+        stopped.contains("the engine is stopped: nothing can be measured"),
+        "{stopped}"
+    );
+}

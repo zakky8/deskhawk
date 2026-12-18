@@ -1,0 +1,786 @@
+//! The command line. Every command here is a short-lived client of the
+//! engine host: it connects (starting the host when none runs), calls one
+//! tool, prints the reply and exits.
+//!
+//! Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
+//! 3 the engine host cannot be reached, or refuses to run as administrator
+//! or root.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime};
+
+use base64::Engine as _;
+use serde_json::{json, Map, Value};
+
+use crate::audit::Audit;
+use crate::client::{self, Door};
+use crate::shorthand::{self, Outer};
+use crate::{bench, help, host, parse, pipe, print, state, steps, usage, Common, Fail};
+
+/// The steps file of `act --json FILE` may be this large.
+const MAX_STEPS_FILE: usize = 1024 * 1024;
+/// How long `serve --shutdown` and `resume` wait for a host to end. A host
+/// gives its calls in flight 50 s.
+const HOST_EXIT_WAIT: Duration = Duration::from_secs(55);
+
+pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> {
+    match command {
+        "see" => see(rest, common),
+        "windows" => windows(rest, common),
+        "find" => find(rest, common),
+        "act" => act(rest, common),
+        "wait" => wait(rest, common),
+        "look" => look(rest, common),
+        "status" => status(rest, common),
+        "stop" => stop(rest, common),
+        "resume" => resume(rest, common),
+        "serve" => serve(rest, common),
+        "bench" => bench_command(rest, common),
+        // Every word after `pilot` belongs to the pilot, `--help` included.
+        "pilot" => pilot(rest),
+        // Only reached without `--fake`: a proxy to the host.
+        #[cfg(feature = "mcp")]
+        "mcp" => client::proxy(common.fake),
+        other => Err(usage(format!("unknown command: {other}"))),
+    }
+}
+
+/// The first text block of a tool result.
+fn text_of(result: &Value) -> &str {
+    result["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == "text"))
+        .and_then(|b| b["text"].as_str())
+        .unwrap_or("")
+}
+
+/// Print a tool result: its text, or its structured content with `--json`.
+/// Returns the exit code.
+fn show(result: &Value, as_json: bool) -> i32 {
+    if as_json {
+        print(&format!("{}\n", result["structuredContent"]));
+    } else {
+        print(&format!("{}\n", text_of(result)));
+    }
+    i32::from(result["isError"] == true)
+}
+
+/// Call one tool through the host and print its reply.
+fn call(common: &Common, tool: &str, arguments: Value) -> Result<i32, Fail> {
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let result = door.call(tool, arguments)?;
+    Ok(show(&result, common.json))
+}
+
+fn see(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse(
+        "see",
+        rest,
+        &["--window", "--scope", "--max"],
+        &["--offscreen", "--colors"],
+        0,
+        &mut common,
+    )?;
+    if common.help {
+        return help();
+    }
+    let mut a = Map::new();
+    if let Some(window) = p.text("--window") {
+        a.insert("window".into(), json!(window));
+    }
+    if p.flags.contains(&"--colors") {
+        a.insert("colors".into(), json!(true));
+    }
+    if let Some(scope) = p.text("--scope") {
+        if !["interactive", "all", "text"].contains(&scope) {
+            return Err(usage("--scope: must be interactive, all or text"));
+        }
+        a.insert("scope".into(), json!(scope));
+    }
+    if let Some(max) = p.number("--max", 1, u64::from(u32::MAX))? {
+        a.insert("max".into(), json!(max));
+    }
+    if p.flags.contains(&"--offscreen") {
+        a.insert("offscreen".into(), json!(true));
+    }
+    call(&common, "see", Value::Object(a))
+}
+
+fn windows(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    parse("windows", rest, &[], &[], 0, &mut common)?;
+    if common.help {
+        return help();
+    }
+    call(&common, "see", json!({ "window": "*" }))
+}
+
+fn find(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse(
+        "find",
+        rest,
+        &["--role", "--window", "--max"],
+        &[],
+        1,
+        &mut common,
+    )?;
+    if common.help {
+        return help();
+    }
+    let mut a = Map::new();
+    if let Some(text) = p.positional.first() {
+        a.insert("query".into(), json!(text));
+    }
+    if let Some(role) = p.text("--role") {
+        steps::role(&json!(role), "--role", "--role button").map_err(|e| usage(e.message()))?;
+        a.insert("role".into(), json!(role));
+    }
+    if a.is_empty() {
+        return Err(usage(
+            "find needs the text to look for, for example: deskhawk find Save --role button",
+        ));
+    }
+    if let Some(window) = p.text("--window") {
+        a.insert("window".into(), json!(window));
+    }
+    if let Some(max) = p.number("--max", 1, u64::from(u32::MAX))? {
+        a.insert("max".into(), json!(max));
+    }
+    call(&common, "find", Value::Object(a))
+}
+
+/// `--help` right after the command word, for the two commands whose
+/// arguments are free text.
+fn wants_help(rest: &[String]) -> bool {
+    matches!(rest.first().map(String::as_str), Some("--help" | "-h"))
+}
+
+/// Text from a file that may have been written by Windows PowerShell, whose
+/// `>` writes UTF-16 and whose `Out-File -Encoding utf8` adds a byte order
+/// mark.
+fn decode_text(bytes: &[u8]) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
+/// The steps of `act --json FILE`: a JSON array of step objects, checked
+/// here the way the tool checks them.
+fn steps_from_json(source: &str) -> Result<Vec<Value>, Fail> {
+    let bytes = if source == "-" {
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(MAX_STEPS_FILE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| usage(format!("--json -: cannot read standard input: {e}")))?;
+        bytes
+    } else {
+        std::fs::read(source).map_err(|e| usage(format!("--json: cannot read the file: {e}")))?
+    };
+    if bytes.len() > MAX_STEPS_FILE {
+        return Err(usage("--json: the steps are larger than 1 MiB"));
+    }
+    let text = decode_text(&bytes).ok_or_else(|| {
+        usage("--json: the steps are not UTF-8 (or UTF-16 with a byte order mark)")
+    })?;
+    let value: Value = serde_json::from_str(text.trim()).map_err(|e| {
+        usage(format!(
+            "--json: not valid JSON (line {}, column {}); it must be an array such as [{{\"invoke\":\"e3\"}}]",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    steps::steps(Some(&value)).map_err(|e| usage(format!("--json: {}", e.message())))?;
+    match value {
+        Value::Array(list) => Ok(list),
+        _ => Err(usage("--json: must be an array of step objects")),
+    }
+}
+
+fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    const OUTER: Outer = Outer {
+        valued: &["--client", "--json"],
+        flags: &["--keep-going", "--as-json", "--fake", "--help", "-h"],
+    };
+    if wants_help(rest) {
+        return help();
+    }
+    let (mut list, found) = shorthand::act(rest, &OUTER).map_err(usage)?;
+    let mut keep_going = false;
+    let mut file: Option<String> = None;
+    for (name, value) in found {
+        match (name.as_str(), value) {
+            ("--keep-going", _) => keep_going = true,
+            ("--json", Some(source)) => {
+                if file.replace(source).is_some() {
+                    return Err(usage("--json is given twice"));
+                }
+            }
+            (name, value) => {
+                common.take(name, value.as_deref());
+            }
+        }
+    }
+    if common.help {
+        return help();
+    }
+    if let Some(source) = file {
+        if !list.is_empty() {
+            return Err(usage(
+                "act: give the steps in words or with --json FILE, not both (to print JSON, use --as-json)",
+            ));
+        }
+        list = steps_from_json(&source)?;
+    }
+    if list.is_empty() {
+        return Err(usage(
+            "act needs at least one step, for example: deskhawk act click e12 then key enter",
+        ));
+    }
+    call(
+        &common,
+        "act",
+        json!({ "steps": list, "stop_on_error": !keep_going }),
+    )
+}
+
+fn wait(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    const OUTER: Outer = Outer {
+        valued: &["--client"],
+        flags: &["--json", "--as-json", "--fake", "--help", "-h"],
+    };
+    if wants_help(rest) {
+        return help();
+    }
+    let (until, timeout, found) = shorthand::wait(rest, &OUTER).map_err(usage)?;
+    for (name, value) in found {
+        common.take(&name, value.as_deref());
+    }
+    if common.help {
+        return help();
+    }
+    let mut a = Map::new();
+    a.insert("until".into(), until);
+    if let Some(ms) = timeout {
+        a.insert("timeout_ms".into(), json!(ms));
+    }
+    call(&common, "wait", Value::Object(a))
+}
+
+/// The `target` argument of the look tool from the command's words.
+/// `None` is the tool's default, the focused window.
+fn look_target(words: &[&str], window: Option<&str>) -> Result<Option<Value>, String> {
+    const HOW: &str = "look takes a ref, `window SEL`, `region X Y W H` or `screen`, for example: deskhawk look e12 --out shot.png";
+    let target = match (words, window) {
+        ([], None) => return Ok(None),
+        ([], Some(sel)) => json!({ "window": sel }),
+        (_, Some(_)) => {
+            return Err("look takes one target: --window SEL or a target, not both".into())
+        }
+        (["screen"], None) => json!("screen"),
+        (["window", sel], None) => json!({ "window": sel }),
+        (["region", x, y, w, h], None) => {
+            let number = |text: &str| {
+                text.parse::<i32>().map_err(|_| {
+                    format!("look region takes four whole numbers X Y W H, got `{text}`")
+                })
+            };
+            json!({ "region": { "x": number(x)?, "y": number(y)?, "w": number(w)?, "h": number(h)? } })
+        }
+        (["window"], None) | (["region", ..], None) => return Err(HOW.into()),
+        ([one], None) => json!(one),
+        _ => return Err(HOW.into()),
+    };
+    steps::look_target(&target, "target").map_err(|e| e.message())?;
+    Ok(Some(target))
+}
+
+/// `look --out` writes a picture and nothing else: the name must end in
+/// `.png`, and a file that is already there stays unless `--force` is given.
+fn check_picture_path(path: &Path, force: bool) -> Result<(), String> {
+    let png = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if !png {
+        return Err("look: --out takes a file name that ends in .png".into());
+    }
+    if !force && path.exists() {
+        return Err(format!(
+            "look: {} is already there; pass --force to replace it",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Write the picture. Without `force` the file is only ever created, so a
+/// file that appeared since the check is not replaced either.
+fn write_picture(path: &Path, png: &[u8], force: bool) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    options.open(path)?.write_all(png)
+}
+
+fn look(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse(
+        "look",
+        rest,
+        &["--out", "--max-px", "--window"],
+        &["--force"],
+        5,
+        &mut common,
+    )?;
+    if common.help {
+        return help();
+    }
+    let words: Vec<&str> = p.positional.iter().map(String::as_str).collect();
+    let target = look_target(&words, p.text("--window")).map_err(usage)?;
+    let out = p.text("--out").map(PathBuf::from);
+    let force = p.flags.contains(&"--force");
+    if let Some(path) = &out {
+        check_picture_path(path, force).map_err(usage)?;
+    }
+    let mut a = Map::new();
+    if let Some(target) = target {
+        a.insert("target".into(), target);
+    }
+    if let Some(px) = p.number("--max-px", 16, 2048)? {
+        a.insert("max_px".into(), json!(px));
+    }
+    if out.is_none() {
+        // No picture is made unless a file was asked for.
+        a.insert("image".into(), json!(false));
+    }
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let mut result = door.call("look", Value::Object(a))?;
+    let failed = result["isError"] == true;
+
+    let mut saved: Option<PathBuf> = None;
+    if let (Some(path), false) = (&out, failed) {
+        let png = result["content"]
+            .as_array()
+            .and_then(|blocks| blocks.iter().find(|b| b["type"] == "image"))
+            .and_then(|b| b["data"].as_str())
+            .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+            .ok_or_else(|| Fail::Runtime("the engine host sent no picture".into()))?;
+        write_picture(path, &png, force)
+            .map_err(|e| Fail::Runtime(format!("cannot write {}: {e}", path.display())))?;
+        saved = Some(std::path::absolute(path).unwrap_or_else(|_| path.clone()));
+    }
+    if common.json {
+        let mut data = result["structuredContent"].take();
+        if let (Some(path), Some(map)) = (&saved, data.as_object_mut()) {
+            map.insert("saved".into(), json!(path.display().to_string()));
+        }
+        print(&format!("{data}\n"));
+    } else {
+        let mut text = text_of(&result).to_string();
+        if let Some(path) = &saved {
+            text.push_str(&format!("\nsaved {}", path.display()));
+        }
+        print(&format!("{text}\n"));
+    }
+    Ok(i32::from(failed))
+}
+
+fn status(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    parse("status", rest, &[], &[], 0, &mut common)?;
+    if common.help {
+        return help();
+    }
+    call(&common, "status", json!({}))
+}
+
+/// `deskhawk stop [reason]`. It never starts an engine: with no host
+/// running nothing is acting, and the stop goes on record for the next one.
+fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse("stop", rest, &[], &[], 64, &mut common)?;
+    if common.help {
+        return help();
+    }
+    let reason = p.positional.join(" ");
+    let reason = reason.trim();
+    let name = common.client_name()?;
+    let mut arguments = json!({ "stop": true });
+    if !reason.is_empty() {
+        arguments["reason"] = json!(reason);
+    }
+    if let Some(mut door) = Door::existing(common.fake, &name)? {
+        let result = door.call("status", arguments)?;
+        return Ok(show(&result, common.json));
+    }
+    let Some(dir) = state::dir(common.fake) else {
+        return Err(Fail::Runtime(
+            "no engine host is running, and there is no state folder to record the stop in".into(),
+        ));
+    };
+    let on_record = if reason.is_empty() {
+        "stopped from the command line"
+    } else {
+        reason
+    };
+    state::write_stop(&dir, on_record, SystemTime::now())
+        .map_err(|e| Fail::Runtime(format!("cannot record the stop in {}: {e}", dir.display())))?;
+    // A host may have come up in between, too late to read the record.
+    if let Some(mut door) = Door::existing(common.fake, &name)? {
+        let result = door.call("status", arguments)?;
+        return Ok(show(&result, common.json));
+    }
+    if common.json {
+        print(&format!(
+            "{}\n",
+            json!({ "state": "stopped", "host_pid": null, "recorded": true })
+        ));
+    } else {
+        print("no engine host is running; the stop is on record and the next one starts stopped\n");
+    }
+    Ok(0)
+}
+
+/// Wait until no host listens on the pipe any more.
+fn host_gone(fake: bool) -> Result<bool, Fail> {
+    let begun = Instant::now();
+    while client::host_is_up(fake)? {
+        if begun.elapsed() > HOST_EXIT_WAIT {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Ok(true)
+}
+
+/// Ask the person at the PC. This is the only place that opens the box.
+/// The fake desktop has no person to ask: with `--fake` the answer is No.
+fn ask_to_resume(fake: bool, question: &str) -> bool {
+    if fake {
+        crate::warn("the fake desktop has nobody to ask: the answer is No");
+        return false;
+    }
+    pipe::ask_yes_no("DeskHawk: let agents use this PC again?", question)
+}
+
+/// `deskhawk resume`: only a Yes in the native box lifts a stop.
+fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    parse("resume", rest, &[], &[], 0, &mut common)?;
+    if common.help {
+        return help();
+    }
+    let name = common.client_name()?;
+    let dir = state::dir(common.fake);
+    // A stop made with the stop key is also on record in the default folder.
+    let on_record = dir.as_deref().and_then(state::read_stop).or_else(|| {
+        if common.fake {
+            None
+        } else {
+            state::default_dir().as_deref().and_then(state::read_stop)
+        }
+    });
+    let mut door = Door::existing(common.fake, &name)?;
+    let live = match &mut door {
+        Some(door) => {
+            let result = door.call("status", json!({}))?;
+            let data = &result["structuredContent"];
+            (data["state"] == "stopped").then(|| data["reason"].as_str().unwrap_or("").to_string())
+        }
+        None => None,
+    };
+    let Some(record) = state::stop_to_lift(on_record, live) else {
+        print("deskhawk is not stopped: nothing to resume\n");
+        return Ok(0);
+    };
+    if !ask_to_resume(common.fake, &state::resume_question(&record)) {
+        print("still stopped: nothing was changed\n");
+        return Ok(0);
+    }
+    // With no state folder of its own, a real host can still have a record
+    // of the stop key in the default folder.
+    let default = if common.fake {
+        None
+    } else {
+        state::default_dir()
+    };
+    if let Some(dir) = dir.as_deref().or(default.as_deref()) {
+        state::clear_stops(dir, default.as_deref()).map_err(|e| {
+            Fail::Runtime(format!(
+                "cannot remove the stop record in {}: {e}",
+                dir.display()
+            ))
+        })?;
+    }
+    // The stopped engine cannot be started again: end its host and let a
+    // fresh one take its place.
+    if let Some(mut door) = door {
+        let _ = door.request("deskhawk/shutdown", json!({}));
+        drop(door);
+        if !host_gone(common.fake)? {
+            return Err(Fail::Runtime(
+                "the stop record is removed, but the old engine host has not exited; run `deskhawk serve --shutdown`".into(),
+            ));
+        }
+    }
+    match Door::open(common.fake, &name) {
+        Ok(door) => print(&format!(
+            "resumed: a fresh engine host is running (process {})\n",
+            door.host["pid"].as_u64().unwrap_or(0)
+        )),
+        Err(_) => print("resumed: the next command starts the engine host\n"),
+    }
+    Ok(0)
+}
+
+/// Seconds for `--idle-exit-s`: the option, else the environment, else 600.
+fn idle_seconds(option: Option<u64>, env: Option<&str>) -> u64 {
+    option
+        .or_else(|| env.and_then(|v| v.trim().parse().ok()))
+        .unwrap_or(host::DEFAULT_IDLE_EXIT_S)
+}
+
+fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse(
+        "serve",
+        rest,
+        &["--idle-exit-s"],
+        &["--shutdown"],
+        0,
+        &mut common,
+    )?;
+    if common.help {
+        return help();
+    }
+    if p.flags.contains(&"--shutdown") {
+        let name = common.client_name()?;
+        let Some(mut door) = Door::existing(common.fake, &name)? else {
+            print("no engine host is running\n");
+            return Ok(0);
+        };
+        let pid = door.host["pid"].as_u64().unwrap_or(0);
+        door.request("deskhawk/shutdown", json!({}))
+            .map_err(Fail::Runtime)?;
+        drop(door);
+        if !host_gone(common.fake)? {
+            return Err(Fail::Runtime(format!(
+                "the engine host (process {pid}) has not exited in time"
+            )));
+        }
+        print(&format!("the engine host (process {pid}) has exited\n"));
+        return Ok(0);
+    }
+    // Ten years is as good as never.
+    let option = p.number("--idle-exit-s", 0, 315_360_000)?;
+    let idle_exit_s = idle_seconds(option, std::env::var(host::IDLE_VAR).ok().as_deref());
+    if !common.fake && !crate::ENGINE_BUILT {
+        return Err(usage(crate::NO_ENGINE));
+    }
+    let options = host::Options {
+        pipe: client::pipe_name(common.fake)?,
+        idle_exit_s,
+        state_dir: state::dir(common.fake),
+        audit: Audit::from_env(common.fake),
+        fake: common.fake,
+    };
+    let fake = common.fake;
+    Ok(host::run(options, move || crate::start_engine(fake)))
+}
+
+fn bench_command(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse(
+        "bench",
+        rest,
+        &["--runs", "--fixture"],
+        &["--sizes"],
+        0,
+        &mut common,
+    )?;
+    if common.help {
+        return help();
+    }
+    let runs = p
+        .number("--runs", 1, bench::MAX_RUNS as u64)?
+        .map_or(bench::DEFAULT_RUNS, |n| n as usize);
+    let options = bench::Options {
+        runs,
+        fixture: p.text("--fixture").map(PathBuf::from),
+        fake: common.fake,
+        sizes: p.flags.contains(&"--sizes"),
+    };
+    bench::run(&options, &mut std::io::stdout().lock())
+}
+
+/// The pilot program, in the folder of the program at `this`.
+fn pilot_program(this: &Path) -> PathBuf {
+    this.with_file_name(format!("deskhawk-pilot{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Run `program` with `args` on this terminal and return its exit code.
+/// A missing program is one line and code 2.
+fn run_pilot(program: &Path, args: &[String]) -> i32 {
+    if !program.is_file() {
+        crate::warn(
+            "the pilot is a separate program, deskhawk-pilot, and it is not installed next to this one",
+        );
+        return 2;
+    }
+    match Command::new(program).args(args).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            crate::warn(&format!("cannot start the pilot: {e}"));
+            1
+        }
+    }
+}
+
+/// `deskhawk pilot [options...]`: the pilot program next to this one.
+fn pilot(rest: &[String]) -> Result<i32, Fail> {
+    let this = std::env::current_exe()
+        .map_err(|e| Fail::Runtime(format!("cannot find this program's own file: {e}")))?;
+    Ok(run_pilot(&pilot_program(&this), rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_saved_as_png_and_replaces_nothing_unless_forced() {
+        let dir = std::env::temp_dir().join(format!("deskhawk-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.PNG");
+        assert!(check_picture_path(&dir.join("notes.txt"), true).is_err());
+        assert!(check_picture_path(&dir.join("png"), false).is_err());
+        assert!(check_picture_path(&path, false).is_ok());
+
+        write_picture(&path, b"one", false).unwrap();
+        assert!(check_picture_path(&path, false).is_err());
+        assert!(write_picture(&path, b"two", false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"one");
+
+        assert!(check_picture_path(&path, true).is_ok());
+        write_picture(&path, b"2", true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"2");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn steps_files_written_by_powershell_are_read() {
+        let text = r#"[{"set":"e5","text":"héllo"}]"#;
+        assert_eq!(decode_text(text.as_bytes()).as_deref(), Some(text));
+        let mut with_mark = vec![0xEF, 0xBB, 0xBF];
+        with_mark.extend_from_slice(text.as_bytes());
+        assert_eq!(decode_text(&with_mark).as_deref(), Some(text));
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_text(&utf16).as_deref(), Some(text));
+        assert_eq!(decode_text(&utf16[..utf16.len() - 1]), None);
+        assert_eq!(decode_text(&[0xC3, 0x28]), None);
+        assert_eq!(decode_text(b"").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn look_targets() {
+        assert_eq!(look_target(&[], None), Ok(None));
+        assert_eq!(look_target(&["e40"], None), Ok(Some(json!("e40"))));
+        assert_eq!(look_target(&["screen"], None), Ok(Some(json!("screen"))));
+        assert_eq!(
+            look_target(&["window", "Save As"], None),
+            Ok(Some(json!({"window": "Save As"})))
+        );
+        assert_eq!(
+            look_target(&[], Some("0x1001")),
+            Ok(Some(json!({"window": "0x1001"})))
+        );
+        assert_eq!(
+            look_target(&["region", "-10", "20", "300", "200"], None),
+            Ok(Some(
+                json!({"region": {"x": -10, "y": 20, "w": 300, "h": 200}})
+            ))
+        );
+        for (words, window, part) in [
+            (&["Save"][..], None, "target: as a string must be"),
+            (&["window"][..], None, "look takes a ref"),
+            (&["region", "1", "2", "3"][..], None, "look takes a ref"),
+            (&["region", "1", "2", "3", "wide"][..], None, "got `wide`"),
+            (&["region", "1", "2", "0", "5"][..], None, "target.region.w"),
+            (&["e1", "e2"][..], None, "look takes a ref"),
+            (&["e1"][..], Some("x"), "not both"),
+            (&["window", "*"][..], None, "target.window"),
+        ] {
+            let error = look_target(words, window).unwrap_err();
+            assert!(error.contains(part), "{words:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn idle_time() {
+        assert_eq!(idle_seconds(None, None), 600);
+        assert_eq!(idle_seconds(Some(0), Some("30")), 0);
+        assert_eq!(idle_seconds(None, Some(" 30 ")), 30);
+        assert_eq!(idle_seconds(None, Some("soon")), 600);
+        assert_eq!(idle_seconds(Some(5), None), 5);
+    }
+
+    #[test]
+    fn the_pilot_is_looked_for_next_to_this_program() {
+        let dir = Path::new("some").join("dir");
+        let program = pilot_program(&dir.join(format!("deskhawk{}", std::env::consts::EXE_SUFFIX)));
+        assert_eq!(
+            program,
+            dir.join(format!("deskhawk-pilot{}", std::env::consts::EXE_SUFFIX))
+        );
+    }
+
+    #[test]
+    fn a_missing_pilot_is_exit_code_2() {
+        let missing = std::env::temp_dir()
+            .join(format!("deskhawk-no-pilot-{}", std::process::id()))
+            .join("deskhawk-pilot");
+        assert_eq!(run_pilot(&missing, &["--help".to_string()]), 2);
+    }
+
+    #[test]
+    fn the_options_go_through_unchanged_and_the_exit_code_comes_back() {
+        // A shell stands in for the pilot: the words reach it as given.
+        let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        #[cfg(windows)]
+        let (shell, args) = (
+            std::env::var_os("ComSpec").map_or_else(
+                || PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+                PathBuf::from,
+            ),
+            words(&["/d", "/c", "exit 7"]),
+        );
+        #[cfg(unix)]
+        let (shell, args) = (PathBuf::from("/bin/sh"), words(&["-c", "exit 7"]));
+        assert_eq!(run_pilot(&shell, &args), 7);
+    }
+
+    #[test]
+    fn help_is_seen_before_free_text() {
+        let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(wants_help(&words(&["--help"])));
+        assert!(wants_help(&words(&["-h", "x"])));
+        assert!(!wants_help(&words(&["type", "--help"])));
+        assert!(!wants_help(&[]));
+    }
+}

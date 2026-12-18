@@ -1,0 +1,84 @@
+# Platforms
+
+| System | Backend | How it was checked |
+|---|---|---|
+| Windows 11 (x64) | `crates/win` | Built and tested on one PC |
+| macOS | `crates/mac` | Compile-checked for `aarch64-apple-darwin` and `x86_64-apple-darwin`; pure parts unit-tested on Windows. Never run on a Mac |
+| Linux | `crates/linux` | Compile-checked for `x86_64-unknown-linux-gnu`; pure parts unit-tested on Windows. Never run on a Linux desktop |
+
+The `deskhawk` program holds the engine for the system it is built for. The cargo feature `engine`, on by default, builds the Windows, macOS or Linux backend into it; `--no-default-features` gives a program with the fake desktop only. It is built for all three systems and tested on Windows only. On macOS and Linux the engine host and its Unix domain socket compile but have never run. Each of those backends also has its own test driver, `cargo run --example probe`, inside its folder.
+
+On every system the engine host refuses to run with raised rights: as administrator on Windows (an elevated User Account Control token), as root on macOS and Linux. It exits with code 3. This refusal has not been tried with a real elevated process.
+
+You need Rust 1.95 or newer on every system.
+
+## Windows
+
+**Implemented:** reading, acting, waiting, `look` and engine control, as described in [commands.md](commands.md). Controls are read through UI Automation; WinEvents mark windows dirty for the timeline. Real input, `open`, the stop key and the pause on the person's input come from `crates/input`. Windows whose accessibility tree is empty are read from their live picture as picture items (`pN`), with text read by the recogniser built into Windows. `see --colors` and `look` read colours from the screen.
+
+**Checked:** automatic tests cover the engine, the command line, the host and its named pipe, and picture items. A small set of tests that send real mouse and keyboard input to a test window was also run, on one PC. Numbers: [benchmarks.md](benchmarks.md).
+
+**Not implemented or not possible:**
+
+- A program with normal rights cannot read or drive the User Account Control prompt, the lock screen and sign-in screen, or windows of programs running as administrator. These are reported as `no_access`. See [safety.md](safety.md).
+- Without a text recogniser on the PC, picture items have no names.
+- The named pipe's refusal of other accounts and remote clients is set when the pipe is created; it was not tested from a second account or a second PC.
+
+**Permissions:** none beyond a normal user account. DeskHawk never asks for more rights.
+
+**Build:**
+
+```
+cargo build --release -p deskhawk
+cargo test --workspace -- --test-threads=1
+```
+
+The tests that send real input are marked `#[ignore]`. Run them with `-- --ignored --test-threads=1`, on a desktop you are not using for anything else at that moment.
+
+## macOS
+
+**Implemented in code, never run:** the `Desktop` over the accessibility API (`AXUIElement`), Quartz window lists and events, real input through Quartz events, the guard and the stop key, `open`, and `look` through ScreenCaptureKit. The Windows backend's scene, timeline and find modules are reused unchanged.
+
+**Not implemented:** `colors` (so `see --colors` has no colours) and marked pictures; both return `unsupported`. Picture items are not built. Other known gaps, from `crates/mac/TESTING.md`:
+
+- The menu bar is not part of any window's tree and is not read.
+- A sheet read through its own id gives a frame only; read the window it belongs to.
+- Chromium and Electron apps may read as nearly empty, because the private attribute that makes them build their tree is not set.
+- Typing into an element inside a popover that hangs outside its window may be refused as not in front.
+
+**Coordinates** are screen points with the origin at the top left of the main display. On a Retina display one point is two pixels, so a PNG from `look` can be larger than its rectangle.
+
+**Permissions**, granted by hand in System Settings > Privacy & Security. The backend never asks for a permission and never opens System Settings. The entry in the list is the program that started it, usually the terminal app (not checked on a Mac).
+
+| Permission | Needed for |
+|---|---|
+| Accessibility | Reading windows and controls; posting input events |
+| Screen Recording | `look`; possibly window titles |
+| Input Monitoring | The guard and the stop key (a listen-only event tap) |
+
+Which permission covers which call is itself one of the things to confirm on a Mac. `look` needs macOS 14 or later.
+
+## Linux
+
+**Implemented in code, never run:** the `Desktop` over AT-SPI through D-Bus; on X11, real input, the guard, the stop key and `look`; `open` through `xdg-open` with the target as one argument. The Windows backend's scene, timeline and find modules are reused unchanged. No C libraries, `pkg-config` or C compiler are needed to build.
+
+**X11 and Wayland differ.** On Wayland a client cannot send input to other apps, see the person's input, grab a key or read the screen without a portal, and the portal routes are not built. On Wayland, real input, bringing a window to the front, the guard, the stop key and `look` return `unsupported` and are left out of `status`. Element positions on Wayland are relative to their window, not to the screen.
+
+**Not implemented:** `colors` and marked pictures. Picture items are not built. Other known gaps, from `crates/linux/TESTING.md`:
+
+- Windows of apps that do not speak AT-SPI are not listed, also on X11.
+- Characters the active keyboard layout has no key for cannot be typed.
+- An element's AT-SPI id is not read.
+- A window is matched to its X window by process id and title. Where that fails, input steps aimed at it are refused.
+
+**Requirements:** the at-spi2 service (`at-spi2-core`) and the desktop's accessibility switch turned on. When the switch is off, the backend refuses to list windows and prints the `busctl` command that turns it on; it never changes the switch itself.
+
+## How to help
+
+Running a backend on a real desktop for the first time is the most useful thing anyone can do for this project.
+
+- macOS: follow [crates/mac/TESTING.md](../crates/mac/TESTING.md). Use a test app with nothing private in it.
+- Linux: follow [crates/linux/TESTING.md](../crates/linux/TESTING.md), in an X11 session and in a Wayland session if you can.
+- Voice pilot: follow [crates/pilot/TESTING.md](../crates/pilot/TESTING.md) with your own provider key.
+
+Then open a "Tested on my system" issue with what worked and what did not. See [CONTRIBUTING.md](../CONTRIBUTING.md).

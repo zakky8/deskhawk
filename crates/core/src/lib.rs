@@ -1,0 +1,635 @@
+//! DeskHawk core: the types every part shares and the [`Desktop`] trait.
+//!
+//! No operating-system code lives here. A backend (one each for Windows,
+//! macOS and Linux) implements [`Desktop`]. The command line and the live
+//! pilot are written against the trait only.
+//!
+//! All rectangles and points are physical screen pixels.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Most steps one `act` call may carry.
+pub const MAX_STEPS: usize = 32;
+/// Longest a single `wait` may block, so it fits every client's tool timeout.
+pub const MAX_WAIT_MS: u64 = 45_000;
+/// Most characters one `type` step may carry. Typing is slow and goes to
+/// whatever has focus, so a longer text is sent in several steps.
+pub const MAX_TYPE_CHARS: usize = 10_000;
+/// Default cap on elements returned by `see`.
+pub const DEFAULT_SEE_MAX: usize = 250;
+
+// ---------------------------------------------------------------- geometry
+
+/// A rectangle in physical screen pixels. `x`,`y` is the top-left corner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+    pub fn center(&self) -> (i32, i32) {
+        (self.x + self.w / 2, self.y + self.h / 2)
+    }
+    pub fn contains(&self, px: i32, py: i32) -> bool {
+        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+    }
+}
+
+// ------------------------------------------------------------------ errors
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// No window or element matched.
+    NotFound,
+    /// The ref was valid once but its element is gone.
+    StaleRef,
+    /// The app did not answer before the deadline.
+    Timeout,
+    /// The engine will not do this (for example: target is not actionable).
+    Refused,
+    /// A person or an agent stopped the engine. Only a person can resume.
+    Stopped,
+    /// The person is using the mouse or keyboard right now.
+    Paused,
+    /// The window belongs to a more privileged process.
+    NoAccess,
+    /// Not available on this platform or in this build.
+    Unsupported,
+    /// The request itself is malformed.
+    Invalid,
+    /// An operating-system call failed.
+    Os,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Error {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl Error {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn not_found(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::NotFound, m)
+    }
+    pub fn stale(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::StaleRef, m)
+    }
+    pub fn timeout(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Timeout, m)
+    }
+    pub fn refused(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Refused, m)
+    }
+    pub fn unsupported(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Unsupported, m)
+    }
+    pub fn invalid(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Invalid, m)
+    }
+    pub fn os(m: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Os, m)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+// ----------------------------------------------------------------- windows
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowInfo {
+    /// The window handle as an integer. Stable while the window lives.
+    pub id: u64,
+    pub title: String,
+    /// Executable name without extension, lower case ("notepad").
+    pub app: String,
+    pub pid: u32,
+    pub rect: Rect,
+    pub focused: bool,
+    pub minimized: bool,
+    /// False when the window belongs to a more privileged process: it can be
+    /// listed but not read or driven.
+    pub accessible: bool,
+}
+
+/// Which window a request is about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowSel {
+    /// The foreground window.
+    Focused,
+    /// A window id from [`WindowInfo::id`].
+    Id(u64),
+    /// The first visible window whose title contains this text (case-insensitive).
+    Title(String),
+    /// Every visible top-level window.
+    All,
+}
+
+// ---------------------------------------------------------------- elements
+
+/// One control on screen.
+///
+/// `role` is a lower-case name from this list: button, checkbox, combobox,
+/// edit, link, image, list, listitem, menu, menubar, menuitem, progressbar,
+/// radiobutton, scrollbar, slider, spinner, statusbar, tab, tabitem, text,
+/// toolbar, tooltip, tree, treeitem, group, document, pane, window, table,
+/// header, headeritem, dataitem, datagrid, splitbutton, titlebar, separator,
+/// thumb, custom.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Element {
+    /// Short handle such as "e12". Valid until the element disappears.
+    #[serde(rename = "ref")]
+    pub r: String,
+    pub role: String,
+    pub name: String,
+    /// Current value for edits, sliders and the like. Always `None` for
+    /// password fields.
+    pub value: Option<String>,
+    pub rect: Rect,
+    /// Depth in the window's control tree; the window itself is 0.
+    pub depth: u16,
+    pub enabled: bool,
+    pub focused: bool,
+    pub offscreen: bool,
+    pub password: bool,
+    /// Any of: checked, unchecked, mixed, expanded, collapsed, selected.
+    pub states: Vec<String>,
+    /// Any of: invoke, set, toggle, expand, select, scroll.
+    pub actions: Vec<String>,
+    /// The app's own stable id for the control, when it has one.
+    pub aid: String,
+}
+
+/// How much of a window `see` returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Controls a person could act on, plus focused and named text near them.
+    Interactive,
+    /// Every element.
+    All,
+    /// Elements that carry text (names or values), for reading a window.
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeeOptions {
+    pub scope: Scope,
+    /// Cap on elements returned.
+    pub max: usize,
+    /// Include elements scrolled out of view.
+    pub offscreen: bool,
+}
+
+impl Default for SeeOptions {
+    fn default() -> Self {
+        Self {
+            scope: Scope::Interactive,
+            max: DEFAULT_SEE_MAX,
+            offscreen: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub window: WindowInfo,
+    /// Grows when a fresh read differs from the last one.
+    pub generation: u64,
+    pub elements: Vec<Element>,
+    /// Elements in the window before `scope` and `max` were applied.
+    pub total: usize,
+    pub truncated: bool,
+    /// Time the OS read took, in milliseconds (0 when served from the live model).
+    pub read_ms: f64,
+    /// False when the app exposes no accessibility data worth using.
+    pub has_tree: bool,
+}
+
+/// A search for elements. `text` is matched case-insensitively against the
+/// name, the value and the app's own id. Empty `text` matches every element
+/// of the given role.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Query {
+    pub text: String,
+    pub role: Option<String>,
+    pub window: WindowSel,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FindHit {
+    pub window: WindowInfo,
+    pub element: Element,
+}
+
+// ---------------------------------------------------------------- timeline
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    /// Position in the timeline. Starts at 1 and only grows.
+    pub seq: u64,
+    /// Milliseconds since the engine started.
+    pub t_ms: u64,
+    /// Window the change belongs to (0 when none).
+    pub window: u64,
+    #[serde(flatten)]
+    pub kind: ChangeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum ChangeKind {
+    WindowOpened {
+        title: String,
+        app: String,
+    },
+    WindowClosed {
+        title: String,
+        app: String,
+    },
+    WindowFocused {
+        title: String,
+        app: String,
+    },
+    WindowTitle {
+        from: String,
+        to: String,
+    },
+    WindowMoved {
+        rect: Rect,
+    },
+    WindowMinimized,
+    WindowRestored,
+    ElementAdded {
+        element: Element,
+    },
+    ElementRemoved {
+        r: String,
+        role: String,
+        name: String,
+    },
+    /// `field` is one of: name, value, enabled, rect, states, focused.
+    /// Values of password fields are never placed in `from` or `to`.
+    ElementChanged {
+        r: String,
+        role: String,
+        name: String,
+        field: String,
+        from: String,
+        to: String,
+    },
+    FocusMoved {
+        r: String,
+        role: String,
+        name: String,
+    },
+    /// The window changed too much to list element by element.
+    Rebuilt {
+        added: usize,
+        removed: usize,
+        changed: usize,
+    },
+    Note {
+        text: String,
+    },
+}
+
+/// What `wait` blocks on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitUntil {
+    /// Any timeline entry after `since`.
+    AnyChange,
+    /// No timeline entry for this long.
+    Quiet { ms: u64 },
+    /// An element matching the query is present (or absent).
+    Element { query: Query, present: bool },
+    /// Some element's name or value contains this text (case-insensitive).
+    Text { contains: String, window: WindowSel },
+    /// A visible window whose title contains this text is present (or absent).
+    Window {
+        title_contains: String,
+        present: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaitResult {
+    pub met: bool,
+    /// Timeline entries after the caller's `since`.
+    pub changes: Vec<Change>,
+    /// Latest timeline position; pass it as the next `since`.
+    pub seq: u64,
+    pub waited_ms: u64,
+}
+
+// ----------------------------------------------------------------- actions
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Where a pointer action lands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// An element ref such as "e12".
+    Ref(String),
+    /// A raw screen point, for surfaces with no elements.
+    Point { x: i32, y: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Click. On a ref with an invoke action and a single left click, the
+    /// backend may use the pattern instead of moving the pointer.
+    Click {
+        target: Target,
+        button: MouseButton,
+        count: u8,
+    },
+    /// Press a control through its accessibility action only. No pointer.
+    Invoke { target: String },
+    /// Replace the text of an edit control.
+    Set { target: String, text: String },
+    /// Type text as keystrokes into `into` (focused first) or the current focus.
+    Type { text: String, into: Option<String> },
+    /// Press a chord such as "ctrl+s", "alt+f4", "enter".
+    Key { chord: String },
+    /// Scroll by wheel notches; positive `dy` scrolls down.
+    Scroll { target: Target, dx: i32, dy: i32 },
+    /// Toggle a checkbox or switch; `to` forces a state.
+    Toggle { target: String, to: Option<bool> },
+    /// Select a list item, tab or radio button.
+    Select { target: String },
+    /// Expand (`open: true`) or collapse a combo box, tree item or menu.
+    Expand { target: String, open: bool },
+    /// Bring a window to the front.
+    Focus { window: WindowSel },
+    /// Open an app, file or URL through the shell's open verb. No arguments.
+    Open { target: String },
+    /// Sleep on the PC.
+    Wait { ms: u64 },
+    /// Block on the PC until the condition holds or the timeout passes.
+    WaitFor { until: WaitUntil, timeout_ms: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// The step ran and the scene changed.
+    Confirmed,
+    /// The step ran and nothing changed before the settle deadline.
+    NoChange,
+    /// The step ran; the backend could not observe its effect.
+    Unverified,
+    /// The engine would not run it (stopped, paused, not actionable).
+    Refused,
+    /// The step was attempted and failed.
+    Failed,
+    /// An earlier step failed and `stop_on_error` was set.
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepResult {
+    pub index: usize,
+    /// A short echo of the step that is safe to log: text typed into a
+    /// password field appears as its length only.
+    pub step: String,
+    pub effect: Effect,
+    /// "pattern", "input", "shell", "wait" or "none".
+    pub route: String,
+    /// Reason or error text; empty on plain success.
+    pub detail: String,
+    /// Error code when `effect` is `Refused` or `Failed`.
+    pub error: Option<ErrorCode>,
+    /// Timeline entries produced while the step ran and settled.
+    pub changes: Vec<Change>,
+    pub ms: f64,
+}
+
+// ------------------------------------------------------------------ pixels
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookTarget {
+    Element(String),
+    Window(WindowSel),
+    Region(Rect),
+    /// The primary screen.
+    Screen,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorShare {
+    /// "#RRGGBB"
+    pub hex: String,
+    /// A plain name such as "blue", "dark green", "white".
+    pub name: String,
+    /// Share of the region's pixels, 0.0 to 1.0.
+    pub share: f32,
+}
+
+/// The result of `look`. Not serializable on purpose: the PNG travels as an
+/// MCP image block, not as JSON numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub png: Vec<u8>,
+    /// The screen rectangle that was captured.
+    pub rect: Rect,
+    /// Size of the PNG after scaling.
+    pub width: u32,
+    pub height: u32,
+    /// Main colours, largest share first (at most 5).
+    pub colors: Vec<ColorShare>,
+}
+
+/// The colours of one element, read from the live picture.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ElementColors {
+    #[serde(rename = "ref")]
+    pub r: String,
+    /// The colour that covers most of the element.
+    pub fill: ColorShare,
+    /// The next colour by share, usually the text or the icon.
+    pub ink: Option<ColorShare>,
+}
+
+/// A numbered label drawn on a frame. `r` is the ref to act on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub n: u32,
+    #[serde(rename = "ref")]
+    pub r: String,
+    pub rect: Rect,
+}
+
+/// A frame with numbered marks on the controls a model cannot name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkedLook {
+    pub look: Look,
+    pub marks: Vec<Mark>,
+}
+
+// ------------------------------------------------------------------ status
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Ready,
+    /// The person is using the mouse or keyboard.
+    Paused,
+    /// Stopped by the stop key or by `stop`. Only a person can resume.
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub version: String,
+    /// "windows", "macos" or "linux".
+    pub platform: String,
+    pub state: RunState,
+    pub reason: Option<String>,
+    /// Names of what this backend can do, e.g. "see", "act", "timeline", "look".
+    pub capabilities: Vec<String>,
+    /// Latest timeline position.
+    pub seq: u64,
+    pub tracked_windows: usize,
+}
+
+// ------------------------------------------------------------------- trait
+
+/// A desktop the engine can see and drive.
+///
+/// Every method may be called from any thread. Methods that touch the OS
+/// honour the backend's read deadline and never block forever.
+pub trait Desktop: Send + Sync {
+    fn status(&self) -> Status;
+
+    /// Visible top-level windows, front to back.
+    fn windows(&self) -> Result<Vec<WindowInfo>>;
+
+    /// The elements of one window. `WindowSel::All` is invalid here.
+    /// Calling `see` on a window makes it a tracked window.
+    fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot>;
+
+    /// Elements matching the query, best matches first, at most `max`.
+    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>>;
+
+    /// Run steps in order. Returns one result per step, always the same
+    /// length as `steps`: after a failure with `stop_on_error`, the rest are
+    /// `Effect::Skipped`.
+    fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult>;
+
+    /// Timeline entries with `seq > since`, and the latest position.
+    /// Never blocks.
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64);
+
+    /// Block until the condition holds or `timeout_ms` passes
+    /// (capped at [`MAX_WAIT_MS`]).
+    fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult>;
+
+    /// Capture pixels as a PNG no larger than `max_px` on its longest side.
+    fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look>;
+
+    /// Fill and text colours for the given refs of one window, read from the
+    /// live picture. No image is returned.
+    fn colors(&self, _window: &WindowSel, _refs: &[String]) -> Result<Vec<ElementColors>> {
+        Err(Error::unsupported(
+            "this backend cannot read element colours",
+        ))
+    }
+
+    /// Like [`Desktop::look`], with numbered marks drawn on the frame.
+    fn look_marked(&self, _target: &LookTarget, _max_px: u32) -> Result<MarkedLook> {
+        Err(Error::unsupported("this backend cannot draw marks"))
+    }
+
+    /// Stop all actions. There is no `resume` on this trait on purpose.
+    fn stop(&self, reason: &str);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_center_and_contains() {
+        let r = Rect::new(10, 20, 100, 50);
+        assert_eq!(r.center(), (60, 45));
+        assert!(r.contains(10, 20));
+        assert!(!r.contains(110, 20));
+        assert!(Rect::new(0, 0, 0, 5).is_empty());
+    }
+
+    #[test]
+    fn change_serializes_flat_with_kind_tag() {
+        let c = Change {
+            seq: 7,
+            t_ms: 1200,
+            window: 42,
+            kind: ChangeKind::WindowOpened {
+                title: "Save As".into(),
+                app: "notepad".into(),
+            },
+        };
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(v["seq"], 7);
+        assert_eq!(v["kind"], "window_opened");
+        assert_eq!(v["title"], "Save As");
+        let back: Change = serde_json::from_value(v).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn element_ref_field_is_named_ref_in_json() {
+        let e = Element {
+            r: "e1".into(),
+            role: "button".into(),
+            name: "OK".into(),
+            value: None,
+            rect: Rect::new(1, 2, 3, 4),
+            depth: 2,
+            enabled: true,
+            focused: false,
+            offscreen: false,
+            password: false,
+            states: vec![],
+            actions: vec!["invoke".into()],
+            aid: String::new(),
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["ref"], "e1");
+    }
+}

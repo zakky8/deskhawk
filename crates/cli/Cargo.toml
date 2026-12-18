@@ -1,0 +1,64 @@
+[package]
+name = "deskhawk"
+description = "DeskHawk: live eyes and hands for AI on the desktop. Engine host, command line, skill and bench."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "deskhawk"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deskhawk"
+path = "src/main.rs"
+
+[features]
+default = ["engine"]
+# The real engine for the system this is built for. Build with
+# --no-default-features for the fake desktop only.
+engine = ["dep:deskhawk-win", "dep:deskhawk-mac", "dep:deskhawk-linux"]
+# The MCP door: `deskhawk mcp`, its tool list and its instructions. Off by
+# default: agents use the commands and the skill, and the program people get
+# has no MCP in it.
+mcp = []
+
+# The MCP door's own tests are not even built without it.
+[[test]]
+name = "stdio"
+path = "tests/stdio.rs"
+required-features = ["mcp"]
+
+[dependencies]
+deskhawk-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+
+# The engine host's socket and the detached start on macOS and Linux.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+deskhawk-mac = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+deskhawk-linux = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+deskhawk-win = { workspace = true, optional = true }
+# The engine host's named pipe, the detached start and the resume box.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

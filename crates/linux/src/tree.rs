@@ -1,0 +1,704 @@
+//! Walk one window's accessibility tree and turn it into raw nodes.
+//! Pure: where the facts come from is behind [`Source`], so the walk is
+//! tested here with a scripted source. On Linux `os::reader` answers from
+//! the app's cache where it has one and with batched calls otherwise.
+
+use std::collections::{HashMap, HashSet};
+
+use deskhawk_core::{Rect, Result};
+use deskhawk_scene::scene::RawNode;
+
+use crate::roles::{self, Extra, Facts, Ifaces, TextUse, STATE_MANAGES_DESCENDANTS};
+use crate::system::Handle;
+
+/// A read stops here and is marked truncated.
+pub const MAX_ELEMENTS: usize = 5000;
+/// Deepest level read. Real trees stay far below it; a tree that loops
+/// through objects with fresh paths ends here.
+pub const MAX_DEPTH: u16 = 120;
+/// Most elements whose text is asked for in one read (one call each).
+pub const MAX_TEXT_READS: usize = 600;
+/// The path AT-SPI uses for "no object".
+pub const NULL_PATH: &str = "/org/a11y/atspi/null";
+
+/// How a row's children are known.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kids {
+    /// The row says it has none.
+    None,
+    /// The row came with its children, in order.
+    Known(Vec<Handle>),
+    /// The object has to be asked.
+    Ask,
+}
+
+/// What is known about one object before its rectangle and text are read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub role: u32,
+    pub states: u64,
+    pub ifaces: Ifaces,
+    pub name: String,
+    pub children: Kids,
+}
+
+/// Where rows and child lists come from. Both answer for a whole level at
+/// once so an implementation can send the calls together. An `Err` ends the
+/// walk (the deadline passed); an object that cannot be asked is `None` or
+/// an empty list.
+pub trait Source {
+    fn rows(&mut self, objects: &[Handle]) -> Result<Vec<Option<Row>>>;
+    fn children(&mut self, objects: &[Handle]) -> Result<Vec<Vec<Handle>>>;
+}
+
+/// One object of the walk, in document order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Walked {
+    pub handle: Handle,
+    pub row: Row,
+    pub depth: u16,
+    /// Index of the parent in the walk's output.
+    pub parent: Option<usize>,
+}
+
+struct Slot {
+    handle: Handle,
+    row: Option<Row>,
+    kids: Vec<usize>,
+    depth: u16,
+}
+
+/// Walk the tree under `root`, level by level, to at most `cap` objects.
+/// Returns the objects in document order and whether the tree was cut.
+///
+/// The children of an object that manages its descendants (a table with a
+/// million virtual cells) are not walked. An object reached twice is kept
+/// once, so a tree with a loop ends.
+pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walked>, bool)> {
+    let mut arena = vec![Slot {
+        handle: root.clone(),
+        row: None,
+        kids: Vec::new(),
+        depth: 0,
+    }];
+    let mut seen: HashSet<Handle> = HashSet::new();
+    seen.insert(root.clone());
+    let mut level = vec![0usize];
+    let mut truncated = false;
+
+    while !level.is_empty() {
+        let handles: Vec<Handle> = level.iter().map(|i| arena[*i].handle.clone()).collect();
+        let rows = src.rows(&handles)?;
+        let mut ask: Vec<usize> = Vec::new();
+        let mut known: Vec<(usize, Vec<Handle>)> = Vec::new();
+        for (i, row) in level.iter().zip(rows) {
+            let Some(mut row) = row else { continue };
+            let kids = std::mem::replace(&mut row.children, Kids::None);
+            let deep = arena[*i].depth >= MAX_DEPTH;
+            let manages = row.states & STATE_MANAGES_DESCENDANTS != 0;
+            arena[*i].row = Some(row);
+            match kids {
+                Kids::None => {}
+                _ if manages => {}
+                Kids::Known(list) if deep => truncated |= !list.is_empty(),
+                Kids::Ask if deep => truncated = true,
+                Kids::Known(list) => known.push((*i, list)),
+                Kids::Ask => ask.push(*i),
+            }
+        }
+        if !ask.is_empty() {
+            let handles: Vec<Handle> = ask.iter().map(|i| arena[*i].handle.clone()).collect();
+            let lists = src.children(&handles)?;
+            known.extend(ask.into_iter().zip(lists));
+            known.sort_by_key(|(i, _)| *i);
+        }
+        let mut next = Vec::new();
+        'level: for (parent, list) in known {
+            for h in list {
+                if h.path.is_empty() || h.path == NULL_PATH {
+                    continue;
+                }
+                if arena.len() >= cap {
+                    truncated = true;
+                    break 'level;
+                }
+                if !seen.insert(h.clone()) {
+                    continue;
+                }
+                let index = arena.len();
+                let depth = arena[parent].depth + 1;
+                arena.push(Slot {
+                    handle: h,
+                    row: None,
+                    kids: Vec::new(),
+                    depth,
+                });
+                arena[parent].kids.push(index);
+                next.push(index);
+            }
+        }
+        level = next;
+    }
+
+    // Document order: parent first, then its children in their own order.
+    let mut out: Vec<Walked> = Vec::with_capacity(arena.len());
+    let mut placed: Vec<Option<usize>> = vec![None; arena.len()];
+    let mut stack: Vec<(usize, Option<usize>)> = vec![(0, None)];
+    while let Some((i, parent)) = stack.pop() {
+        let Some(row) = arena[i].row.take() else {
+            continue;
+        };
+        placed[i] = Some(out.len());
+        out.push(Walked {
+            handle: arena[i].handle.clone(),
+            row,
+            depth: arena[i].depth,
+            parent,
+        });
+        let me = placed[i];
+        for kid in arena[i].kids.iter().rev() {
+            stack.push((*kid, me));
+        }
+    }
+    Ok((out, truncated))
+}
+
+/// One entry of an app's bulk cache (`Cache.GetItems`), as plain data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CacheEntry {
+    pub object: Handle,
+    pub parent: Handle,
+    /// The object's place among its parent's children.
+    pub index: i32,
+    /// How many children the object says it has.
+    pub count: i32,
+    /// The children themselves, where the app's cache form carries them.
+    pub children: Option<Vec<Handle>>,
+    pub role: u32,
+    pub states: u64,
+    pub ifaces: Ifaces,
+    pub name: String,
+}
+
+/// Rows from an app's cache, by object path, for the objects of `bus`.
+///
+/// The current cache form gives each object its parent, its index and a
+/// child count, not its children. The children are then the entries that
+/// name the object as their parent, in index order; when they do not add
+/// up to the count, the object is asked directly instead ([`Kids::Ask`]),
+/// so a cache that holds only part of a tree costs calls, never elements.
+pub fn cache_rows(bus: &str, entries: Vec<CacheEntry>) -> HashMap<String, Row> {
+    let mut by_parent: HashMap<String, Vec<(i32, Handle)>> = HashMap::new();
+    for e in &entries {
+        if e.children.is_none() && e.object.bus == bus && e.parent.bus == bus {
+            by_parent
+                .entry(e.parent.path.clone())
+                .or_default()
+                .push((e.index, e.object.clone()));
+        }
+    }
+    let mut rows = HashMap::with_capacity(entries.len());
+    for e in entries {
+        if e.object.bus != bus {
+            continue;
+        }
+        let children = match e.children {
+            Some(list) if list.is_empty() => Kids::None,
+            Some(list) => Kids::Known(list),
+            None if e.count <= 0 => Kids::None,
+            None => match by_parent.remove(&e.object.path) {
+                Some(mut kids) => {
+                    kids.sort_by_key(|(index, _)| *index);
+                    let in_order = kids
+                        .iter()
+                        .enumerate()
+                        .all(|(at, (index, _))| *index == at as i32);
+                    if in_order && kids.len() == e.count as usize {
+                        Kids::Known(kids.into_iter().map(|(_, handle)| handle).collect())
+                    } else {
+                        Kids::Ask
+                    }
+                }
+                None => Kids::Ask,
+            },
+        };
+        rows.insert(
+            e.object.path,
+            Row {
+                role: e.role,
+                states: e.states,
+                ifaces: e.ifaces,
+                name: e.name,
+                children,
+            },
+        );
+    }
+    rows
+}
+
+/// The facts of every walked object.
+pub fn all_facts(walked: &[Walked]) -> Vec<Facts> {
+    walked
+        .iter()
+        .map(|w| {
+            let parent_selects = w
+                .parent
+                .and_then(|p| walked.get(p))
+                .is_some_and(|p| p.row.ifaces.has(Ifaces::SELECTION));
+            roles::facts(w.row.role, w.row.states, w.row.ifaces, parent_selects)
+        })
+        .collect()
+}
+
+/// Which reads one object still needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Need {
+    pub rect: bool,
+    pub text: bool,
+    pub number: bool,
+}
+
+/// Decide the reads beside the tree. An object that is not showing is not
+/// asked for anything; text is asked for the first [`MAX_TEXT_READS`]
+/// objects that carry any; a password field is never asked for its text
+/// (`roles::facts` gives it no text use and no number).
+pub fn plan_reads(walked: &[Walked], facts: &[Facts]) -> Vec<Need> {
+    let mut texts = 0;
+    walked
+        .iter()
+        .zip(facts)
+        .map(|(w, f)| {
+            if !f.showing {
+                return Need::default();
+            }
+            let wants_text = match f.text {
+                TextUse::None => false,
+                TextUse::Value => true,
+                TextUse::Name => w.row.name.trim().is_empty(),
+            };
+            let text = wants_text && !f.password && texts < MAX_TEXT_READS;
+            if text {
+                texts += 1;
+            }
+            Need {
+                rect: w.row.ifaces.has(Ifaces::COMPONENT),
+                text,
+                number: f.number && !f.password,
+            }
+        })
+        .collect()
+}
+
+/// Turn the walk and what was read beside it into raw nodes. The first
+/// object is the window itself; its shifted rectangle is what "inside the
+/// window" is measured against.
+pub fn build_nodes(
+    walked: &[Walked],
+    facts: &[Facts],
+    extras: &[Extra],
+    shift: (i32, i32),
+) -> Vec<RawNode> {
+    let frame: Option<Rect> = extras
+        .first()
+        .and_then(|e| e.rect)
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            Rect::new(
+                r.x.saturating_add(shift.0),
+                r.y.saturating_add(shift.1),
+                r.w,
+                r.h,
+            )
+        });
+    let none = Extra::default();
+    walked
+        .iter()
+        .zip(facts)
+        .enumerate()
+        .map(|(i, (w, f))| {
+            let extra = extras.get(i).unwrap_or(&none);
+            // The window is measured against nothing.
+            let within = if i == 0 { None } else { frame };
+            roles::raw_node(
+                &w.handle.bus,
+                &w.handle.path,
+                &w.row.name,
+                f,
+                extra,
+                w.depth,
+                shift,
+                within,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roles::*;
+    use deskhawk_core::Error;
+    use std::collections::HashMap;
+
+    const LIVE: u64 = STATE_ENABLED | STATE_SENSITIVE | STATE_SHOWING | STATE_VISIBLE;
+
+    fn h(n: &str) -> Handle {
+        Handle::new(":1.7", format!("/a/{n}"))
+    }
+
+    /// A scripted tree: each object has a row and a child list.
+    #[derive(Default)]
+    struct Fake {
+        rows: HashMap<Handle, Row>,
+        kids: HashMap<Handle, Vec<Handle>>,
+        row_calls: usize,
+        kid_calls: usize,
+        fail_after: Option<usize>,
+    }
+
+    impl Fake {
+        fn add(&mut self, name: &str, role: u32, kids: &[&str]) {
+            let list: Vec<Handle> = kids.iter().map(|k| h(k)).collect();
+            self.kids.insert(h(name), list);
+            self.rows.insert(
+                h(name),
+                Row {
+                    role,
+                    states: LIVE,
+                    ifaces: Ifaces(Ifaces::COMPONENT),
+                    name: name.to_string(),
+                    children: Kids::Ask,
+                },
+            );
+        }
+    }
+
+    impl Source for Fake {
+        fn rows(&mut self, objects: &[Handle]) -> Result<Vec<Option<Row>>> {
+            self.row_calls += 1;
+            if self.fail_after.is_some_and(|n| self.row_calls > n) {
+                return Err(Error::timeout("the app did not answer"));
+            }
+            Ok(objects.iter().map(|o| self.rows.get(o).cloned()).collect())
+        }
+        fn children(&mut self, objects: &[Handle]) -> Result<Vec<Vec<Handle>>> {
+            self.kid_calls += 1;
+            Ok(objects
+                .iter()
+                .map(|o| self.kids.get(o).cloned().unwrap_or_default())
+                .collect())
+        }
+    }
+
+    fn names(walked: &[Walked]) -> Vec<(String, u16)> {
+        walked
+            .iter()
+            .map(|w| (w.row.name.clone(), w.depth))
+            .collect()
+    }
+
+    fn pair(n: &str, d: u16) -> (String, u16) {
+        (n.to_string(), d)
+    }
+
+    fn entry(path: &str, parent: &str, index: i32, count: i32) -> CacheEntry {
+        CacheEntry {
+            object: Handle::new(":1.5", path),
+            parent: Handle::new(":1.5", parent),
+            index,
+            count,
+            children: None,
+            role: ROLE_BUTTON,
+            states: LIVE,
+            ifaces: Ifaces::default(),
+            name: path.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_cache_gives_children_through_parent_links() {
+        let mut other = entry("/other", "/w", 2, 0);
+        other.object.bus = ":1.9".into();
+        let rows = cache_rows(
+            ":1.5",
+            vec![
+                entry("/w", "/app", 0, 2),
+                entry("/b", "/w", 1, 0),
+                entry("/a", "/w", 0, 0),
+                entry("/part", "/app", 1, 3),
+                entry("/p0", "/part", 0, 0),
+                other,
+            ],
+        );
+        assert_eq!(
+            rows["/w"].children,
+            Kids::Known(vec![Handle::new(":1.5", "/a"), Handle::new(":1.5", "/b")])
+        );
+        assert_eq!(rows["/a"].children, Kids::None);
+        // The cache holds one of three children: the object is asked.
+        assert_eq!(rows["/part"].children, Kids::Ask);
+        // Another app's object is not this cache's to answer for.
+        assert!(!rows.contains_key("/other"));
+        assert_eq!(rows.len(), 5);
+    }
+
+    #[test]
+    fn a_cache_with_gaps_or_its_own_child_lists() {
+        // Two entries claim index 0: the order cannot be trusted.
+        let rows = cache_rows(
+            ":1.5",
+            vec![
+                entry("/w", "/app", 0, 2),
+                entry("/a", "/w", 0, 0),
+                entry("/b", "/w", 0, 0),
+            ],
+        );
+        assert_eq!(rows["/w"].children, Kids::Ask);
+        // The older form carries the children; they are used as they are.
+        let mut old = entry("/w", "/app", 0, 0);
+        old.children = Some(vec![Handle::new(":1.5", "/z"), Handle::new(":1.5", "/y")]);
+        let mut leaf = entry("/z", "/w", 0, 0);
+        leaf.children = Some(Vec::new());
+        let rows = cache_rows(":1.5", vec![old, leaf]);
+        assert_eq!(
+            rows["/w"].children,
+            Kids::Known(vec![Handle::new(":1.5", "/z"), Handle::new(":1.5", "/y")])
+        );
+        assert_eq!(rows["/z"].children, Kids::None);
+    }
+
+    #[test]
+    fn walks_in_document_order_with_depths() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["bar", "body"]);
+        f.add("bar", ROLE_TOOL_BAR, &["save", "open"]);
+        f.add("save", ROLE_BUTTON, &[]);
+        f.add("open", ROLE_BUTTON, &[]);
+        f.add("body", ROLE_PANEL, &["text"]);
+        f.add("text", ROLE_ENTRY, &[]);
+        let (walked, cut) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        assert!(!cut);
+        assert_eq!(
+            names(&walked),
+            vec![
+                pair("win", 0),
+                pair("bar", 1),
+                pair("save", 2),
+                pair("open", 2),
+                pair("body", 1),
+                pair("text", 2)
+            ]
+        );
+        assert_eq!(walked[2].parent, Some(1));
+        assert_eq!(walked[4].parent, Some(0));
+        assert_eq!(walked[5].parent, Some(4));
+        // One round of calls per level, not per object.
+        assert_eq!(f.row_calls, 3);
+    }
+
+    #[test]
+    fn known_children_are_not_asked_for() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &[]);
+        f.add("a", ROLE_BUTTON, &[]);
+        f.add("b", ROLE_BUTTON, &[]);
+        f.rows.get_mut(&h("win")).unwrap().children = Kids::Known(vec![h("a"), h("b")]);
+        f.rows.get_mut(&h("a")).unwrap().children = Kids::None;
+        f.rows.get_mut(&h("b")).unwrap().children = Kids::None;
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        assert_eq!(walked.len(), 3);
+        assert_eq!(f.kid_calls, 0);
+    }
+
+    #[test]
+    fn the_cap_cuts_the_tree_and_says_so() {
+        let mut f = Fake::default();
+        let kids: Vec<String> = (0..50).map(|i| format!("k{i}")).collect();
+        let refs: Vec<&str> = kids.iter().map(String::as_str).collect();
+        f.add("win", ROLE_FRAME, &refs);
+        for k in &kids {
+            f.add(k, ROLE_BUTTON, &[]);
+        }
+        let (walked, cut) = walk(&h("win"), &mut f, 10).unwrap();
+        assert!(cut);
+        assert_eq!(walked.len(), 10);
+        let (all, cut) = walk(&h("win"), &mut f, 51).unwrap();
+        assert!(!cut);
+        assert_eq!(all.len(), 51);
+    }
+
+    #[test]
+    fn a_loop_in_the_tree_ends() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["a"]);
+        f.add("a", ROLE_PANEL, &["b", "a"]);
+        f.add("b", ROLE_PANEL, &["win", "a"]);
+        let (walked, cut) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        assert!(!cut);
+        assert_eq!(
+            names(&walked),
+            vec![pair("win", 0), pair("a", 1), pair("b", 2)]
+        );
+    }
+
+    #[test]
+    fn objects_that_do_not_answer_drop_out_with_their_children() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["gone", "ok"]);
+        f.add("ok", ROLE_BUTTON, &[]);
+        f.kids.insert(h("gone"), vec![h("orphan")]);
+        f.add("orphan", ROLE_BUTTON, &[]);
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        assert_eq!(names(&walked), vec![pair("win", 0), pair("ok", 1)]);
+    }
+
+    #[test]
+    fn null_children_are_skipped_and_managed_descendants_not_walked() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["table"]);
+        f.kids
+            .get_mut(&h("win"))
+            .unwrap()
+            .push(Handle::new(":1.7", NULL_PATH));
+        f.add("table", ROLE_TABLE, &["cell"]);
+        f.rows.get_mut(&h("table")).unwrap().states |= STATE_MANAGES_DESCENDANTS;
+        f.add("cell", ROLE_TABLE_CELL, &[]);
+        let (walked, cut) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        assert!(!cut);
+        assert_eq!(names(&walked), vec![pair("win", 0), pair("table", 1)]);
+    }
+
+    #[test]
+    fn a_deadline_ends_the_walk_with_its_error() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["a"]);
+        f.add("a", ROLE_BUTTON, &[]);
+        f.fail_after = Some(1);
+        let err = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap_err();
+        assert_eq!(err.code, deskhawk_core::ErrorCode::Timeout);
+    }
+
+    #[test]
+    fn reads_are_planned_from_facts() {
+        let mut f = Fake::default();
+        f.add(
+            "win",
+            ROLE_FRAME,
+            &["user", "pass", "para", "named", "hidden", "bar"],
+        );
+        f.add("user", ROLE_ENTRY, &[]);
+        f.add("pass", ROLE_PASSWORD_TEXT, &[]);
+        f.add("para", ROLE_PARAGRAPH, &[]);
+        f.add("named", ROLE_PARAGRAPH, &[]);
+        f.add("hidden", ROLE_ENTRY, &[]);
+        f.add("bar", ROLE_PROGRESS_BAR, &[]);
+        let text = Ifaces(Ifaces::COMPONENT | Ifaces::TEXT | Ifaces::EDITABLE_TEXT);
+        for n in ["user", "pass", "para", "named", "hidden"] {
+            f.rows.get_mut(&h(n)).unwrap().ifaces = text;
+        }
+        f.rows.get_mut(&h("user")).unwrap().states |= STATE_EDITABLE;
+        f.rows.get_mut(&h("pass")).unwrap().states |= STATE_EDITABLE;
+        f.rows.get_mut(&h("para")).unwrap().name = String::new();
+        f.rows.get_mut(&h("hidden")).unwrap().states = STATE_ENABLED;
+        f.rows.get_mut(&h("bar")).unwrap().ifaces = Ifaces(Ifaces::COMPONENT | Ifaces::VALUE);
+
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        let facts = all_facts(&walked);
+        let needs = plan_reads(&walked, &facts);
+        let by_name: HashMap<&str, Need> = walked
+            .iter()
+            .map(|w| w.handle.path.trim_start_matches("/a/"))
+            .zip(needs.iter().copied())
+            .collect();
+        assert_eq!(
+            by_name["user"],
+            Need {
+                rect: true,
+                text: true,
+                number: false
+            }
+        );
+        // The password field: its rectangle, and nothing that holds its text.
+        assert_eq!(
+            by_name["pass"],
+            Need {
+                rect: true,
+                text: false,
+                number: false
+            }
+        );
+        // A nameless paragraph is read; a named one is not.
+        assert!(by_name["para"].text);
+        assert!(!by_name["named"].text);
+        assert_eq!(by_name["hidden"], Need::default());
+        assert_eq!(
+            by_name["bar"],
+            Need {
+                rect: true,
+                text: false,
+                number: true
+            }
+        );
+    }
+
+    #[test]
+    fn text_reads_stop_at_the_budget() {
+        let mut f = Fake::default();
+        let kids: Vec<String> = (0..MAX_TEXT_READS + 25).map(|i| format!("p{i}")).collect();
+        let refs: Vec<&str> = kids.iter().map(String::as_str).collect();
+        f.add("win", ROLE_FRAME, &refs);
+        for k in &kids {
+            f.add(k, ROLE_ENTRY, &[]);
+            f.rows.get_mut(&h(k)).unwrap().ifaces = Ifaces(Ifaces::TEXT);
+        }
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        let needs = plan_reads(&walked, &all_facts(&walked));
+        assert_eq!(needs.iter().filter(|n| n.text).count(), MAX_TEXT_READS);
+    }
+
+    #[test]
+    fn nodes_are_built_with_the_window_as_the_frame() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["list"]);
+        f.add("list", ROLE_LIST, &["item", "far"]);
+        f.add("item", ROLE_LIST_ITEM, &[]);
+        f.add("far", ROLE_LIST_ITEM, &[]);
+        f.rows.get_mut(&h("list")).unwrap().ifaces = Ifaces(Ifaces::COMPONENT | Ifaces::SELECTION);
+        f.rows.get_mut(&h("item")).unwrap().states |= STATE_SELECTABLE | STATE_SELECTED;
+        f.rows.get_mut(&h("far")).unwrap().states |= STATE_SELECTABLE;
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        let facts = all_facts(&walked);
+        let extras = vec![
+            Extra {
+                rect: Some(Rect::new(0, 0, 400, 300)),
+                ..Default::default()
+            },
+            Extra {
+                rect: Some(Rect::new(0, 30, 400, 270)),
+                ..Default::default()
+            },
+            Extra {
+                rect: Some(Rect::new(0, 30, 400, 20)),
+                ..Default::default()
+            },
+            Extra {
+                rect: Some(Rect::new(0, 900, 400, 20)),
+                ..Default::default()
+            },
+        ];
+        // The toolkit reported window-relative positions; the window sits at 100,50.
+        let nodes = build_nodes(&walked, &facts, &extras, (100, 50));
+        assert_eq!(nodes[0].rect, Rect::new(100, 50, 400, 300));
+        assert!(!nodes[0].offscreen);
+        assert_eq!(nodes[2].rect, Rect::new(100, 80, 400, 20));
+        assert!(nodes[2].can_select);
+        assert_eq!(nodes[2].selected, Some(true));
+        assert!(!nodes[2].offscreen);
+        // Scrolled out below the window's edge.
+        assert!(nodes[3].offscreen);
+        assert_eq!(
+            deskhawk_scene::scene::role_name(nodes[1].control_type),
+            "list"
+        );
+    }
+}

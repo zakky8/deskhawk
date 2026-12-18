@@ -1,0 +1,341 @@
+//! The audit log: one JSON line per `act` step, in one file per UTC day.
+//!
+//! A line holds the time, the step echo the backend marked safe to log, the
+//! effect, the route, the error code and the duration. Nothing else from the
+//! screen is written: no reasons, no changes, no titles.
+
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use deskhawk_core::StepResult;
+use serde_json::json;
+
+use crate::format::{code_word, effect_word};
+
+/// Environment variable that names the folder, or `off`.
+pub const DIR_VAR: &str = "DESKHAWK_AUDIT_DIR";
+
+pub struct Audit {
+    dir: Option<PathBuf>,
+    /// A write failure is reported on stderr once, then stays quiet.
+    reported: bool,
+}
+
+impl Audit {
+    /// No log at all, for tests.
+    #[cfg(test)]
+    pub fn off() -> Self {
+        Self {
+            dir: None,
+            reported: false,
+        }
+    }
+
+    /// A log in this folder, for tests.
+    #[cfg(test)]
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: Some(dir.into()),
+            reported: false,
+        }
+    }
+
+    /// The folder from the environment. With the fake desktop the log is off
+    /// unless `DESKHAWK_AUDIT_DIR` names a folder, so a test run can never
+    /// write into the person's own folders.
+    pub fn from_env(fake: bool) -> Self {
+        let dir = resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake);
+        Self {
+            dir,
+            reported: false,
+        }
+    }
+
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// Append one line per step. Never fails the caller.
+    pub fn record(&mut self, results: &[StepResult]) {
+        self.record_at(SystemTime::now(), results);
+    }
+
+    fn record_at(&mut self, now: SystemTime, results: &[StepResult]) {
+        let Some(dir) = self.dir.clone() else { return };
+        if results.is_empty() {
+            return;
+        }
+        let stamp = Utc::from(now);
+        let mut text = String::new();
+        for r in results {
+            text.push_str(&line(&stamp, r));
+            text.push('\n');
+        }
+        let path = dir.join(format!("{}.jsonl", stamp.date()));
+        let written = fs::create_dir_all(&dir).and_then(|()| {
+            let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+            file.write_all(text.as_bytes())
+        });
+        if let Err(e) = written {
+            if !self.reported {
+                self.reported = true;
+                crate::warn(&format!(
+                    "cannot write the audit log in {}: {e}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+}
+
+/// Where the log goes: the variable when set (`off` disables it), otherwise
+/// `audit` in the product's folder inside `data_home` (see
+/// [`crate::data_home`]), and nowhere for the fake desktop.
+pub fn resolve_dir(
+    var: Option<OsString>,
+    data_home: Option<OsString>,
+    fake: bool,
+) -> Option<PathBuf> {
+    match var.filter(|v| !v.is_empty()) {
+        Some(v) if v.to_string_lossy().trim().eq_ignore_ascii_case("off") => None,
+        Some(v) => Some(PathBuf::from(v)),
+        None if fake => None,
+        None => data_home
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join(crate::APP_DIR).join("audit")),
+    }
+}
+
+fn line(stamp: &Utc, r: &StepResult) -> String {
+    let ms = if r.ms.is_finite() {
+        (r.ms * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    json!({
+        "t": stamp.iso(),
+        "i": r.index,
+        "step": r.step,
+        "effect": effect_word(r.effect),
+        "route": r.route,
+        "error": r.error.map(code_word),
+        "ms": ms,
+    })
+    .to_string()
+}
+
+/// A UTC date and time, worked out by hand from the system clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Utc {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub milli: u32,
+}
+
+impl Utc {
+    pub fn now() -> Self {
+        Self::from(SystemTime::now())
+    }
+
+    pub fn from(t: SystemTime) -> Self {
+        let millis = match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_millis() as i64,
+            Err(e) => -(e.duration().as_millis() as i64),
+        };
+        Self::from_unix_millis(millis)
+    }
+
+    pub fn from_unix_millis(millis: i64) -> Self {
+        let secs = millis.div_euclid(1000);
+        let milli = millis.rem_euclid(1000) as u32;
+        let days = secs.div_euclid(86_400);
+        let rem = secs.rem_euclid(86_400) as u32;
+        let (year, month, day) = civil_from_days(days);
+        Self {
+            year,
+            month,
+            day,
+            hour: rem / 3600,
+            minute: rem % 3600 / 60,
+            second: rem % 60,
+            milli,
+        }
+    }
+
+    /// `YYYY-MM-DD`
+    pub fn date(&self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+
+    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`
+    pub fn iso(&self) -> String {
+        format!(
+            "{}T{:02}:{:02}:{:02}.{:03}Z",
+            self.date(),
+            self.hour,
+            self.minute,
+            self.second,
+            self.milli
+        )
+    }
+}
+
+/// Days since 1970-01-01 into year, month and day of the Gregorian calendar.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deskhawk_core::{Effect, ErrorCode};
+    use serde_json::Value;
+    use std::time::Duration;
+
+    /// A fresh folder under the workspace `target/`, never anywhere else.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("tmp")
+            .join(format!("deskhawk-unit-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn result(index: usize, step: &str, effect: Effect, error: Option<ErrorCode>) -> StepResult {
+        StepResult {
+            index,
+            step: step.into(),
+            effect,
+            route: "pattern".into(),
+            detail: "a reason that may quote the screen".into(),
+            error,
+            changes: vec![],
+            ms: 34.26,
+        }
+    }
+
+    #[test]
+    fn dates_come_out_right() {
+        assert_eq!(Utc::from_unix_millis(0).iso(), "1970-01-01T00:00:00.000Z");
+        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        assert_eq!(civil_from_days(19_783), (2024, 3, 1));
+        assert_eq!(civil_from_days(20_805), (2026, 12, 18));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        // 2026-12-18T07:01:02.345Z
+        let millis = (20_805_i64 * 86_400 + 7 * 3600 + 60 + 2) * 1000 + 345;
+        let t = Utc::from_unix_millis(millis);
+        assert_eq!(t.iso(), "2026-12-18T07:01:02.345Z");
+        assert_eq!(t.date(), "2026-12-18");
+        // The last millisecond of a year.
+        let end = Utc::from_unix_millis(20_819_i64 * 86_400 * 1000 - 1);
+        assert_eq!(end.iso(), "2026-12-31T23:59:59.999Z");
+        assert_eq!(
+            Utc::from(UNIX_EPOCH + Duration::from_millis(1_500)).iso(),
+            "1970-01-01T00:00:01.500Z"
+        );
+    }
+
+    #[test]
+    fn where_the_log_goes() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(resolve_dir(os("off"), os("C:\\L"), false), None);
+        assert_eq!(resolve_dir(os(" OFF "), os("C:\\L"), false), None);
+        assert_eq!(
+            resolve_dir(os("D:\\logs"), os("C:\\L"), false),
+            Some(PathBuf::from("D:\\logs"))
+        );
+        assert_eq!(
+            resolve_dir(os("D:\\logs"), None, true),
+            Some(PathBuf::from("D:\\logs"))
+        );
+        assert_eq!(
+            resolve_dir(None, os("C:\\L"), false),
+            Some(PathBuf::from("C:\\L").join("DeskHawk").join("audit"))
+        );
+        assert_eq!(
+            resolve_dir(os(""), os("C:\\L"), false),
+            Some(PathBuf::from("C:\\L").join("DeskHawk").join("audit"))
+        );
+        // The fake desktop never falls back to the person's own folder.
+        assert_eq!(resolve_dir(None, os("C:\\L"), true), None);
+        assert_eq!(resolve_dir(None, None, false), None);
+    }
+
+    #[test]
+    fn one_line_per_step_in_a_file_named_by_the_day() {
+        let dir = scratch("audit-lines");
+        let mut audit = Audit::at(&dir);
+        let when = UNIX_EPOCH + Duration::from_millis((20_805 * 86_400 + 3_661) * 1000 + 7);
+        audit.record_at(
+            when,
+            &[
+                result(0, "click e32", Effect::Confirmed, None),
+                result(
+                    1,
+                    "type <12 chars>",
+                    Effect::Failed,
+                    Some(ErrorCode::StaleRef),
+                ),
+            ],
+        );
+        audit.record_at(when, &[result(0, "invoke e1", Effect::NoChange, None)]);
+        let text = fs::read_to_string(dir.join("2026-12-18.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            serde_json::json!({
+                "t": "2026-12-18T01:01:01.007Z", "i": 0, "step": "click e32",
+                "effect": "confirmed", "route": "pattern", "error": null, "ms": 34.3
+            })
+        );
+        assert_eq!(lines[1]["step"], "type <12 chars>");
+        assert_eq!(lines[1]["effect"], "failed");
+        assert_eq!(lines[1]["error"], "stale_ref");
+        assert_eq!(lines[2]["step"], "invoke e1");
+        // The reason is not logged: it may quote the screen.
+        assert!(!text.contains("reason"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_writes_nothing_and_a_bad_folder_never_fails_the_call() {
+        let mut off = Audit::off();
+        off.record(&[result(0, "click e1", Effect::Confirmed, None)]);
+        assert!(off.dir().is_none());
+
+        // A file where the folder should be: the write fails, the call does not.
+        let base = scratch("audit-blocked");
+        fs::create_dir_all(&base).unwrap();
+        let blocker = base.join("not-a-folder");
+        fs::write(&blocker, b"x").unwrap();
+        let mut audit = Audit::at(&blocker);
+        audit.record(&[result(0, "click e1", Effect::Confirmed, None)]);
+        audit.record(&[result(0, "click e1", Effect::Confirmed, None)]);
+        assert!(audit.reported);
+        let _ = fs::remove_dir_all(&base);
+    }
+}
