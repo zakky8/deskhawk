@@ -71,7 +71,7 @@ fn show(result: &Value, as_json: bool) -> i32 {
 fn call(common: &Common, tool: &str, arguments: Value) -> Result<i32, Fail> {
     let name = common.client_name()?;
     let mut door = Door::open(common.fake, &name)?;
-    let result = door.call(tool, arguments)?;
+    let result = door.call_showing(tool, arguments, common.changes.as_deref())?;
     Ok(show(&result, common.json))
 }
 
@@ -211,7 +211,7 @@ fn steps_from_json(source: &str) -> Result<Vec<Value>, Fail> {
 
 fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     const OUTER: Outer = Outer {
-        valued: &["--client", "--json"],
+        valued: &["--client", "--changes", "--json"],
         flags: &["--keep-going", "--as-json", "--fake", "--help", "-h"],
     };
     if wants_help(rest) {
@@ -228,6 +228,7 @@ fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
                     return Err(usage("--json is given twice"));
                 }
             }
+            ("--changes", Some(value)) => common.take_changes(&value)?,
             (name, value) => {
                 common.take(name, value.as_deref());
             }
@@ -258,7 +259,7 @@ fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
 
 fn wait(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     const OUTER: Outer = Outer {
-        valued: &["--client"],
+        valued: &["--client", "--changes"],
         flags: &["--json", "--as-json", "--fake", "--help", "-h"],
     };
     if wants_help(rest) {
@@ -266,7 +267,12 @@ fn wait(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     }
     let (until, timeout, found) = shorthand::wait(rest, &OUTER).map_err(usage)?;
     for (name, value) in found {
-        common.take(&name, value.as_deref());
+        match (name.as_str(), value) {
+            ("--changes", Some(value)) => common.take_changes(&value)?,
+            (name, value) => {
+                common.take(name, value.as_deref());
+            }
+        }
     }
     if common.help {
         return help();
@@ -372,7 +378,7 @@ fn look(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     }
     let name = common.client_name()?;
     let mut door = Door::open(common.fake, &name)?;
-    let mut result = door.call("look", Value::Object(a))?;
+    let mut result = door.call_showing("look", Value::Object(a), common.changes.as_deref())?;
     let failed = result["isError"] == true;
 
     let mut saved: Option<PathBuf> = None;

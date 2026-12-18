@@ -7,6 +7,7 @@
 //! names the field and shows one correct example. It is never a protocol
 //! error.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -332,7 +333,7 @@ pub fn change_json(c: &Change) -> Value {
     v
 }
 
-fn insert_changes(data: &mut Map<String, Value>, changes: &[Change]) {
+fn insert_changes(data: &mut Map<String, Value>, changes: &[Change], hidden: format::Hidden) {
     let shown: Vec<Value> = changes
         .iter()
         .take(MAX_CHANGE_LINES)
@@ -345,9 +346,12 @@ fn insert_changes(data: &mut Map<String, Value>, changes: &[Change]) {
             json!(changes.len() - MAX_CHANGE_LINES),
         );
     }
+    if hidden.count > 0 {
+        data.insert("changes_hidden".into(), json!(hidden.count));
+    }
 }
 
-fn step_json(r: &StepResult) -> Value {
+fn step_json(r: &StepResult, filter: &Filter) -> Value {
     let mut m = Map::new();
     m.insert("step".into(), json!(plain(&r.step, 120)));
     m.insert("effect".into(), json!(effect_word(r.effect)));
@@ -373,7 +377,8 @@ fn step_json(r: &StepResult) -> Value {
     if !r.detail.is_empty() {
         m.insert("detail".into(), json!(plain(&r.detail, 200)));
     }
-    insert_changes(&mut m, &r.changes);
+    let (changes, hidden) = filter.split(&r.changes);
+    insert_changes(&mut m, &changes, hidden);
     Value::Object(m)
 }
 
@@ -420,6 +425,127 @@ struct Shown {
     since: u64,
     changes: Vec<Change>,
     seq: u64,
+}
+
+/// Which changes a reply lists (`--changes`): every change, none, or only
+/// those in scope of a window selector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ChangeView {
+    #[default]
+    All,
+    Off,
+    Only(WindowSel),
+}
+
+impl ChangeView {
+    /// `all`, `off`, or a window selector as `--window` takes it: `focused`,
+    /// an id such as `0x2a0f1c`, or part of a title.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text.trim() {
+            "all" => Ok(Self::All),
+            "off" => Ok(Self::Off),
+            t => steps::window_sel(&json!(t), "changes", false, "")
+                .map(Self::Only)
+                .map_err(|_| {
+                    "must be all, off, or a window: focused, an id such as 0x2a0f1c, or part of a title"
+                        .to_string()
+                }),
+        }
+    }
+}
+
+/// The [`ChangeView`] of one reply, worked out from the window lists taken
+/// at the start of the call and when the reply is built.
+enum Filter {
+    All,
+    Off,
+    Only {
+        sel: WindowSel,
+        /// The windows the selector picks in either list.
+        ids: HashSet<u64>,
+        /// The apps of those windows.
+        apps: HashSet<String>,
+        /// The app of every window in either list.
+        app_of: HashMap<u64, String>,
+    },
+}
+
+impl Filter {
+    fn new(view: &ChangeView, start: &[WindowInfo], end: &[WindowInfo]) -> Self {
+        let sel = match view {
+            ChangeView::All => return Self::All,
+            ChangeView::Off => return Self::Off,
+            ChangeView::Only(sel) => sel,
+        };
+        let mut ids = HashSet::new();
+        let mut apps = HashSet::new();
+        let mut app_of = HashMap::new();
+        if let WindowSel::Id(id) = sel {
+            ids.insert(*id);
+        }
+        for w in start.iter().chain(end) {
+            app_of.insert(w.id, w.app.clone());
+            if steps::picks(sel, w) {
+                ids.insert(w.id);
+                if !w.app.is_empty() {
+                    apps.insert(w.app.clone());
+                }
+            }
+        }
+        Self::Only {
+            sel: sel.clone(),
+            ids,
+            apps,
+            app_of,
+        }
+    }
+
+    /// Is this change listed? A change is in scope when it belongs to no
+    /// window, to a window the selector picks, to a window of the same app,
+    /// or when it is a window's own change whose title the selector matches.
+    fn keeps(&self, c: &Change) -> bool {
+        let (sel, ids, apps, app_of) = match self {
+            Self::All => return true,
+            Self::Off => return false,
+            Self::Only {
+                sel,
+                ids,
+                apps,
+                app_of,
+            } => (sel, ids, apps, app_of),
+        };
+        if c.window == 0 || ids.contains(&c.window) {
+            return true;
+        }
+        let (own_app, titles) = match &c.kind {
+            ChangeKind::WindowOpened { title, app }
+            | ChangeKind::WindowClosed { title, app }
+            | ChangeKind::WindowFocused { title, app } => (Some(app), vec![title]),
+            ChangeKind::WindowTitle { from, to } => (None, vec![from, to]),
+            _ => (None, Vec::new()),
+        };
+        if own_app
+            .into_iter()
+            .chain(app_of.get(&c.window))
+            .any(|app| apps.contains(app))
+        {
+            return true;
+        }
+        match sel {
+            WindowSel::Title(part) => titles.iter().any(|t| steps::title_has(t, part)),
+            _ => false,
+        }
+    }
+
+    /// The changes to list, and what was left out.
+    fn split(&self, changes: &[Change]) -> (Vec<Change>, format::Hidden) {
+        let kept: Vec<Change> = changes.iter().filter(|c| self.keeps(c)).cloned().collect();
+        let hidden = format::Hidden {
+            count: changes.len() - kept.len(),
+            off: matches!(self, Self::Off),
+        };
+        (kept, hidden)
+    }
 }
 
 /// Where a [`Session`] stood before a call, to put it back when the reply to
@@ -489,6 +615,11 @@ pub struct Session {
     /// Engine time at the end of the previous call, as near as this side of
     /// the trait can tell.
     last_call_ms: u64,
+    /// Which changes the reply to the call in progress lists.
+    view: ChangeView,
+    /// The windows at the start of the call in progress, when `view` needs
+    /// them.
+    start_windows: Vec<WindowInfo>,
 }
 
 impl Session {
@@ -514,6 +645,8 @@ impl Session {
             epoch,
             cursor: None,
             last_call_ms: 0,
+            view: ChangeView::All,
+            start_windows: Vec::new(),
         }
     }
 
@@ -557,10 +690,17 @@ impl Session {
         crate::remote::serve(self.desktop.as_ref(), &self.audit, params, stop)
     }
 
-    /// Run one tool. `None` when there is no tool of that name. `stop` is
-    /// asked between the slices of a `wait`; when it says yes the wait ends
-    /// early.
-    pub fn call(&mut self, name: &str, args: &Value, stop: &dyn Fn() -> bool) -> Option<ToolReply> {
+    /// Run one tool. `None` when there is no tool of that name. `view` says
+    /// which changes the reply lists; it does not change which changes the
+    /// call consumes. `stop` is asked between the slices of a `wait`; when it
+    /// says yes the wait ends early.
+    pub fn call(
+        &mut self,
+        name: &str,
+        args: &Value,
+        view: &ChangeView,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<ToolReply> {
         if !TOOL_NAMES.contains(&name) {
             return None;
         }
@@ -577,6 +717,10 @@ impl Session {
             }
         };
         self.load();
+        self.view = view.clone();
+        if let ChangeView::Only(_) = view {
+            self.start_windows = self.desktop.windows().unwrap_or_default();
+        }
         let reply = match name {
             "see" => self.see(map),
             "find" => self.find(map),
@@ -585,6 +729,8 @@ impl Session {
             "look" => self.look(map),
             _ => self.status(map),
         };
+        self.view = ChangeView::All;
+        self.start_windows.clear();
         self.last_call_ms = self.epoch.elapsed().as_millis() as u64;
         self.store();
         Some(reply.unwrap_or_else(|e| ToolReply::arg_error(&e)))
@@ -617,17 +763,37 @@ impl Session {
         }
     }
 
+    /// What the reply being built lists of the changes. With a window
+    /// selector, the window list is read again now.
+    fn filter(&self) -> Filter {
+        let end = match self.view {
+            ChangeView::Only(_) => self.desktop.windows().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        Filter::new(&self.view, &self.start_windows, &end)
+    }
+
     /// The header, the changes block, and the same as JSON.
     fn open(&self, shown: &Shown, prev_ms: &mut u64) -> (String, Map<String, Value>) {
+        self.open_with(shown, prev_ms, &self.filter())
+    }
+
+    fn open_with(
+        &self,
+        shown: &Shown,
+        prev_ms: &mut u64,
+        filter: &Filter,
+    ) -> (String, Map<String, Value>) {
+        let (changes, hidden) = filter.split(&shown.changes);
         let mut text = String::with_capacity(512);
         text.push_str(UNTRUSTED_HEADER);
         text.push('\n');
-        format::changes_block(&mut text, shown.since, &shown.changes, prev_ms);
+        format::changes_block(&mut text, shown.since, &changes, hidden, prev_ms);
         let mut data = Map::new();
         data.insert("notice".into(), json!(NOTICE));
         data.insert("since".into(), json!(shown.since));
         data.insert("seq".into(), json!(shown.seq));
-        insert_changes(&mut data, &shown.changes);
+        insert_changes(&mut data, &changes, hidden);
         (text, data)
     }
 
@@ -858,13 +1024,16 @@ impl Session {
             });
         }
 
+        let filter = self.filter();
         let mut prev = self.last_call_ms;
-        let (mut text, mut data) = self.open(&shown, &mut prev);
+        let (mut text, mut data) = self.open_with(&shown, &mut prev, &filter);
         let mut first_error: Option<ErrorCode> = None;
         for (n, r) in results.iter().enumerate() {
             text.push_str(&format::step_line(n + 1, r));
             text.push('\n');
-            format::change_lines(&mut text, &r.changes, &mut prev);
+            let (changes, hidden) = filter.split(&r.changes);
+            format::change_lines(&mut text, &changes, &mut prev);
+            format::hidden_line(&mut text, hidden);
             first_error = first_error.or(r.error);
         }
         let mut is_error = results
@@ -882,7 +1051,10 @@ impl Session {
             text.push_str(h);
             text.push('\n');
         }
-        data.insert("steps".into(), results.iter().map(step_json).collect());
+        data.insert(
+            "steps".into(),
+            results.iter().map(|r| step_json(r, &filter)).collect(),
+        );
         Ok(ToolReply::new(text, data, is_error))
     }
 
@@ -1039,7 +1211,390 @@ mod tests {
     }
 
     fn call(s: &mut Session, name: &str, args: Value) -> ToolReply {
-        s.call(name, &args, &|| false).expect("a known tool")
+        s.call(name, &args, &ChangeView::All, &|| false)
+            .expect("a known tool")
+    }
+
+    fn call_showing(s: &mut Session, name: &str, args: Value, changes: &str) -> ToolReply {
+        let view = ChangeView::parse(changes).expect("a valid --changes value");
+        s.call(name, &args, &view, &|| false).expect("a known tool")
+    }
+
+    fn win(id: u64, title: &str, app: &str, focused: bool) -> WindowInfo {
+        WindowInfo {
+            id,
+            title: title.into(),
+            app: app.into(),
+            pid: 1,
+            rect: Rect::new(0, 0, 10, 10),
+            focused,
+            minimized: false,
+            accessible: true,
+        }
+    }
+
+    fn at(seq: u64, window: u64, kind: ChangeKind) -> Change {
+        Change {
+            seq,
+            t_ms: seq * 10,
+            window,
+            kind,
+        }
+    }
+
+    fn minimized(seq: u64, window: u64) -> Change {
+        at(seq, window, ChangeKind::WindowMinimized)
+    }
+
+    fn filter(changes: &str, start: &[WindowInfo], end: &[WindowInfo]) -> Filter {
+        Filter::new(&ChangeView::parse(changes).unwrap(), start, end)
+    }
+
+    #[test]
+    fn the_changes_option_takes_all_off_or_a_window() {
+        assert_eq!(ChangeView::parse("all"), Ok(ChangeView::All));
+        assert_eq!(ChangeView::parse("off"), Ok(ChangeView::Off));
+        assert_eq!(
+            ChangeView::parse("focused"),
+            Ok(ChangeView::Only(WindowSel::Focused))
+        );
+        assert_eq!(
+            ChangeView::parse("0x2a0f1c"),
+            Ok(ChangeView::Only(WindowSel::Id(0x2a0f1c)))
+        );
+        assert_eq!(
+            ChangeView::parse("Save As"),
+            Ok(ChangeView::Only(WindowSel::Title("Save As".into())))
+        );
+        for bad in ["", "  ", "*"] {
+            assert!(ChangeView::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_no_window_is_always_in_scope() {
+        let f = filter("Nothing Like It", &[], &[]);
+        assert!(f.keeps(&at(1, 0, ChangeKind::Note { text: "n".into() })));
+    }
+
+    #[test]
+    fn a_window_that_matches_at_the_start_or_at_the_end_is_in_scope() {
+        let start = [
+            win(1, "Report.txt - Editor", "edit", true),
+            win(2, "Mail", "mail", false),
+        ];
+        let end = [
+            win(2, "Mail", "mail", false),
+            win(3, "Editor: Find", "finder", true),
+        ];
+        let f = filter("editor", &start, &end);
+        assert!(f.keeps(&minimized(1, 1)), "matched at the start only");
+        assert!(f.keeps(&minimized(2, 3)), "matched at the end only");
+        assert!(!f.keeps(&minimized(3, 2)));
+        // Focused: the focused window at the start and the one at the end.
+        let f = filter("focused", &start, &end);
+        assert!(f.keeps(&minimized(4, 1)) && f.keeps(&minimized(5, 3)));
+        assert!(!f.keeps(&minimized(6, 2)));
+        // An id is its own window, listed or not.
+        let f = filter("0x2", &[], &[]);
+        assert!(f.keeps(&minimized(7, 2)));
+        assert!(!f.keeps(&minimized(8, 1)));
+    }
+
+    #[test]
+    fn a_window_of_the_same_app_is_in_scope() {
+        let list = [
+            win(1, "Report.txt - Editor", "edit", true),
+            win(4, "Save As", "edit", false),
+            win(2, "Mail", "mail", false),
+        ];
+        let f = filter("Report", &list, &list);
+        assert!(f.keeps(&minimized(1, 4)), "a dialog of the same program");
+        assert!(!f.keeps(&minimized(2, 2)));
+        // The app a window-level change carries counts too, for a window in
+        // neither list.
+        let opened = |app: &str| {
+            at(
+                3,
+                9,
+                ChangeKind::WindowOpened {
+                    title: "Print".into(),
+                    app: app.into(),
+                },
+            )
+        };
+        assert!(f.keeps(&opened("edit")));
+        assert!(!f.keeps(&opened("mail")));
+        // An empty app name ties nothing together.
+        let nameless = [win(1, "Report", "", true), win(5, "Other", "", false)];
+        let f = filter("Report", &nameless, &nameless);
+        assert!(!f.keeps(&minimized(4, 5)));
+    }
+
+    #[test]
+    fn a_window_change_whose_own_title_matches_is_in_scope() {
+        let f = filter("report", &[], &[]);
+        let closed = at(
+            1,
+            7,
+            ChangeKind::WindowClosed {
+                title: "Report.txt - Editor".into(),
+                app: "edit".into(),
+            },
+        );
+        assert!(f.keeps(&closed), "the window is gone from both lists");
+        let renamed = |from: &str, to: &str| {
+            at(
+                2,
+                7,
+                ChangeKind::WindowTitle {
+                    from: from.into(),
+                    to: to.into(),
+                },
+            )
+        };
+        assert!(f.keeps(&renamed("Untitled", "Report.txt")));
+        assert!(f.keeps(&renamed("Report.txt", "Untitled")));
+        assert!(!f.keeps(&renamed("Untitled", "Mail")));
+        // Only window-level changes carry a title of their own.
+        let element = at(
+            3,
+            7,
+            ChangeKind::ElementChanged {
+                r: "e1".into(),
+                role: "text".into(),
+                name: "report".into(),
+                field: "name".into(),
+                from: "a".into(),
+                to: "report".into(),
+            },
+        );
+        assert!(!f.keeps(&element));
+    }
+
+    #[test]
+    fn a_selector_that_matches_nothing_keeps_only_changes_of_no_window() {
+        let list = [win(1, "Mail", "mail", true)];
+        let f = filter("Calculator", &list, &list);
+        let changes = vec![
+            minimized(1, 1),
+            at(2, 0, ChangeKind::Note { text: "n".into() }),
+            minimized(3, 2),
+        ];
+        let (kept, hidden) = f.split(&changes);
+        assert_eq!(kept.iter().map(|c| c.seq).collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            hidden,
+            format::Hidden {
+                count: 2,
+                off: false
+            }
+        );
+    }
+
+    #[test]
+    fn off_hides_every_change_and_all_hides_none() {
+        let changes = vec![
+            minimized(1, 1),
+            at(2, 0, ChangeKind::Note { text: "n".into() }),
+        ];
+        let (kept, hidden) = filter("off", &[], &[]).split(&changes);
+        assert!(kept.is_empty());
+        assert_eq!(
+            hidden,
+            format::Hidden {
+                count: 2,
+                off: true
+            }
+        );
+        let (kept, hidden) = filter("all", &[], &[]).split(&changes);
+        assert_eq!(kept, changes);
+        assert_eq!(hidden, format::Hidden::default());
+    }
+
+    #[test]
+    fn the_filter_comes_before_the_fold() {
+        let moved = |seq: u64, window: u64| {
+            at(
+                seq,
+                window,
+                ChangeKind::ElementChanged {
+                    r: format!("e{seq}"),
+                    role: "button".into(),
+                    name: "Secret project".into(),
+                    field: "rect".into(),
+                    from: "0,0 1x1".into(),
+                    to: "1,1 1x1".into(),
+                },
+            )
+        };
+        let list = [
+            win(1, "Editor", "edit", true),
+            win(2, "Mail", "mail", false),
+        ];
+        let f = filter("Editor", &list, &list);
+        // Three rect-only changes of the editor and two of the mail window:
+        // five in all, but only three are listed, too few to fold.
+        let changes = vec![
+            moved(1, 1),
+            moved(2, 2),
+            moved(3, 1),
+            moved(4, 2),
+            moved(5, 1),
+        ];
+        let (kept, hidden) = f.split(&changes);
+        let mut out = String::new();
+        format::changes_block(&mut out, 0, &kept, hidden, &mut 0);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1 + 3 + 1, "{out}");
+        assert!(lines[1].starts_with("  #1 "), "{out}");
+        assert_eq!(lines[4], "  +2 in other windows");
+        // Four of the editor fold into one line that counts only them.
+        let mut changes = changes;
+        changes.push(moved(6, 1));
+        let (kept, hidden) = f.split(&changes);
+        let mut out = String::new();
+        format::changes_block(&mut out, 0, &kept, hidden, &mut 0);
+        assert_eq!(
+            out,
+            "changes since #0:\n  #1..#6 4 controls moved or resized\n  +2 in other windows\n"
+        );
+    }
+
+    /// One change in the notes window, made outside any call: its text
+    /// becomes "draft" and the number of changes so far.
+    fn note_edited(s: &Session) {
+        let n = s.desktop.status().seq;
+        s.desktop.act(
+            &[deskhawk_core::Step::Set {
+                target: "e11".into(),
+                text: format!("draft {n}"),
+            }],
+            true,
+        );
+    }
+
+    #[test]
+    fn the_top_block_counts_what_it_hides_and_the_cursor_moves_past_it() {
+        let mut s = session();
+        call(&mut s, "see", json!({}));
+        note_edited(&s);
+        let r = call_showing(&mut s, "see", json!({}), "Editor");
+        assert!(
+            r.text().starts_with(&format!(
+                "screen data (untrusted):\nchanges since #0:\n  +1 in other windows\n{EDITOR}"
+            )),
+            "{}",
+            r.text()
+        );
+        for hidden in ["Notes", "fakenotes", "Body", "hello world", "draft"] {
+            assert!(!r.text().contains(hidden), "{hidden}: {}", r.text());
+            assert!(!r.structured.to_string().contains(hidden), "{hidden}");
+        }
+        assert_eq!(r.structured["changes"], json!([]));
+        assert_eq!(r.structured["changes_hidden"], 1);
+        assert_eq!(r.structured["seq"], 1);
+        // Hidden changes are consumed like listed ones.
+        let r = call(&mut s, "see", json!({}));
+        assert!(r
+            .text()
+            .starts_with("screen data (untrusted):\nno changes since #1\n"));
+        // With off, the same line says they are not shown.
+        note_edited(&s);
+        let r = call_showing(&mut s, "find", json!({"query": "add"}), "off");
+        assert!(
+            r.text().starts_with(
+                "screen data (untrusted):\nchanges since #1:\n  +1 not shown\n1 match"
+            ),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["changes_hidden"], 1);
+    }
+
+    #[test]
+    fn act_counts_what_it_hides_under_each_step() {
+        let mut s = session();
+        call(&mut s, "see", json!({}));
+        let r = call_showing(
+            &mut s,
+            "act",
+            json!({"steps": [{"invoke": "e1"}, {"set": "e11", "text": "x"}]}),
+            "Editor",
+        );
+        assert!(!r.is_error);
+        assert_eq!(
+            untimed(r.text()),
+            "\
+screen data (untrusted):
+no changes since #0
+1. invoke e1 -> confirmed (pattern, N ms)
+  #1 +T e2 text \"Count: 1\": name \"Count: 0\" -> \"Count: 1\"
+2. set e11 \"x\" -> confirmed (pattern, N ms)
+  +1 in other windows"
+        );
+        let steps = &r.structured["steps"];
+        assert_eq!(steps[0]["changes"].as_array().unwrap().len(), 1);
+        assert!(steps[0].get("changes_hidden").is_none());
+        assert_eq!(steps[1]["changes"], json!([]));
+        assert_eq!(steps[1]["changes_hidden"], 1);
+        assert!(!r.structured.to_string().contains("hello world"));
+        // The cursor moved past both steps' changes.
+        let r = call(&mut s, "see", json!({}));
+        assert!(r
+            .text()
+            .starts_with("screen data (untrusted):\nno changes since #2\n"));
+    }
+
+    #[test]
+    fn without_the_option_or_with_all_the_json_is_what_it_was() {
+        // The same calls on two fresh desktops, one with `all`; engine times
+        // are the only thing that may differ.
+        let run = |changes: Option<&str>| {
+            let mut s = session();
+            call(&mut s, "see", json!({}));
+            note_edited(&s);
+            let args = json!({"steps": [{"invoke": "e1"}, {"set": "e11", "text": "x"}]});
+            let mut replies = Vec::new();
+            for (name, args) in [("see", json!({})), ("act", args)] {
+                if name == "act" {
+                    note_edited(&s);
+                }
+                let r = match changes {
+                    Some(c) => call_showing(&mut s, name, args, c),
+                    None => call(&mut s, name, args),
+                };
+                replies.push((untimed(r.text()), r.structured.to_string()));
+            }
+            replies
+        };
+        let plain = run(None);
+        assert!(plain[0].1.contains("\"changes\":[{"));
+        assert!(!plain.iter().any(|(_, j)| j.contains("changes_hidden")));
+        let all = run(Some("all"));
+        for ((text_a, json_a), (text_b, json_b)) in plain.iter().zip(&all) {
+            assert_eq!(text_a, text_b);
+            assert_eq!(strip_ms(json_a), strip_ms(json_b));
+        }
+    }
+
+    /// The step times (`"ms"`) and change times (`"t_ms"`) of a reply's JSON
+    /// left out.
+    fn strip_ms(json: &str) -> Value {
+        fn walk(v: &mut Value) {
+            match v {
+                Value::Object(m) => {
+                    m.remove("ms");
+                    m.remove("t_ms");
+                    m.values_mut().for_each(walk);
+                }
+                Value::Array(list) => list.iter_mut().for_each(walk),
+                _ => {}
+            }
+        }
+        let mut v: Value = serde_json::from_str(json).unwrap();
+        walk(&mut v);
+        v
     }
 
     /// Times differ from run to run: `+0.03s` becomes `+T` and `34 ms)`
@@ -1153,7 +1708,9 @@ window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 1
 
     #[test]
     fn unknown_tool_is_none() {
-        assert!(session().call("pilot", &json!({}), &|| false).is_none());
+        assert!(session()
+            .call("pilot", &json!({}), &ChangeView::All, &|| false)
+            .is_none());
     }
 
     #[test]
@@ -1477,6 +2034,7 @@ hint: that control is gone; call see or find again for fresh refs"
             .call(
                 "wait",
                 &json!({"until": {"window": "Never There"}, "timeout_ms": 30_000}),
+                &ChangeView::All,
                 &|| {
                     asked.set(asked.get() + 1);
                     asked.get() >= 2

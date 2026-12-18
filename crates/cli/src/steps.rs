@@ -5,8 +5,8 @@
 //! example, so the model that made the call can fix it in one try.
 
 use deskhawk_core::{
-    LookTarget, MouseButton, Query, Rect, Step, Target, WaitUntil, WindowSel, MAX_STEPS,
-    MAX_TYPE_CHARS, MAX_WAIT_MS,
+    LookTarget, MouseButton, Query, Rect, Step, Target, WaitUntil, WindowInfo, WindowSel,
+    MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
 };
 use serde_json::{Map, Value};
 
@@ -258,6 +258,22 @@ pub fn window_sel(v: &Value, field: &str, allow_all: bool, example: &str) -> Par
             example,
         )),
     }
+}
+
+/// Does the selector pick this window? A title selector picks a window whose
+/// title contains its text, case ignored.
+pub fn picks(sel: &WindowSel, w: &WindowInfo) -> bool {
+    match sel {
+        WindowSel::Focused => w.focused,
+        WindowSel::Id(id) => w.id == *id,
+        WindowSel::Title(t) => title_has(&w.title, t),
+        WindowSel::All => true,
+    }
+}
+
+/// Does `title` contain `part`, case ignored?
+pub fn title_has(title: &str, part: &str) -> bool {
+    title.to_lowercase().contains(&part.to_lowercase())
 }
 
 /// Refs are letters followed by digits, such as `e12`.

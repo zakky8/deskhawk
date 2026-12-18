@@ -247,11 +247,23 @@ impl Door {
     /// Call a tool and return its result (content, structuredContent,
     /// isError).
     pub fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, Fail> {
-        self.request(
-            "tools/call",
-            json!({ "name": tool, "arguments": arguments }),
-        )
-        .map_err(|e| unreachable(&e))
+        self.call_showing(tool, arguments, None)
+    }
+
+    /// Call a tool whose reply lists only the changes `changes` asks for
+    /// (the value of `--changes`). Without it the host lists every change.
+    pub fn call_showing(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+        changes: Option<&str>,
+    ) -> Result<Value, Fail> {
+        let mut params = json!({ "name": tool, "arguments": arguments });
+        if let Some(changes) = changes {
+            params["changes"] = json!(changes);
+        }
+        self.request("tools/call", params)
+            .map_err(|e| unreachable(&e))
     }
 }
 
