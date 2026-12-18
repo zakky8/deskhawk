@@ -4,7 +4,7 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.4] - 2026-12-19
 
 ### Changed
 
@@ -14,6 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `deskhawk-pilot --version` (and `-V`) prints `deskhawk-pilot <version>` instead of "unknown argument".
+- Two tests of the pause on physical input no longer fail on a slow machine.
+
+### Tested
+
+- CI desktop jobs on hosted Windows, macOS and Linux machines now set an app limit with a second app open and answer the real question box: No keeps the limit, Yes removes it, and a key press sent while the box is open is refused.
+- A Windows desktop job types into Notepad, and checks that a picture taken under a limit does not show a window of another app lying over it.
+- A Linux job runs the backend in a headless Wayland session: reading and the controls' own actions work; real input and `look` answer `unsupported`.
 
 ## [0.1.3] - 2026-12-18
 
@@ -70,6 +77,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
+[0.1.4]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.4
 [0.1.3]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.3
 [0.1.2]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.2
 [0.1.1]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.1
