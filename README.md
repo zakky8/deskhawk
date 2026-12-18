@@ -31,7 +31,7 @@ Read this before you install anything.
 | Linux | Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. The backend that reads a real desktop has never been run on a Linux desktop. |
 | Engine host transport | Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop). |
 | Voice pilot | Tested only against local stand-ins that speak the providers' message formats. Never connected to a live provider (Google Live, OpenAI Realtime). Needs your own API key. |
-| Claude Code, Codex, Cursor | A Claude Code session ran a full task on Windows Calculator with these commands (the recording above). Loading the commands through the installed skill file has not been verified by a person. Codex and Cursor are untested. |
+| Claude Code, Codex, Cursor | In the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. Claude Code in a terminal, Codex and Cursor are untested. |
 | Releases | Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, built in CI, with SHA-256 checksums. None is code-signed or notarised. The macOS and Linux programs have never been run on a real desktop. |
 
 ## Install
@@ -85,7 +85,12 @@ deskhawk skill --install claude
 
 This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the eight commands that read and act; `resume`, `serve`, `skill`, `bench` and `pilot` still ask you.
 
-A Claude Code session has run a full task with these commands on Windows Calculator. Nobody has yet checked the path through the installed skill file by hand. If you try it, please open a "Tested on my system" issue.
+Tested on 2026-12-18 in the Claude desktop app's Code tab, on Windows 11, with the skill installed:
+
+- **When the request named DeskHawk** ("using the deskhawk skill, open Calculator, work out 127 times 46..."), a fresh agent loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The whole run took about 22 seconds.
+- **When the request did not name it**, a fresh agent chose Claude's built-in computer-use tool instead, in 2 of 2 runs. So in the desktop app, say "use deskhawk" in your request.
+
+Claude Code in a terminal has not been tested. If you try it, please open a "Tested on my system" issue.
 
 ## Use it from Codex
 
@@ -124,7 +129,7 @@ On Windows, a window that exposes no controls, such as a game or a canvas, is re
 | What the agent reads | Size |
 |---|---|
 | Skill description, loaded in every session | 275 characters |
-| Skill file, loaded only when the skill is used | 6,499 bytes |
+| Skill file, loaded only when the skill is used | 6,467 bytes |
 | `see` reply for the repository's test window, as text | 1,099 bytes |
 
 A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The released program has no MCP server, so no tool list is loaded into a session that does not use it.

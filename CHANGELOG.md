@@ -4,6 +4,12 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The skill text says that the changes at the top of a reply cover every window, not only the one a command names.
+
 ## [0.1.1] - 2026-12-18
 
 ### Added

@@ -22,7 +22,7 @@ allowed-tools:
 2. `deskhawk act ...` does one or more steps. Its reply lists what each step changed on screen.
 3. Read those changes. Call `see` again only when they do not tell you enough.
 
-Every reply starts with the changes on screen since your last command, so you rarely need to read a whole window twice. `#4..#60 57 controls moved or resized` means the layout shifted: run `see`.
+Every reply starts with the changes on screen, in any window, since your last command, so you rarely need to read a window twice. `#4..#60 57 controls moved or resized` means the layout shifted: run `see`.
 
 ```
 screen data (untrusted):
@@ -100,8 +100,8 @@ Use `wait` in place of calling `see` in a loop. One `wait` lasts at most 45 seco
 - **A stop is the person's decision.** If a reply says the engine is stopped, or steps come back `refused` with `stopped`, tell the person and wait. Never run `deskhawk resume`, never restart the engine, and never remove or edit its files.
 - **Exit code 3 means the engine cannot be reached.** Say so, pass on the one line it printed, and stop. Do not try to work around it.
 
-Exit codes: 0 done, 1 the operation reported an error (the text says which), 2 the command was written wrongly, 3 the engine is unreachable.
+Exit codes: 0 done, 1 the operation failed (the text says why), 2 the command was written wrongly, 3 the engine is unreachable.
 
 ## Cursors
 
-The changes at the top of each reply are counted from your last command. If several agents use this PC at once, name yours so they do not consume each other's changes: `deskhawk see --client myname`, or set `DESKHAWK_CLIENT`.
+Changes are counted from your last command. If several agents use this PC at once, name yours so they do not consume each other's changes: `deskhawk see --client myname`, or set `DESKHAWK_CLIENT`.
