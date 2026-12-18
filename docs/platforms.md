@@ -3,8 +3,8 @@
 | System | Backend | How it was checked |
 |---|---|---|
 | Windows 11 (x64) | `crates/win` | Built and tested on one PC |
-| macOS | `crates/mac` | Built and unit-tested in CI on a macOS runner; release programs built for `aarch64-apple-darwin` and `x86_64-apple-darwin`. The backend has never been run against a real Mac desktop |
-| Linux | `crates/linux` | Built and unit-tested in CI on an Ubuntu runner; release programs built for `x86_64-unknown-linux-gnu`. The backend has never been run against a real Linux desktop |
+| macOS | `crates/mac` | Built and unit-tested in CI on a macOS runner; release programs built for `aarch64-apple-darwin` and `x86_64-apple-darwin`. The backend has run against the system Calculator on a hosted macOS runner in CI, and not yet on a person's own Mac |
+| Linux | `crates/linux` | Built and unit-tested in CI on an Ubuntu runner; release programs built for `x86_64-unknown-linux-gnu`. The backend has run against a GTK calculator on a virtual X11 desktop in CI, and not yet on a person's own Linux desktop |
 
 The `deskhawk` program holds the engine for the system it is built for. The cargo feature `engine`, on by default, builds the Windows, macOS or Linux backend into it; `--no-default-features` gives a program with the fake desktop only. It is built for all three systems. On macOS and Linux, CI runs the engine host over its Unix domain socket with the fake desktop; the backends that read a real desktop have only been run on Windows. Each of those backends also has its own test driver, `cargo run --example probe`, inside its folder.
 
@@ -37,7 +37,9 @@ The tests that send real input are marked `#[ignore]`. Run them with `-- --ignor
 
 ## macOS
 
-**Implemented in code, never run:** the `Desktop` over the accessibility API (`AXUIElement`), Quartz window lists and events, real input through Quartz events, the guard and the stop key, `open`, and `look` through ScreenCaptureKit. The Windows backend's scene, timeline and find modules are reused unchanged.
+**Implemented:** the `Desktop` over the accessibility API (`AXUIElement`), Quartz window lists and events, real input through Quartz events, the guard and the stop key, `open`, and `look` through ScreenCaptureKit. The Windows backend's scene, timeline and find modules are reused unchanged.
+
+**Checked:** on 2026-12-18 a CI job ([desktop-macos.yml](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-macos.yml)) ran the backend against the system Calculator on a GitHub-hosted macOS runner. `status`, `windows`, `see`, four `invoke` steps (7 × 6 = gave `42`), one real key press and `look window` worked. Not checked: a person's own Mac, the permission steps (the runner already had the permissions), mouse clicks, scrolling, `open`, the guard and the stop key.
 
 **Not implemented:** `colors` (so `see --colors` has no colours) and marked pictures; both return `unsupported`. Picture items are not built. Other known gaps, from `crates/mac/TESTING.md`:
 
@@ -60,7 +62,9 @@ Which permission covers which call is itself one of the things to confirm on a M
 
 ## Linux
 
-**Implemented in code, never run:** the `Desktop` over AT-SPI through D-Bus; on X11, real input, the guard, the stop key and `look`; `open` through `xdg-open` with the target as one argument. The Windows backend's scene, timeline and find modules are reused unchanged. No C libraries, `pkg-config` or C compiler are needed to build.
+**Implemented:** the `Desktop` over AT-SPI through D-Bus; on X11, real input, the guard, the stop key and `look`; `open` through `xdg-open` with the target as one argument. The Windows backend's scene, timeline and find modules are reused unchanged. No C libraries, `pkg-config` or C compiler are needed to build.
+
+**Checked:** on 2026-12-18 a CI job ([desktop-linux.yml](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-linux.yml)) ran the backend against a GTK calculator (galculator) on a virtual X11 desktop: Xvfb with the openbox window manager on Ubuntu 22.04. `status`, `windows`, `see`, four `invoke` steps (7 × 6 = gave `42`), one real key press and `look window` worked. Not checked: a person's own desktop, a full desktop environment, Wayland, mouse clicks, scrolling, `open`, the guard and the stop key.
 
 **X11 and Wayland differ.** On Wayland a client cannot send input to other apps, see the person's input, grab a key or read the screen without a portal, and the portal routes are not built. On Wayland, real input, bringing a window to the front, the guard, the stop key and `look` return `unsupported` and are left out of `status`. Element positions on Wayland are relative to their window, not to the screen.
 

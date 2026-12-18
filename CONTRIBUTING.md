@@ -2,7 +2,7 @@
 
 Thank you for helping. Two things are most useful right now:
 
-- **Testing on macOS and Linux.** The `deskhawk` program builds with those backends, but nobody has run them on a real desktop. The steps are in `crates/mac/TESTING.md` and `crates/linux/TESTING.md`.
+- **Testing on macOS and Linux.** CI runs each backend against a calculator app, but nobody has used them on their own desktop yet. The steps are in `crates/mac/TESTING.md` and `crates/linux/TESTING.md`.
 - **Testing the voice pilot with your own API key.** It is built from the providers' documentation and has never talked to a live service. The steps are in `crates/pilot/TESTING.md`.
 
 Open a "Tested on my system" issue with what worked and what did not.

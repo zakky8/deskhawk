@@ -1,6 +1,6 @@
 # DeskHawk
 
-> DeskHawk is an open-source command-line tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included and have never been run on a real desktop. Licence: MIT OR Apache-2.0.
+> DeskHawk is an open-source command-line tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included; each has run against a real calculator app in CI, and no person has yet reported using them on their own desktop. Licence: MIT OR Apache-2.0.
 
 An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`, `deskhawk wait`). A skill file teaches the agent the commands. There is no MCP server in the released program. The engine and the command line open no network connection.
 
