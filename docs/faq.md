@@ -55,13 +55,13 @@ No. Windows does not let a program with normal rights read or drive the User Acc
 
 Yes, with `deskhawk limit`. Run `deskhawk limit Calculator` yourself and the engine shows and touches only that app, for every agent: other windows are left out of every list and change list, and reading them, clicking them or typing into them is refused with `out_of_scope`. An agent can make the limit narrower but not wider; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
 
-Two things to know. The limit is a file in DeskHawk's state folder, so it holds for agents that reach the desktop through DeskHawk's commands, and not against an agent with an unrestricted shell, which could delete the file. And an allowed terminal, file manager or browser gives an agent whatever that app can reach. The [safety page](safety.md#the-app-limit) lists every limit of the limit.
+Two things to know. The limit is a file in DeskHawk's state folder. A running engine host keeps its limit when that file is deleted or widened, and logs it, but the file is not a lock: an agent with an unrestricted shell could stop the host and delete the file. So the limit holds for agents that reach the desktop through DeskHawk's commands. And an allowed terminal, file manager or browser gives an agent whatever that app can reach. The [safety page](safety.md#the-app-limit) lists every limit of the limit.
 
 Separately, `--changes <window>` on a command only shortens what that reply lists. It is a convenience, not a permission.
 
 ## Does DeskHawk work on macOS or Linux?
 
-Backends for both are in the source. CI builds them, runs their unit tests, and runs each against a real calculator app: the system Calculator on a hosted macOS runner, and a GTK calculator on a virtual X11 desktop. In both, DeskHawk read the buttons, pressed 7 × 6 = and read back 42. Each release has macOS and Linux programs. No person has reported using them on their own desktop yet, and Wayland is untested. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
+Backends for both are in the source. CI builds them, runs their unit tests, and runs each against a real calculator app: the system Calculator on a hosted macOS runner, and a GTK calculator on a virtual X11 desktop. In both, DeskHawk read the buttons, pressed 7 × 6 = and read back 42, and kept to an app limit with a second app open. A third job runs the Linux backend in a headless Wayland session, where reading and the buttons' own actions work and real input and pictures answer `unsupported`. Each release has macOS and Linux programs. No person has reported using them on their own desktop yet. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
 
 ## Is DeskHawk a Skydive alternative? Does it have voice control?
 

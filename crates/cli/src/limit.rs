@@ -21,7 +21,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use std::sync::{
+    Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+};
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::{
@@ -224,39 +226,90 @@ pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime)
 
 /// The limit of one engine host: its own state folder and, for a host with
 /// a real engine, the default one. The records are read again at most four
-/// times a second, so a change made elsewhere soon holds here too.
+/// times a second, so a narrower limit set elsewhere soon holds here too.
+///
+/// The store holds the limit the host last accepted: the one on record when
+/// it started, then each one set through [`LimitStore::save`], and each
+/// narrower one found on record. What is allowed is what both the held limit
+/// and the records allow, so a record that is deleted or made wider never
+/// widens a running host. Such a record is written back with the held limit
+/// and the event goes to the audit log, once per change. A record that
+/// cannot be read allows nothing and is left as it is; the held limit stays,
+/// so the record restored to it works again.
 pub struct LimitStore {
     own: Option<PathBuf>,
     default: Option<PathBuf>,
-    current: Mutex<(Allowed, Instant)>,
+    current: Mutex<Current>,
+    /// Where a record written back is logged.
+    audit: OnceLock<Arc<Mutex<Audit>>>,
     /// Shared by every step while it runs and held alone while the question
     /// box is open, so no step's input can land on the box.
     gate: RwLock<()>,
 }
 
+/// What a store knows between two reads of the records.
+struct Current {
+    /// What is allowed now.
+    allowed: Allowed,
+    /// When the records were last read.
+    at: Instant,
+    /// The limit the host accepted. Never [`Allowed::Unreadable`] after the
+    /// start: a record that cannot be read does not change it.
+    held: Allowed,
+    /// The records last written back, as found, so one change is logged once.
+    restored: Option<Vec<Allowed>>,
+}
+
+/// What `found`, the record of one folder, allows beyond the limit held.
+/// A record that cannot be read allows nothing, so nothing beyond it.
+fn wider_than(found: &Allowed, held: &Allowed) -> bool {
+    !matches!(found, Allowed::Unreadable(_)) && held.clone().and(found.clone()) != *found
+}
+
 impl LimitStore {
     pub fn new(own: Option<PathBuf>, default: Option<PathBuf>) -> Self {
         let default = default.filter(|d| own.as_ref() != Some(d));
-        let store = Self {
+        let mut store = Self {
             own,
             default,
-            current: Mutex::new((Allowed::Every, Instant::now())),
+            current: Mutex::new(Current {
+                allowed: Allowed::Every,
+                at: Instant::now(),
+                held: Allowed::Every,
+                restored: None,
+            }),
+            audit: OnceLock::new(),
             gate: RwLock::new(()),
         };
-        store.reload();
+        let found = store.read();
+        let current = store.current.get_mut().unwrap_or_else(|p| p.into_inner());
+        current.held = found.clone();
+        current.allowed = found;
         store
+    }
+
+    /// Log every record written back to this audit log.
+    pub fn log_to(&self, audit: Arc<Mutex<Audit>>) {
+        let _ = self.audit.set(audit);
     }
 
     fn folders(&self) -> impl Iterator<Item = &PathBuf> {
         self.own.iter().chain(self.default.iter())
     }
 
+    /// What the records of every folder allow together.
+    fn read(&self) -> Allowed {
+        self.folders()
+            .map(|dir| read_limit(dir))
+            .fold(Allowed::Every, Allowed::and)
+    }
+
     /// What is allowed now.
     pub fn allowed(&self) -> Allowed {
         {
             let current = locked(&self.current);
-            if current.1.elapsed() < RELOAD {
-                return current.0.clone();
+            if current.at.elapsed() < RELOAD {
+                return current.allowed.clone();
             }
         }
         self.reload()
@@ -264,12 +317,57 @@ impl LimitStore {
 
     /// Read the records again.
     pub fn reload(&self) -> Allowed {
-        let allowed = self
-            .folders()
-            .map(|dir| read_limit(dir))
-            .fold(Allowed::Every, Allowed::and);
-        *locked(&self.current) = (allowed.clone(), Instant::now());
+        let (allowed, event) = {
+            let mut current = locked(&self.current);
+            self.follow(&mut current)
+        };
+        if let Some(event) = event {
+            note(self.audit.get().map(|a| a.as_ref()), event);
+        }
         allowed
+    }
+
+    /// Read the records under the lock: narrow the held limit to what they
+    /// allow, write the held limit back to each record that allows more, and
+    /// return what is allowed now and the line to log, if any.
+    fn follow(&self, current: &mut Current) -> (Allowed, Option<Value>) {
+        let found: Vec<(&PathBuf, Allowed)> =
+            self.folders().map(|dir| (dir, read_limit(dir))).collect();
+        let all = found
+            .iter()
+            .map(|(_, a)| a.clone())
+            .fold(Allowed::Every, Allowed::and);
+        let allowed = current.held.clone().and(all);
+        if !matches!(allowed, Allowed::Unreadable(_)) {
+            current.held = allowed.clone();
+        }
+        let held = current.held.clone();
+        let wider: Vec<&(&PathBuf, Allowed)> =
+            found.iter().filter(|(_, a)| wider_than(a, &held)).collect();
+        let mut event = None;
+        if wider.is_empty() {
+            current.restored = None;
+        } else {
+            let key: Vec<Allowed> = found.iter().map(|(_, a)| a.clone()).collect();
+            if current.restored.as_ref() != Some(&key) {
+                let now = SystemTime::now();
+                let written = match &held {
+                    Allowed::Apps(apps) => wider
+                        .iter()
+                        .all(|(dir, _)| write_limit(dir, Some(apps), now).is_ok()),
+                    _ => false,
+                };
+                event = Some(json!({
+                    "limit": if written { "restored" } else { "kept" },
+                    "held": held.json(),
+                    "found": wider[0].1.json(),
+                }));
+                current.restored = Some(key);
+            }
+        }
+        current.allowed = allowed.clone();
+        current.at = Instant::now();
+        (allowed, event)
     }
 
     /// Taken by a step for as long as it runs. `None` while the question box
@@ -290,8 +388,10 @@ impl LimitStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Record a new limit, or none, in every folder, and read it back. Both
-    /// folders are tried; the first error is returned.
+    /// Record a new limit, or none, in every folder, hold it, and read it
+    /// back. Both folders are tried; the first error is returned. This is
+    /// the one way the limit held becomes wider: [`answer`] calls it after
+    /// the person's Yes.
     pub fn save(&self, apps: Option<&BTreeSet<String>>) -> std::result::Result<Allowed, String> {
         if self.own.is_none() {
             return Err(
@@ -300,14 +400,26 @@ impl LimitStore {
         }
         let now = SystemTime::now();
         let mut first_error = None;
-        for dir in self.folders() {
-            if let Err(e) = write_limit(dir, apps, now) {
-                first_error.get_or_insert_with(|| {
-                    format!("cannot write the limit in {}: {e}", dir.display())
-                });
+        let (allowed, event) = {
+            // Held across the writes, so no read in between finds the old
+            // records and narrows the new limit back.
+            let mut current = locked(&self.current);
+            current.held = match apps {
+                Some(apps) => Allowed::Apps(apps.clone()),
+                None => Allowed::Every,
+            };
+            for dir in self.folders() {
+                if let Err(e) = write_limit(dir, apps, now) {
+                    first_error.get_or_insert_with(|| {
+                        format!("cannot write the limit in {}: {e}", dir.display())
+                    });
+                }
             }
+            self.follow(&mut current)
+        };
+        if let Some(event) = event {
+            note(self.audit.get().map(|a| a.as_ref()), event);
         }
-        let allowed = self.reload();
         match first_error {
             Some(why) => Err(why),
             None => Ok(allowed),
@@ -1169,15 +1281,75 @@ impl Limited {
         Ok(hits)
     }
 
+    /// The refusal of a picture that is not of one window inside the limit.
     fn no_pixels(&self, allowed: &Allowed) -> Error {
         Error::new(
             ErrorCode::OutOfScope,
             format!(
-                "{} (look and colours are off while a limit is set: a picture of the screen can show other windows)",
+                "{} (while a limit is set, look shows one window inside it, an element of one, or a region wholly inside one; never the screen)",
                 allowed.refusal()
             ),
         )
     }
+
+    /// A backend that cannot capture one window alone gives no picture
+    /// under a limit; any other error is passed on.
+    fn unless_unsupported(&self, allowed: &Allowed, e: Error) -> Error {
+        if e.code != ErrorCode::Unsupported {
+            return e;
+        }
+        Error::new(
+            ErrorCode::OutOfScope,
+            format!(
+                "{} (look and colours under a limit are not available on this system: it cannot capture one window alone)",
+                allowed.refusal()
+            ),
+        )
+    }
+
+    /// The one window inside the limit a picture is taken of, and the target
+    /// as the engine gets it: a selector becomes that window's id. A region
+    /// must lie wholly inside exactly one window inside the limit.
+    fn picture_of(&self, allowed: &Allowed, target: &LookTarget) -> Result<(u64, LookTarget)> {
+        match target {
+            LookTarget::Screen | LookTarget::Window(WindowSel::All) => Err(self.no_pixels(allowed)),
+            LookTarget::Window(sel) => {
+                let w = self.pick(allowed, sel)?;
+                Ok((w.id, LookTarget::Window(WindowSel::Id(w.id))))
+            }
+            LookTarget::Element(r) => {
+                let window = locked(&self.seen).refs.get(r).copied();
+                match window {
+                    Some(w) if self.window_allowed(allowed, w) => Ok((w, target.clone())),
+                    _ => Err(allowed.error()),
+                }
+            }
+            LookTarget::Region(rect) if rect.is_empty() => {
+                Err(Error::invalid("the region is empty"))
+            }
+            LookTarget::Region(rect) => {
+                let holding: Vec<u64> = self
+                    .list()?
+                    .into_iter()
+                    .filter(|w| allowed.allows(&w.app) && !w.minimized && holds(&w.rect, rect))
+                    .map(|w| w.id)
+                    .collect();
+                match holding[..] {
+                    [one] => Ok((one, target.clone())),
+                    _ => Err(self.no_pixels(allowed)),
+                }
+            }
+        }
+    }
+}
+
+/// Does `outer` hold all of `inner`?
+fn holds(outer: &deskhawk_core::Rect, inner: &deskhawk_core::Rect) -> bool {
+    let end = |at: i32, len: i32| at as i64 + len as i64;
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && end(inner.x, inner.w) <= end(outer.x, outer.w)
+        && end(inner.y, inner.h) <= end(outer.y, outer.h)
 }
 
 impl Desktop for Limited {
@@ -1245,28 +1417,51 @@ impl Desktop for Limited {
         Ok(result)
     }
 
+    /// Under a limit, from a capture of the one window inside it that the
+    /// target names, which holds nothing of the windows over it.
     fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
         let allowed = self.allowed();
-        if allowed.is_limited() {
-            return Err(self.no_pixels(&allowed));
+        if !allowed.is_limited() {
+            return self.inner.look(target, max_px);
         }
-        self.inner.look(target, max_px)
+        let (window, part) = self.picture_of(&allowed, target)?;
+        self.inner
+            .look_window_only(window, &part, max_px)
+            .map_err(|e| self.unless_unsupported(&allowed, e))
     }
 
+    /// Under a limit, for the refs of the one window inside it only, read
+    /// from a capture of that window alone.
     fn colors(&self, window: &WindowSel, refs: &[String]) -> Result<Vec<ElementColors>> {
         let allowed = self.allowed();
-        if allowed.is_limited() {
-            return Err(self.no_pixels(&allowed));
+        if !allowed.is_limited() {
+            return self.inner.colors(window, refs);
         }
-        self.inner.colors(window, refs)
+        let w = self.pick(&allowed, window)?;
+        let refs: Vec<String> = {
+            let seen = locked(&self.seen);
+            refs.iter()
+                .filter(|r| seen.refs.get(*r) == Some(&w.id))
+                .cloned()
+                .collect()
+        };
+        self.inner
+            .colors_window_only(w.id, &refs)
+            .map_err(|e| self.unless_unsupported(&allowed, e))
     }
 
     fn look_marked(&self, target: &LookTarget, max_px: u32) -> Result<MarkedLook> {
         let allowed = self.allowed();
-        if allowed.is_limited() {
-            return Err(self.no_pixels(&allowed));
+        if !allowed.is_limited() {
+            return self.inner.look_marked(target, max_px);
         }
-        self.inner.look_marked(target, max_px)
+        let (window, part) = self.picture_of(&allowed, target)?;
+        let marked = self
+            .inner
+            .look_marked_window_only(window, &part, max_px)
+            .map_err(|e| self.unless_unsupported(&allowed, e))?;
+        self.note_refs(window, marked.marks.iter().map(|m| &m.r));
+        Ok(marked)
     }
 
     fn stop(&self, reason: &str) {

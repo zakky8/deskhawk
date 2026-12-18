@@ -186,6 +186,26 @@ impl Frame {
         }
         Ok((out, area.w, area.h))
     }
+
+    /// The part of the frame inside a screen rectangle, as a frame of its
+    /// own. Fails when none of the rectangle is in the frame.
+    pub fn crop(&self, rect: Rect) -> Result<Frame> {
+        let area = self
+            .area(rect)
+            .ok_or_else(|| Error::invalid("the rectangle is outside the frame"))?;
+        let stride = self.width as usize * 4;
+        let mut bgra = Vec::with_capacity(area.pixels() as usize * 4);
+        for row in area.y..area.bottom() {
+            let start = row as usize * stride + area.x as usize * 4;
+            let line = self
+                .bgra
+                .get(start..start + area.w as usize * 4)
+                .ok_or_else(|| Error::invalid("the frame is shorter than its size"))?;
+            bgra.extend_from_slice(line);
+        }
+        let at = self.screen(area);
+        Frame::new(at.x, at.y, area.w, area.h, bgra)
+    }
 }
 
 /// Fails unless `len` is exactly the bytes of a `width` by `height` BGRA picture.
@@ -279,6 +299,25 @@ mod tests {
             &[(i % 239) as u8, (i % 241) as u8, (i % 251) as u8]
         );
         assert!(f.rgb(Rect::new(0, 0, 5, 5)).is_err());
+    }
+
+    #[test]
+    fn a_crop_keeps_only_the_part_inside_the_frame() {
+        let f = frame(8, 8);
+        let c = f.crop(Rect::new(102, 53, 3, 2)).unwrap();
+        assert_eq!(c.rect(), Rect::new(102, 53, 3, 2));
+        for (x, y) in [(102, 53), (104, 54), (103, 53)] {
+            assert_eq!(c.rgb_at(x, y), f.rgb_at(x, y), "{x},{y}");
+        }
+        assert_eq!(c.rgb_at(105, 53), None);
+        // A rectangle reaching past the frame is cut to it.
+        let c = f.crop(Rect::new(90, 40, 15, 12)).unwrap();
+        assert_eq!(c.rect(), Rect::new(100, 50, 5, 2));
+        assert_eq!(c.rgb_at(100, 50), f.rgb_at(100, 50));
+        assert_eq!(c.bgra.len(), 5 * 2 * 4);
+        // None of it in the frame, or nothing at all.
+        assert!(f.crop(Rect::new(0, 0, 5, 5)).is_err());
+        assert!(f.crop(Rect::new(102, 53, 0, 4)).is_err());
     }
 
     #[test]

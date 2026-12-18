@@ -166,6 +166,23 @@ impl Desktop for WinDesktop {
         self.engine.look_marked(target, max_px)
     }
 
+    fn look_window_only(&self, window: u64, target: &LookTarget, max_px: u32) -> Result<Look> {
+        self.engine.look_window_only(window, target, max_px)
+    }
+
+    fn look_marked_window_only(
+        &self,
+        window: u64,
+        target: &LookTarget,
+        max_px: u32,
+    ) -> Result<MarkedLook> {
+        self.engine.look_marked_window_only(window, target, max_px)
+    }
+
+    fn colors_window_only(&self, window: u64, refs: &[String]) -> Result<Vec<ElementColors>> {
+        self.engine.colors_window_only(window, refs)
+    }
+
     fn stop(&self, reason: &str) {
         self.engine.stop(reason)
     }

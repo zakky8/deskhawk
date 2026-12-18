@@ -579,6 +579,37 @@ pub trait Desktop: Send + Sync {
         Err(Error::unsupported("this backend cannot draw marks"))
     }
 
+    /// Like [`Desktop::look`], from a capture of the one window `window`
+    /// alone, so no pixel of any other window is in it, even of one lying
+    /// over it. `target` is that window as `WindowSel::Id(window)`, an
+    /// element of it, or a region, which cuts the picture to that part.
+    fn look_window_only(&self, _window: u64, _target: &LookTarget, _max_px: u32) -> Result<Look> {
+        Err(Error::unsupported(
+            "this backend cannot capture one window alone",
+        ))
+    }
+
+    /// Like [`Desktop::look_marked`], from a capture of the one window
+    /// `window` alone, as [`Desktop::look_window_only`] takes it.
+    fn look_marked_window_only(
+        &self,
+        _window: u64,
+        _target: &LookTarget,
+        _max_px: u32,
+    ) -> Result<MarkedLook> {
+        Err(Error::unsupported(
+            "this backend cannot capture one window alone",
+        ))
+    }
+
+    /// Like [`Desktop::colors`], read from a capture of the one window
+    /// `window` alone. Refs of other windows get no entry.
+    fn colors_window_only(&self, _window: u64, _refs: &[String]) -> Result<Vec<ElementColors>> {
+        Err(Error::unsupported(
+            "this backend cannot capture one window alone",
+        ))
+    }
+
     /// Stop all actions. There is no `resume` on this trait on purpose.
     fn stop(&self, reason: &str);
 }

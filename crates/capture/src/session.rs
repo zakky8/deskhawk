@@ -960,6 +960,16 @@ impl CaptureSession {
     }
 }
 
+/// One picture of one window alone, from a capture of that window, then the
+/// capture is stopped. The compositor draws the window on its own for it, so
+/// windows that lie over it on screen are not in the picture, nor are its
+/// menus and other windows of its own.
+pub fn grab_window(hwnd: u64, timeout: Duration) -> Result<Frame> {
+    let session = CaptureSession::for_window(hwnd)?;
+    let frame = session.next(0, timeout)?;
+    Ok(Frame::clone(&frame))
+}
+
 impl Drop for CaptureSession {
     fn drop(&mut self) {
         self.inner

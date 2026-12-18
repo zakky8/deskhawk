@@ -1,7 +1,7 @@
 # Runs the Windows backend against Notepad on the runner's desktop: reading,
 # typing, the app limit, and the question box that widens it.
-# Usage: windows-desktop.ps1 PATH_TO_DESKHAWK
-param([Parameter(Mandatory = $true)][string]$D)
+# Usage: windows-desktop.ps1 PATH_TO_DESKHAWK [PATH_TO_DESKHAWK_CANVAS]
+param([Parameter(Mandatory = $true)][string]$D, [string]$Canvas = '')
 
 $ErrorActionPreference = 'Continue'
 $script:fail = 0
@@ -14,6 +14,8 @@ public static extern IntPtr FindWindowW(IntPtr cls, string title);
 public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
 [DllImport("user32.dll")]
 public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
+[DllImport("user32.dll")]
+public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
 '@
 
 function Step {
@@ -145,6 +147,55 @@ else {
     if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^no limit') { Bad "Yes did not remove the limit" }
     $r = Step windows
     if ($r.Out -notmatch 'Character Map') { Bad "Character Map is still hidden" }
+}
+
+# A picture under a limit: a dark window of another app lies over Notepad
+# and stays on top. With no limit the picture of Notepad's place shows it;
+# under the limit the picture is of Notepad alone and must not.
+function Top-Color([string]$out) {
+    if ($out -match '(?m)^colors: (#[0-9A-Fa-f]{6}) ([^,%]*?) (\d+)%') {
+        return [pscustomobject]@{ Hex = $Matches[1]; Name = $Matches[2]; Share = [int]$Matches[3] }
+    }
+    return $null
+}
+if ($Canvas) {
+    $cv = Start-Process -FilePath $Canvas -ArgumentList '--x', '500', '--y', '60', '--timeout-s', '600' -PassThru `
+        -RedirectStandardOutput 'canvas.out.txt' -RedirectStandardError 'canvas.err.txt'
+    Start-Sleep -Seconds 3
+    $line = (Get-Content 'canvas.out.txt' -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($line -match 'hwnd=(\d+)') {
+        # HWND_TOPMOST, without moving, sizing or activating it.
+        $null = [Native.Win]::SetWindowPos([IntPtr][int64]$Matches[1], [IntPtr](-1), 0, 0, 0, 0, 0x0013)
+    }
+    else { Bad "the covering window did not start" }
+    Start-Sleep -Seconds 1
+    $null = Step windows
+
+    $open = Step look window Notepad
+    $seen = Top-Color $open.Out
+    if (-not $seen) { Bad "look printed no colours" }
+    else { Write-Host "with no limit the main colour is $($seen.Hex) $($seen.Name) $($seen.Share)%" }
+    if ($seen -and $seen.Name -match 'white') { Bad "test setup: the covering window does not cover Notepad" }
+
+    $r = Step limit Notepad
+    if ($r.Out -notmatch '(?m)^limit: notepad') { Bad "the limit was not set again" }
+    $alone = Step look window Notepad
+    $mine = Top-Color $alone.Out
+    if ($alone.Code -ne 0 -or -not $mine) { Bad "look of the allowed window failed under the limit" }
+    else {
+        Write-Host "under the limit the main colour is $($mine.Hex) $($mine.Name) $($mine.Share)%"
+        if ($mine.Name -notmatch 'white') { Bad "the picture of Notepad alone is not mostly white" }
+        if ($seen -and $alone.Out -match [regex]::Escape($seen.Hex)) { Bad "the covering window's colour is in the picture taken under the limit" }
+    }
+    $part = Step look region 600 200 200 100
+    $inner = Top-Color $part.Out
+    if ($part.Code -ne 0 -or -not $inner -or $inner.Name -notmatch 'white') { Bad "a region of Notepad under the covering window was not white" }
+    $null = Refused out_of_scope look region 100 100 200 100
+    $null = Refused out_of_scope look window 'Character Map'
+    $r = Step see --window Notepad --colors --max 20
+    if ($r.Code -ne 0 -or $r.Out -notmatch ' fill #') { Bad "see --colors gave no colours under the limit" }
+    if ($seen -and $r.Out -match [regex]::Escape($seen.Hex)) { Bad "see --colors read the covering window's colour" }
+    if (-not $cv.HasExited) { $cv.Kill() }
 }
 
 Get-Process notepad, charmap -ErrorAction SilentlyContinue | Stop-Process -Force
