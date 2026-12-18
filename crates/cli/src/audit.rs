@@ -270,11 +270,11 @@ mod tests {
         );
         assert_eq!(
             resolve_dir(None, os("C:\\L"), false),
-            Some(PathBuf::from("C:\\L").join("DeskHawk").join("audit"))
+            Some(PathBuf::from("C:\\L").join(crate::APP_DIR).join("audit"))
         );
         assert_eq!(
             resolve_dir(os(""), os("C:\\L"), false),
-            Some(PathBuf::from("C:\\L").join("DeskHawk").join("audit"))
+            Some(PathBuf::from("C:\\L").join(crate::APP_DIR).join("audit"))
         );
         // The fake desktop never falls back to the person's own folder.
         assert_eq!(resolve_dir(None, os("C:\\L"), true), None);

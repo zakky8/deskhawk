@@ -182,11 +182,11 @@ mod tests {
         );
         assert_eq!(
             resolve_dir(None, os("C:/local"), false),
-            Some(PathBuf::from("C:/local").join("DeskHawk"))
+            Some(PathBuf::from("C:/local").join(crate::APP_DIR))
         );
         assert_eq!(
             resolve_dir(os(""), os("C:/local"), false),
-            Some(PathBuf::from("C:/local").join("DeskHawk"))
+            Some(PathBuf::from("C:/local").join(crate::APP_DIR))
         );
         // The fake desktop never falls back to the person's folder.
         assert_eq!(resolve_dir(None, os("C:/local"), true), None);
