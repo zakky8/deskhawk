@@ -57,7 +57,7 @@ Partly. Add `--changes <window>` to a command and its reply lists only the chang
 
 ## Does DeskHawk work on macOS or Linux?
 
-Backends for both are in the source. CI builds them and runs their unit tests, and each release has macOS and Linux programs, but nobody has run them on a real desktop. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
+Backends for both are in the source. CI builds them, runs their unit tests, and runs each against a real calculator app: the system Calculator on a hosted macOS runner, and a GTK calculator on a virtual X11 desktop. In both, DeskHawk read the buttons, pressed 7 × 6 = and read back 42. Each release has macOS and Linux programs. No person has reported using them on their own desktop yet, and Wayland is untested. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
 
 ## Is DeskHawk a Skydive alternative? Does it have voice control?
 

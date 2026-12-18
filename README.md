@@ -27,12 +27,12 @@ Read this before you install anything.
 | Part | State |
 |---|---|
 | Windows 11 (x64) | Built and tested on one PC. Automatic tests cover the engine, the command line, the host and its pipe, and picture items. A small set of tests that send real mouse and keyboard input to a test window was also run. |
-| macOS | Built in CI on a macOS runner, where the unit tests and the engine host with the built-in fake desktop pass. The backend that reads a real desktop has never been run on a Mac. `see --colors` and picture items are not implemented. |
-| Linux | Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. The backend that reads a real desktop has never been run on a Linux desktop. |
+| macOS | Built in CI on a macOS runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against the system Calculator on a GitHub-hosted macOS runner: it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours ([workflow](.github/workflows/desktop-macos.yml)). No person has used it on their own Mac yet, and the permission steps, mouse clicks, scrolling, `open`, the stop key and the pause on physical input are untested. `see --colors` and picture items are not implemented. |
+| Linux | Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against a GTK calculator on a virtual X11 desktop (Xvfb, Ubuntu 22.04): it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours ([workflow](.github/workflows/desktop-linux.yml)). No person has used it on their own Linux desktop yet, and Wayland, mouse clicks, scrolling, `open`, the stop key and the pause on physical input are untested. |
 | Engine host transport | Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop). |
 | Voice pilot | Tested only against local stand-ins that speak the providers' message formats. Never connected to a live provider (Google Live, OpenAI Realtime). Needs your own API key. |
 | Claude Code, Codex, Cursor | In the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. Claude Code in a terminal, Codex and Cursor are untested. |
-| Releases | Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, built in CI, with SHA-256 checksums. None is code-signed or notarised. The macOS and Linux programs have never been run on a real desktop. |
+| Releases | Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, built in CI, with SHA-256 checksums. None is code-signed or notarised. The CI desktop runs build from source, so the macOS and Linux release archives themselves have not been run on a desktop. |
 
 ## Install
 
@@ -51,13 +51,13 @@ scoop bucket add deskhawk https://github.com/zakky8/deskhawk
 scoop install deskhawk
 ```
 
-The Scoop manifest installs the same release archive and checks its SHA-256. Nobody has yet tested it on a second PC.
+The Scoop manifest installs the same release archive and checks its SHA-256. CI installs the published release with Scoop on a GitHub-hosted Windows runner and runs the installed program ([workflow](.github/workflows/install.yml)).
 
 ### macOS and Linux, from a release
 
 The [latest release](https://github.com/zakky8/deskhawk/releases/latest) has `deskhawk-<version>-macos-arm64.tar.gz`, `deskhawk-<version>-macos-x64.tar.gz` and `deskhawk-<version>-linux-x64.tar.gz`. Check the download against `SHA256SUMS.txt` with `shasum -a 256` or `sha256sum`, unpack it, and put the folder on your `PATH`.
 
-These programs are built in CI and have never been run on a real desktop. They are not signed or notarised, so macOS blocks a downloaded copy until you allow it; building from source avoids that. The Linux programs are built on Ubuntu 22.04, and `deskhawk-pilot` needs the ALSA library (`libasound2`) at run time. On macOS, grant your terminal the Accessibility permission. See the [platforms page](docs/platforms.md) before you try them.
+These programs are built in CI. The same source has run against a real calculator app in CI on macOS and on a virtual X11 desktop (see [Status](#status)), but no person has reported using them on their own desktop. They are not signed or notarised, so macOS blocks a downloaded copy until you allow it; building from source avoids that. The Linux programs are built on Ubuntu 22.04, and `deskhawk-pilot` needs the ALSA library (`libasound2`) at run time. On macOS, grant your terminal the Accessibility permission. See the [platforms page](docs/platforms.md) before you try them.
 
 ### Any system, with cargo
 
@@ -89,6 +89,7 @@ Tested on 2026-12-18 in the Claude desktop app's Code tab, on Windows 11, with t
 
 - **When the request named DeskHawk** ("using the deskhawk skill, open Calculator, work out 127 times 46..."), a fresh agent loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The whole run took about 22 seconds.
 - **When the request did not name it**, a fresh agent chose Claude's built-in computer-use tool instead, in 2 of 2 runs. So in the desktop app, say "use deskhawk" in your request.
+- **With one standing line of instruction**, the plain request worked. The line was "For anything in a desktop app or window on this computer, use the deskhawk skill." and it was given to the agent in its prompt, as a `CLAUDE.md` would give it. A fresh agent then loaded the skill, finished the task with four `deskhawk` commands and added `--changes Calculator` itself, in 1 of 1 run. Putting that line in your `CLAUDE.md` is the way to make DeskHawk the default.
 
 Claude Code in a terminal has not been tested. If you try it, please open a "Tested on my system" issue.
 
