@@ -1,0 +1,29 @@
+name: macOS desktop
+
+# Runs the macOS backend against the system Calculator on a hosted runner's
+# desktop session. It is separate from CI because it depends on the
+# Accessibility permission of the runner image.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["crates/mac/**", ".github/workflows/desktop-macos.yml", ".github/scripts/macos-desktop.sh"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  calculator:
+    name: System Calculator
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked -p deskhawk
+      - name: Drive Calculator
+        run: bash .github/scripts/macos-desktop.sh "$PWD/target/debug/deskhawk"
