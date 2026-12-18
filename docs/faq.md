@@ -13,7 +13,7 @@ DeskHawk is an open-source command-line tool that gives AI coding agents live ey
 
 ## How do I give Claude Code control of my Windows PC?
 
-Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. A full task inside Claude Code has not yet been verified by a person.
+Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. A Claude Code session has run a full task on Windows Calculator with these commands; the path through the installed skill file has not yet been checked by a person.
 
 ## Can Codex use desktop apps on Windows with DeskHawk?
 
@@ -53,7 +53,7 @@ No. Windows does not let a program with normal rights read or drive the User Acc
 
 ## Does DeskHawk work on macOS or Linux?
 
-Backends for both are in the source and compile, but nobody has run them on a real desktop. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
+Backends for both are in the source. CI builds them and runs their unit tests, and each release has macOS and Linux programs, but nobody has run them on a real desktop. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
 
 ## Is DeskHawk a Skydive alternative? Does it have voice control?
 
@@ -73,4 +73,4 @@ DeskHawk is free and open source under MIT OR Apache-2.0. The voice pilot needs 
 
 ## Is the Windows program signed?
 
-No. Each release lists SHA-256 checksums so you can check the download, and you can build the same programs from source.
+No, and the macOS programs are not signed or notarised either. Each release lists SHA-256 checksums so you can check the download, and you can build the same programs from source.

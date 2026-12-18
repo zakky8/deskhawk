@@ -4,6 +4,23 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-18
+
+### Added
+
+- Release archives for macOS (arm64 and x64) and Linux x64, built in CI next to the Windows one. They have never been run on a real desktop.
+- A Scoop manifest for Windows and a `cargo install` line for every system.
+- A recording in the README of a real run on Windows Calculator.
+
+### Changed
+
+- CI now builds and tests on macOS and Linux as well as Windows.
+- In text output, four or more changes in one list that only move or resize controls print as one line, such as `#4..#60 57 controls moved or resized`; the JSON output still lists every change.
+
+### Fixed
+
+- Two tests spelled the Windows name of the data folder and failed on Linux.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
@@ -24,4 +41,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
+[0.1.1]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.0
