@@ -116,6 +116,8 @@ For any other agent, print the skill with `deskhawk skill` and put the text wher
 
 Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `type`, `key` and `scroll` send real input.
 
+Every reply starts with what changed on screen since the agent's last command, in every window. Add `--changes <window>` to a command to list only the changes of that window's app: changes in other windows are then reported as a count, such as `+3 in other windows`, without their titles or text.
+
 All commands, options, exit codes and environment variables: [docs/commands.md](docs/commands.md).
 
 ## Does DeskHawk send screenshots to the AI?
@@ -129,7 +131,7 @@ On Windows, a window that exposes no controls, such as a game or a canvas, is re
 | What the agent reads | Size |
 |---|---|
 | Skill description, loaded in every session | 275 characters |
-| Skill file, loaded only when the skill is used | 6,467 bytes |
+| Skill file, loaded only when the skill is used | 6,499 bytes |
 | `see` reply for the repository's test window, as text | 1,099 bytes |
 
 A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The released program has no MCP server, so no tool list is loaded into a session that does not use it.

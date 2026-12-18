@@ -4,7 +4,11 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-18
+
+### Added
+
+- `--changes all | off | SEL` on every command that lists changes: list only the changes of one window and its app, or none, and count the rest on one line (`changes_hidden` in the JSON).
 
 ### Changed
 
@@ -47,5 +51,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
+[0.1.2]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.2
 [0.1.1]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.0
