@@ -260,17 +260,19 @@ mod tests {
 
     #[test]
     fn input_pauses_for_a_while() {
-        let g = GuardState::new(60);
+        let g = GuardState::new(300);
         assert!(!g.paused());
         assert!(g.wait_clear(0).is_ok());
+        // The pause is counted from the input, so the test measures from
+        // there too and does not depend on how fast its own lines run.
+        let seen = Instant::now();
         g.note_user_input();
         assert!(g.paused());
         assert!(g.user_active_within(1000));
         assert_eq!(g.wait_clear(0).unwrap_err().code, ErrorCode::Paused);
         // Waiting long enough clears it.
-        let started = Instant::now();
-        assert!(g.wait_clear(2000).is_ok());
-        assert!(started.elapsed() >= Duration::from_millis(40));
+        assert!(g.wait_clear(5000).is_ok());
+        assert!(seen.elapsed() >= Duration::from_millis(300));
         assert!(!g.paused());
     }
 
