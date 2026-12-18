@@ -1,0 +1,32 @@
+name: Linux desktop
+
+# Runs the Linux backend against a real app on a virtual X11 desktop. It is
+# separate from CI because it needs a display server and an accessibility bus.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["crates/linux/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  x11:
+    name: X11 with a GTK app
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Desktop packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 at-spi2-core libatk-adaptor openbox galculator
+      - name: Build
+        run: cargo build --locked -p deskhawk
+      - name: Drive a calculator
+        run: bash .github/scripts/linux-desktop.sh "$PWD/target/debug/deskhawk"

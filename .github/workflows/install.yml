@@ -1,0 +1,37 @@
+name: Install
+
+# Checks the install paths the README gives, against the published release.
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths: ["bucket/**", ".github/workflows/install.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  scoop:
+    name: Scoop on Windows
+    runs-on: windows-latest
+    steps:
+      - name: Install Scoop
+        shell: pwsh
+        run: |
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install-scoop.ps1
+          ./install-scoop.ps1 -RunAsAdmin
+          Join-Path (Resolve-Path ~).Path "scoop\shims" | Out-File -FilePath $Env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Install DeskHawk from this repository's bucket
+        shell: pwsh
+        run: |
+          scoop bucket add deskhawk "https://github.com/${{ github.repository }}"
+          scoop install deskhawk/deskhawk
+      - name: Run the installed program against the fake desktop
+        shell: pwsh
+        run: |
+          deskhawk --version
+          deskhawk --fake status
+          deskhawk --fake act invoke e1
+          deskhawk --fake serve --shutdown
