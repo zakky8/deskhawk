@@ -4,6 +4,14 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-18
+
+### Added
+
+- `deskhawk limit`: an app limit that the engine host enforces for every client. While it is set, windows of other apps are left out of every list and change list, and reading or acting on them is refused with the new error code `out_of_scope`. A narrower limit is set at once; a wider one, or `--off`, only after the person at the PC answers Yes in a box. The limit is kept next to the stop record and outlasts the engine host.
+- CI runs the Linux backend against a GTK calculator on a virtual X11 desktop and the macOS backend against the system Calculator, and installs the published release with Scoop on a Windows runner.
+- CI re-runs jobs that were cancelled before their first step because no hosted runner was free.
+
 ## [0.1.2] - 2026-12-18
 
 ### Added
@@ -51,6 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
+[0.1.3]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.3
 [0.1.2]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.2
 [0.1.1]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.1
 [0.1.0]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.0

@@ -50,7 +50,7 @@ MIT OR Apache-2.0, at your option.
   "description": "Open-source tool that gives AI coding agents live eyes and hands on a desktop computer. It reads real controls as text, reports what changed after every action, and clicks, types and presses keys.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Windows 11",
-  "softwareVersion": "0.1.2",
+  "softwareVersion": "0.1.3",
   "url": "https://zakky8.github.io/deskhawk/",
   "downloadUrl": "https://github.com/zakky8/deskhawk/releases/latest",
   "license": "https://github.com/zakky8/deskhawk#licence",
