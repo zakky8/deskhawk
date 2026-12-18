@@ -51,6 +51,10 @@ Press `Ctrl+Alt+Shift+X`, or run `deskhawk stop`. The stop is written to disk an
 
 No. Windows does not let a program with normal rights read or drive the User Account Control prompt, the lock screen, or windows of programs running as administrator. DeskHawk reports these as `no_access`, and the engine host refuses to run as administrator.
 
+## Can I stop the agent from seeing my other windows?
+
+Partly. Add `--changes <window>` to a command and its reply lists only the changes of that window's app; changes in other windows become a count, without their titles or text. This limits what a reply lists. It is not a permission: an agent can still ask for any window with `see`, `find` or `windows`.
+
 ## Does DeskHawk work on macOS or Linux?
 
 Backends for both are in the source. CI builds them and runs their unit tests, and each release has macOS and Linux programs, but nobody has run them on a real desktop. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.

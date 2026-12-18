@@ -74,7 +74,7 @@ Text in the picture is read with the text recogniser built into Windows. Without
 | Item | Size |
 |---|---|
 | Skill description, loaded in every session | 275 characters |
-| Skill file, loaded when the skill is used | 6,467 bytes |
+| Skill file, loaded when the skill is used | 6,499 bytes |
 | `see` reply for the test window, text | 1,099 bytes |
 | The same reply as JSON | 2,595 bytes |
 
