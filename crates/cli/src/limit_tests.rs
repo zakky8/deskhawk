@@ -1,0 +1,1118 @@
+//! Tests of the app limit: the record, the decision, the question, and the
+//! enforcement on the fake desktop.
+
+use super::*;
+use crate::fake::{FakeDesktop, EDITOR_ID, NOTES_ID};
+use deskhawk_core::{
+    ChangeKind, Effect, ErrorCode, MouseButton, Rect, RunState, Scope, Target, MAX_STEPS,
+};
+use serde_json::json;
+use std::fs;
+use std::time::{Duration, Instant};
+
+/// A folder of this test's own under `target`; it never names the
+/// person's own folders.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("tmp")
+        .join(format!("deskhawk-unit-limit-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn set(apps: &[&str]) -> BTreeSet<String> {
+    apps.iter().map(|s| s.to_string()).collect()
+}
+
+/// The fake desktop behind a limit of `apps` (none: no limit), kept in a
+/// folder of its own.
+fn limited(name: &str, apps: Option<&[&str]>) -> (Arc<FakeDesktop>, Arc<Limited>, PathBuf) {
+    let dir = scratch(name);
+    if let Some(apps) = apps {
+        write_limit(&dir, Some(&set(apps)), SystemTime::now()).unwrap();
+    }
+    let desktop = Arc::new(FakeDesktop::new());
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let limited = Arc::new(Limited::new(desktop.clone(), store, false));
+    (desktop, limited, dir)
+}
+
+fn see_all() -> SeeOptions {
+    SeeOptions {
+        scope: Scope::All,
+        max: 100,
+        offscreen: true,
+    }
+}
+
+fn out_of_scope<T: std::fmt::Debug>(r: Result<T>) -> String {
+    match r {
+        Err(e) if e.code == ErrorCode::OutOfScope => e.message,
+        other => panic!("expected out_of_scope, got {other:?}"),
+    }
+}
+
+fn invoke(r: &str) -> Step {
+    Step::Invoke { target: r.into() }
+}
+
+fn click_at(x: i32, y: i32) -> Step {
+    Step::Click {
+        target: Target::Point { x, y },
+        button: MouseButton::Left,
+        count: 1,
+    }
+}
+
+fn focus_notes(desktop: &FakeDesktop) {
+    let r = desktop.act(
+        &[Step::Focus {
+            window: WindowSel::Id(NOTES_ID),
+        }],
+        true,
+    );
+    assert_eq!(r[0].effect, Effect::Confirmed);
+}
+
+/// The one result of a one-step `act`.
+fn one(limited: &Limited, step: Step) -> StepResult {
+    let mut results = limited.act(&[step], true);
+    assert_eq!(results.len(), 1);
+    results.remove(0)
+}
+
+fn refused_out_of_scope(r: &StepResult) {
+    assert_eq!(r.effect, Effect::Refused, "{r:?}");
+    assert_eq!(r.error, Some(ErrorCode::OutOfScope), "{r:?}");
+    assert!(r.detail.contains("deskhawk limit"), "{r:?}");
+}
+
+/// Nothing in this text names the notes window or what it holds.
+fn no_notes(text: &str) {
+    for hidden in [
+        "Fake Notes",
+        "fakenotes",
+        "Body",
+        "hello world",
+        "\"Save\"",
+        "950,120",
+        "960,",
+        "640x480",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in: {text}");
+    }
+}
+
+// ---------------------------------------------------------------- names
+
+#[test]
+fn app_names_are_lower_case_bare_names() {
+    assert_eq!(app_name(" Notepad ").as_deref(), Ok("notepad"));
+    assert_eq!(app_name("CalculatorApp").as_deref(), Ok("calculatorapp"));
+    assert_eq!(app_name("my app-2.1").as_deref(), Ok("my app-2.1"));
+    for bad in [
+        "",
+        "  ",
+        "C:\\Windows\\notepad",
+        "a/b",
+        "x\ny",
+        "*",
+        &"x".repeat(65),
+    ] {
+        assert!(app_name(bad).is_err(), "{bad:?}");
+    }
+    // The programs that show the person's questions are never in a limit.
+    for question in [
+        "deskhawk",
+        "DeskHawk",
+        "deskhawk-pilot",
+        "zenity",
+        "kdialog",
+        "osascript",
+    ] {
+        let why = app_name(question).unwrap_err();
+        assert!(why.contains("cannot be in a limit"), "{question}: {why}");
+    }
+}
+
+// ---------------------------------------------------------------- record
+
+#[test]
+fn a_limit_is_written_read_back_and_removed() {
+    let dir = scratch("record");
+    assert_eq!(read_limit(&dir), Allowed::Every);
+    write_limit(
+        &dir,
+        Some(&set(&["notepad", "calculatorapp"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(
+        read_limit(&dir),
+        Allowed::Apps(set(&["calculatorapp", "notepad"]))
+    );
+    write_limit(&dir, None, SystemTime::now()).unwrap();
+    assert_eq!(read_limit(&dir), Allowed::Every);
+    // Removing what is not there is no error.
+    write_limit(&dir, None, SystemTime::now()).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_limit_survives_a_restart_of_the_host() {
+    let dir = scratch("restart");
+    let first = LimitStore::new(Some(dir.clone()), None);
+    assert_eq!(first.allowed(), Allowed::Every);
+    first.save(Some(&set(&["fakeedit"]))).unwrap();
+    drop(first);
+    let second = LimitStore::new(Some(dir.clone()), None);
+    assert_eq!(second.allowed(), Allowed::Apps(set(&["fakeedit"])));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_limit_file_that_cannot_be_understood_allows_nothing() {
+    let dir = scratch("corrupt");
+    fs::create_dir_all(&dir).unwrap();
+    for text in [
+        "",
+        "not json",
+        "[1,2]",
+        "{\"apps\":5}",
+        "{\"apps\":[\"notepad\",5]}",
+        "{\"apps\":[\"deskhawk\"]}",
+        "{\"apps\":[\"a/b\"]}",
+        "{}",
+    ] {
+        fs::write(dir.join(LIMIT_FILE), text).unwrap();
+        let allowed = read_limit(&dir);
+        assert!(matches!(allowed, Allowed::Unreadable(_)), "{text:?}");
+        assert!(allowed.is_limited());
+        assert!(!allowed.allows("notepad"));
+        assert!(!allowed.allows(""));
+        assert!(
+            allowed.line().contains("cannot be read"),
+            "{}",
+            allowed.line()
+        );
+        assert!(allowed.refusal().contains("cannot be read"));
+        assert!(allowed.refusal().contains("deskhawk limit"));
+    }
+    // A folder where the file should be cannot be read either.
+    fs::remove_file(dir.join(LIMIT_FILE)).unwrap();
+    fs::create_dir_all(dir.join(LIMIT_FILE).join("inside")).unwrap();
+    assert!(matches!(read_limit(&dir), Allowed::Unreadable(_)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_default_folder_limits_a_host_with_a_folder_of_its_own() {
+    let (own, default) = (scratch("own"), scratch("default"));
+    write_limit(
+        &default,
+        Some(&set(&["notepad", "fakeedit"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    let store = LimitStore::new(Some(own.clone()), Some(default.clone()));
+    assert_eq!(
+        store.allowed(),
+        Allowed::Apps(set(&["fakeedit", "notepad"]))
+    );
+    // Both records hold: only what both allow is allowed.
+    write_limit(
+        &own,
+        Some(&set(&["fakeedit", "fakenotes"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    // A record that cannot be read in either folder allows nothing.
+    fs::write(default.join(LIMIT_FILE), "broken").unwrap();
+    assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+    // A change is written to both, and a removal removes both.
+    store.save(Some(&set(&["fakeedit"]))).unwrap();
+    assert_eq!(read_limit(&own), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(read_limit(&default), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(store.save(None), Ok(Allowed::Every));
+    assert_eq!(read_limit(&own), Allowed::Every);
+    assert_eq!(read_limit(&default), Allowed::Every);
+    let _ = fs::remove_dir_all(&own);
+    let _ = fs::remove_dir_all(&default);
+}
+
+#[test]
+fn with_no_state_folder_a_limit_cannot_be_kept() {
+    let store = LimitStore::new(None, None);
+    assert_eq!(store.allowed(), Allowed::Every);
+    let why = store.save(Some(&set(&["fakeedit"]))).unwrap_err();
+    assert!(why.contains("DESKHAWK_STATE_DIR"), "{why}");
+    assert_eq!(store.allowed(), Allowed::Every);
+}
+
+// ---------------------------------------------------------------- decision
+
+#[test]
+fn narrowing_needs_nobody_and_widening_needs_the_person() {
+    let apps = |list: &[&str]| Wanted::Apps(set(list));
+    let now = |list: &[&str]| Allowed::Apps(set(list));
+    let broken = Allowed::Unreadable("x".into());
+    let wider = |added: &[&str]| Verdict::Wider {
+        added: added.iter().map(|s| s.to_string()).collect(),
+    };
+    for (current, wanted, verdict) in [
+        (Allowed::Every, apps(&["a"]), Verdict::Narrower),
+        (Allowed::Every, apps(&["a", "b"]), Verdict::Narrower),
+        (Allowed::Every, Wanted::Off, Verdict::Same),
+        (now(&["a", "b"]), apps(&["a"]), Verdict::Narrower),
+        (now(&["a", "b"]), apps(&["a", "b"]), Verdict::Narrower),
+        (now(&["a"]), apps(&["a", "b"]), wider(&["b"])),
+        (now(&["a"]), apps(&["b"]), wider(&["b"])),
+        (now(&["a"]), apps(&["c", "b", "a"]), wider(&["b", "c"])),
+        (now(&["a"]), Wanted::Off, wider(&[])),
+        (now(&[]), apps(&["a"]), wider(&["a"])),
+        (broken.clone(), apps(&["a"]), wider(&["a"])),
+        (broken, Wanted::Off, wider(&[])),
+    ] {
+        assert_eq!(decide(&current, &wanted), verdict, "{current:?} {wanted:?}");
+    }
+}
+
+#[test]
+fn the_question_names_what_would_become_allowed() {
+    let q = widen_question(&Allowed::Apps(set(&["fakeedit"])), &["fakenotes".into()]);
+    assert!(q.contains("Allowed now: fakeedit"), "{q}");
+    assert!(q.contains("Would be allowed: fakenotes as well"), "{q}");
+    assert!(
+        q.contains("Choose Yes only if you are the person at this PC"),
+        "{q}"
+    );
+    let q = widen_question(&Allowed::Apps(set(&["fakeedit"])), &[]);
+    assert!(q.contains("every app"), "{q}");
+    let q = widen_question(&Allowed::Unreadable("x".into()), &["notepad".into()]);
+    assert!(q.contains("Allowed now: no app"), "{q}");
+}
+
+#[test]
+fn what_an_app_name_target_of_open_may_be() {
+    let apps = set(&["notepad", "fakeedit"]);
+    for ok in [
+        "notepad",
+        "Notepad",
+        "notepad.exe",
+        " \"notepad.EXE\" ",
+        "C:\\Windows\\System32\\notepad.exe",
+        "/usr/bin/notepad",
+        "notepad.exe. ",
+    ] {
+        assert!(opens(ok, &apps), "{ok}");
+    }
+    for refused in [
+        "calc",
+        "notepad.txt",
+        "notes\\notepad.lnk",
+        "https://example.com/notepad",
+        "mailto:notepad",
+        "file:///C:/notepad.exe",
+        "ms-settings:notepad",
+        "\\\\server\\share\\notepad.exe",
+        "",
+        ".",
+        "notepad.bat",
+    ] {
+        assert!(!opens(refused, &apps), "{refused}");
+    }
+}
+
+// ---------------------------------------------------------------- answer
+
+/// The text of a `deskhawk/limit` answer.
+fn text(v: &Value) -> &str {
+    v["content"][0]["text"].as_str().unwrap_or("")
+}
+
+fn never(_: &str, _: &str) -> bool {
+    panic!("nobody should have been asked")
+}
+
+#[test]
+fn a_limit_is_shown_set_and_narrowed_without_a_question() {
+    let dir = scratch("answer-narrow");
+    let desktop = FakeDesktop::new();
+    let store = LimitStore::new(Some(dir.clone()), None);
+    let v = answer(&store, &desktop, &json!({}), &never, None);
+    assert_eq!((text(&v), &v["isError"]), ("no limit", &json!(false)));
+    assert_eq!(v["structuredContent"]["limit"], Value::Null);
+
+    // `focused` is the editor; its app goes into the limit.
+    let v = answer(
+        &store,
+        &desktop,
+        &json!({ "windows": ["focused"], "apps": ["Notepad"] }),
+        &never,
+        None,
+    );
+    assert_eq!(v["isError"], false, "{v}");
+    assert_eq!(
+        text(&v),
+        "limit: fakeedit, notepad\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)\n  --app notepad"
+    );
+    let data = &v["structuredContent"];
+    assert_eq!(data["limit"], json!(["fakeedit", "notepad"]));
+    assert_eq!(data["changed"], true);
+    assert_eq!(data["asked"], false);
+    assert_eq!(data["picked"][0]["window"], "focused");
+    assert_eq!(data["picked"][0]["id"], "0x1001");
+    assert_eq!(data["picked"][0]["app"], "fakeedit");
+    assert_eq!(
+        store.allowed(),
+        Allowed::Apps(set(&["fakeedit", "notepad"]))
+    );
+
+    // A subset needs no question either.
+    let v = answer(
+        &store,
+        &desktop,
+        &json!({ "apps": ["fakeedit"] }),
+        &never,
+        None,
+    );
+    assert_eq!(text(&v), "limit: fakeedit\n  --app fakeedit");
+    let v = answer(&store, &desktop, &json!({}), &never, None);
+    assert_eq!(text(&v), "limit: fakeedit");
+    assert_eq!(v["structuredContent"]["limit"], json!(["fakeedit"]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_wider_limit_is_applied_only_after_a_yes() {
+    let dir = scratch("answer-widen");
+    let audit_dir = dir.join("audit");
+    let audit = Mutex::new(Audit::at(&audit_dir));
+    let desktop = FakeDesktop::new();
+    let store = LimitStore::new(Some(dir.clone()), None);
+    store.save(Some(&set(&["fakeedit"]))).unwrap();
+
+    let asked: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let answer_with = |yes: bool, params: Value| {
+        let ask = |title: &str, question: &str| {
+            asked.lock().unwrap().push((title.into(), question.into()));
+            yes
+        };
+        answer(&store, &desktop, &params, &ask, Some(&audit))
+    };
+
+    // No: nothing changes, and the reply says so without naming the app.
+    let v = answer_with(false, json!({ "windows": ["Fake Notes"] }));
+    assert_eq!(v["isError"], true);
+    assert_eq!(
+        text(&v),
+        "the limit is unchanged: the person did not allow more apps\nlimit: fakeedit"
+    );
+    no_notes(&v.to_string());
+    assert_eq!(store.allowed(), Allowed::Apps(set(&["fakeedit"])));
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].0, QUESTION_TITLE);
+        assert!(
+            asked[0].1.contains("Would be allowed: fakenotes as well"),
+            "{}",
+            asked[0].1
+        );
+    }
+
+    // Yes: the new set holds.
+    let v = answer_with(
+        true,
+        json!({ "windows": ["Fake Notes"], "apps": ["fakeedit"] }),
+    );
+    assert_eq!(v["isError"], false, "{v}");
+    assert_eq!(
+        text(&v),
+        "limit: fakeedit, fakenotes\n  Fake Notes: window 0x1002 \"Fake Notes\" (fakenotes)\n  --app fakeedit\n  the person allowed this in the question box"
+    );
+    assert_eq!(v["structuredContent"]["asked"], true);
+    assert_eq!(
+        store.allowed(),
+        Allowed::Apps(set(&["fakeedit", "fakenotes"]))
+    );
+
+    // Removing the limit is wider too.
+    let v = answer_with(false, json!({ "off": true }));
+    assert_eq!(v["isError"], true);
+    assert!(asked.lock().unwrap()[2].1.contains("every app"));
+    assert!(store.allowed().is_limited());
+    let v = answer_with(true, json!({ "off": true }));
+    assert_eq!(text(&v), "no limit: every app can be seen and used again");
+    assert_eq!(store.allowed(), Allowed::Every);
+    // With no limit there is nothing to remove, and nobody is asked.
+    let v = answer(&store, &desktop, &json!({ "off": true }), &never, None);
+    assert_eq!(
+        (text(&v), &v["isError"]),
+        ("no limit: there was none to remove", &json!(false))
+    );
+
+    // Every set, question and removal is in the audit log.
+    let day = fs::read_dir(&audit_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let lines: Vec<Value> = fs::read_to_string(day)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let kinds: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|l| {
+            (
+                l["limit"].as_str().unwrap_or(""),
+                l["answer"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("ask", "no"),
+            ("ask", "yes"),
+            ("set", ""),
+            ("ask", "no"),
+            ("ask", "yes"),
+            ("off", ""),
+        ]
+    );
+    assert_eq!(lines[2]["apps"], json!(["fakeedit", "fakenotes"]));
+    assert_eq!(lines[2]["was"], json!(["fakeedit"]));
+    assert!(lines.iter().all(|l| l["t"].is_string()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_nobody_to_ask_a_wider_limit_is_refused() {
+    let dir = scratch("answer-nobody");
+    let desktop = FakeDesktop::new();
+    let store = LimitStore::new(Some(dir.clone()), None);
+    store.save(Some(&set(&["fakeedit"]))).unwrap();
+    // The fake desktop's answer: there is nobody, so No.
+    let nobody = |_: &str, _: &str| false;
+    let v = answer(
+        &store,
+        &desktop,
+        &json!({ "apps": ["notepad"] }),
+        &nobody,
+        None,
+    );
+    assert_eq!(v["isError"], true);
+    assert_eq!(store.allowed(), Allowed::Apps(set(&["fakeedit"])));
+    // A broken record allows nothing, and setting any app again asks.
+    fs::write(dir.join(LIMIT_FILE), "broken").unwrap();
+    store.reload();
+    let v = answer(
+        &store,
+        &desktop,
+        &json!({ "apps": ["fakeedit"] }),
+        &nobody,
+        None,
+    );
+    assert_eq!(v["isError"], true);
+    assert!(matches!(store.allowed(), Allowed::Unreadable(_)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mistakes_in_a_limit_request() {
+    let dir = scratch("answer-mistakes");
+    let desktop = FakeDesktop::new();
+    let store = LimitStore::new(Some(dir.clone()), None);
+    for (params, part) in [
+        (
+            json!({ "windows": ["Calculator"] }),
+            "picks no window now; open the app first, or name it with --app NAME",
+        ),
+        (json!({ "windows": ["*"] }), "one window"),
+        (json!({ "apps": ["a/b"] }), "not an app name"),
+        (json!({ "apps": ["deskhawk"] }), "cannot be in a limit"),
+        (json!({ "off": true, "apps": ["notepad"] }), "--off"),
+        (json!({ "apps": "notepad" }), "apps"),
+        (json!({ "windows": [5] }), "windows"),
+    ] {
+        let v = answer(&store, &desktop, &params, &never, None);
+        assert_eq!(v["isError"], true, "{params}");
+        assert!(text(&v).contains(part), "{params}: {}", text(&v));
+    }
+    assert_eq!(store.allowed(), Allowed::Every);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------- without limit
+
+#[test]
+fn with_no_limit_everything_passes_through() {
+    let (_, lim, dir) = limited("none", None);
+    assert_eq!(lim.allowed(), Allowed::Every);
+    let (list, hidden) = lim.windows_counted().unwrap();
+    assert_eq!((list.len(), hidden), (2, 0));
+    let snap = lim.see(&WindowSel::Id(NOTES_ID), &see_all()).unwrap();
+    assert_eq!(snap.window.app, "fakenotes");
+    let r = one(&lim, invoke("e12"));
+    assert_eq!(r.effect, Effect::Confirmed);
+    assert!(lim.look(&LookTarget::Screen, 64).is_ok());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------- enforcement
+
+#[test]
+fn rule_1_only_allowed_windows_are_listed() {
+    let (_, lim, dir) = limited("windows", Some(&["fakeedit"]));
+    let list = lim.windows().unwrap();
+    assert_eq!(list.iter().map(|w| w.id).collect::<Vec<_>>(), [EDITOR_ID]);
+    let (list, hidden) = lim.windows_counted().unwrap();
+    assert_eq!((list.len(), hidden), (1, 1));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_2_reading_a_window_outside_the_limit_is_out_of_scope() {
+    let (desktop, lim, dir) = limited("read", Some(&["fakeedit"]));
+    let snap = lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    assert_eq!(snap.window.id, EDITOR_ID);
+    assert!(lim
+        .see(&WindowSel::Title("editor".into()), &see_all())
+        .is_ok());
+    for sel in [
+        WindowSel::Id(NOTES_ID),
+        WindowSel::Title("Notes".into()),
+        WindowSel::Title("no such window".into()),
+        WindowSel::Id(0x9999),
+    ] {
+        let message = out_of_scope(lim.see(&sel, &see_all()));
+        assert!(
+            message.contains("only fakeedit can be seen and used"),
+            "{message}"
+        );
+        assert!(message.contains("deskhawk limit"), "{message}");
+        no_notes(&message);
+    }
+    // find, in every window or in one.
+    let hits = lim
+        .find(
+            &Query {
+                text: String::new(),
+                role: Some("button".into()),
+                window: WindowSel::All,
+            },
+            50,
+        )
+        .unwrap();
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|h| h.window.id == EDITOR_ID));
+    let query = |window| Query {
+        text: "Save".into(),
+        role: None,
+        window,
+    };
+    assert!(lim.find(&query(WindowSel::All), 50).unwrap().is_empty());
+    out_of_scope(lim.find(&query(WindowSel::Id(NOTES_ID)), 50));
+    // The focused window, once it is outside the limit.
+    focus_notes(&desktop);
+    out_of_scope(lim.see(&WindowSel::Focused, &see_all()));
+    out_of_scope(lim.find(&query(WindowSel::Focused), 50));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_3_every_kind_of_step_is_checked() {
+    let (desktop, lim, dir) = limited("steps", Some(&["fakeedit"]));
+    // The refs of both windows were handed out before the limit mattered.
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    // A ref of the editor, and of the notes window, known or never shown.
+    assert_eq!(one(&lim, invoke("e1")).effect, Effect::Confirmed);
+    refused_out_of_scope(&one(&lim, invoke("e12")));
+    refused_out_of_scope(&one(&lim, invoke("e999")));
+    refused_out_of_scope(&one(
+        &lim,
+        Step::Set {
+            target: "e11".into(),
+            text: "x".into(),
+        },
+    ));
+    refused_out_of_scope(&one(
+        &lim,
+        Step::Type {
+            text: "secret".into(),
+            into: Some("e11".into()),
+        },
+    ));
+    let typed = one(
+        &lim,
+        Step::Type {
+            text: "secret".into(),
+            into: Some("e11".into()),
+        },
+    );
+    assert_eq!(typed.step, "type <6 chars> into e11");
+    // Points: the editor, the notes window, and nothing at all.
+    assert_ne!(one(&lim, click_at(120, 150)).effect, Effect::Refused);
+    refused_out_of_scope(&one(&lim, click_at(960, 560)));
+    refused_out_of_scope(&one(&lim, click_at(50, 50)));
+    refused_out_of_scope(&one(
+        &lim,
+        Step::Scroll {
+            target: Target::Point { x: 960, y: 300 },
+            dx: 0,
+            dy: 3,
+        },
+    ));
+    // Keys and typing go to the focused window.
+    assert_ne!(
+        one(
+            &lim,
+            Step::Key {
+                chord: "enter".into()
+            }
+        )
+        .effect,
+        Effect::Refused
+    );
+    // Windows to bring to the front.
+    let r = one(
+        &lim,
+        Step::Focus {
+            window: WindowSel::Title("Notes".into()),
+        },
+    );
+    refused_out_of_scope(&r);
+    refused_out_of_scope(&one(
+        &lim,
+        Step::Focus {
+            window: WindowSel::Id(NOTES_ID),
+        },
+    ));
+    assert_ne!(
+        one(
+            &lim,
+            Step::Focus {
+                window: WindowSel::Title("Editor".into()),
+            }
+        )
+        .effect,
+        Effect::Refused
+    );
+    // Apps to open.
+    assert_eq!(
+        one(
+            &lim,
+            Step::Open {
+                target: "fakeedit".into()
+            }
+        )
+        .effect,
+        Effect::Confirmed
+    );
+    for target in ["notepad", "report.txt", "https://example.com", "C:\\Users"] {
+        refused_out_of_scope(&one(
+            &lim,
+            Step::Open {
+                target: target.into(),
+            },
+        ));
+    }
+    // A pause is always fine.
+    assert_eq!(one(&lim, Step::Wait { ms: 1 }).effect, Effect::NoChange);
+    // With the focus outside the limit, keys and typing are refused.
+    focus_notes(&desktop);
+    refused_out_of_scope(&one(
+        &lim,
+        Step::Key {
+            chord: "enter".into(),
+        },
+    ));
+    refused_out_of_scope(&one(
+        &lim,
+        Step::Type {
+            text: "x".into(),
+            into: None,
+        },
+    ));
+    // The notes window was never changed.
+    let notes = desktop.see(&WindowSel::Id(NOTES_ID), &see_all()).unwrap();
+    assert_eq!(notes.window.title, "Fake Notes");
+    assert_eq!(notes.elements[0].value.as_deref(), Some("hello world"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_3_each_step_is_checked_when_it_runs() {
+    let (desktop, lim, dir) = limited("batch", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    let steps = [
+        Step::Key { chord: "a".into() },
+        Step::Wait { ms: 300 },
+        Step::Key { chord: "b".into() },
+        invoke("e1"),
+    ];
+    // While the second step waits, something else brings the notes window
+    // to the front.
+    let mover = {
+        let desktop = desktop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            focus_notes(&desktop);
+        })
+    };
+    let results = lim.act(&steps, true);
+    mover.join().unwrap();
+    assert_eq!(results.len(), 4);
+    assert_eq!(
+        results.iter().map(|r| r.index).collect::<Vec<_>>(),
+        [0, 1, 2, 3]
+    );
+    assert_eq!(results[0].effect, Effect::NoChange);
+    assert_eq!(results[1].effect, Effect::NoChange, "{:?}", results[1]);
+    refused_out_of_scope(&results[2]);
+    assert_eq!(results[3].effect, Effect::Skipped);
+    assert_eq!(results[3].step, "invoke e1");
+
+    // Keep going: the step after the refused one still runs.
+    let results = lim.act(&[Step::Key { chord: "b".into() }, invoke("e1")], false);
+    refused_out_of_scope(&results[0]);
+    assert_eq!(results[1].effect, Effect::Confirmed);
+    // Too many steps: none runs, as without a limit.
+    let many = vec![invoke("e1"); MAX_STEPS + 1];
+    let results = lim.act(&many, true);
+    assert!(results
+        .iter()
+        .all(|r| r.effect == Effect::Refused && r.error == Some(ErrorCode::Invalid)));
+    // The limit refuses them itself and never hands them to the engine,
+    // which on some systems would run any number of steps.
+    assert!(
+        results.iter().all(|r| r.detail.contains("the most is")),
+        "{results:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_3_a_limit_set_between_steps_holds_for_the_next_step() {
+    let (_, lim, dir) = limited("tighten", Some(&["fakeedit", "fakenotes"]));
+    lim.see(&WindowSel::Id(NOTES_ID), &see_all()).unwrap();
+    let store = lim.store.clone();
+    let tighten = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        store.save(Some(&set(&["fakeedit"]))).unwrap();
+    });
+    let results = lim.act(&[Step::Wait { ms: 300 }, invoke("e12")], true);
+    tighten.join().unwrap();
+    refused_out_of_scope(&results[1]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stopped_engine_refuses_as_stopped_first() {
+    let (desktop, lim, dir) = limited("stopped", Some(&["fakeedit"]));
+    desktop.stop("the person pressed the stop key");
+    for step in [invoke("e12"), click_at(960, 560), invoke("e1")] {
+        let r = one(&lim, step);
+        assert_eq!(r.effect, Effect::Refused);
+        assert_eq!(r.error, Some(ErrorCode::Stopped), "{r:?}");
+    }
+    assert_eq!(lim.status().state, RunState::Stopped);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_4_waits_treat_windows_outside_the_limit_as_absent() {
+    let (desktop, lim, dir) = limited("waits", Some(&["fakeedit"]));
+    let quick = |until: WaitUntil| lim.wait(0, &until, 200).unwrap();
+    // The notes window is there, but not for this caller.
+    assert!(
+        !quick(WaitUntil::Window {
+            title_contains: "Notes".into(),
+            present: true
+        })
+        .met
+    );
+    assert!(
+        quick(WaitUntil::Window {
+            title_contains: "Notes".into(),
+            present: false
+        })
+        .met
+    );
+    assert!(
+        quick(WaitUntil::Window {
+            title_contains: "Editor".into(),
+            present: true
+        })
+        .met
+    );
+    let element = |text: &str, window| WaitUntil::Element {
+        query: Query {
+            text: text.into(),
+            role: None,
+            window,
+        },
+        present: true,
+    };
+    assert!(!quick(element("Save", WindowSel::All)).met);
+    assert!(!quick(element("Save", WindowSel::Id(NOTES_ID))).met);
+    assert!(quick(element("Add", WindowSel::All)).met);
+    let text = |contains: &str, window| WaitUntil::Text {
+        contains: contains.into(),
+        window,
+    };
+    assert!(!quick(text("hello world", WindowSel::All)).met);
+    assert!(!quick(text("hello world", WindowSel::Title("Notes".into()))).met);
+    assert!(quick(text("count: 0", WindowSel::Focused)).met);
+    // A change in the notes window does not end a wait for a change.
+    desktop.act(
+        &[Step::Set {
+            target: "e11".into(),
+            text: "draft".into(),
+        }],
+        true,
+    );
+    let r = quick(WaitUntil::AnyChange);
+    assert!(!r.met);
+    no_notes(&serde_json::to_string(&r.changes).unwrap());
+    // One in the editor does.
+    desktop.act(&[invoke("e1")], true);
+    let r = quick(WaitUntil::AnyChange);
+    assert!(r.met);
+    assert_eq!(r.changes.len(), 1);
+    // Quiet, with the notes window busy, is still quiet here.
+    let busy = {
+        let desktop = desktop.clone();
+        std::thread::spawn(move || {
+            for n in 0..6 {
+                std::thread::sleep(Duration::from_millis(30));
+                desktop.act(
+                    &[Step::Set {
+                        target: "e11".into(),
+                        text: format!("draft {n}"),
+                    }],
+                    true,
+                );
+            }
+        })
+    };
+    let begun = Instant::now();
+    let r = lim.wait(0, &WaitUntil::Quiet { ms: 100 }, 1000).unwrap();
+    busy.join().unwrap();
+    assert!(r.met);
+    assert!(begun.elapsed() < Duration::from_millis(600));
+    // `wait_for` inside `act` follows the same rule.
+    let r = one(
+        &lim,
+        Step::WaitFor {
+            until: WaitUntil::Window {
+                title_contains: "Notes".into(),
+                present: true,
+            },
+            timeout_ms: 150,
+        },
+    );
+    assert_eq!(r.effect, Effect::Failed);
+    assert_eq!(r.error, Some(ErrorCode::Timeout));
+    let r = one(
+        &lim,
+        Step::WaitFor {
+            until: WaitUntil::Window {
+                title_contains: "Editor".into(),
+                present: true,
+            },
+            timeout_ms: 150,
+        },
+    );
+    assert_eq!(r.effect, Effect::Confirmed);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_5_changes_outside_the_limit_are_left_out() {
+    let (desktop, lim, dir) = limited("changes", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Id(EDITOR_ID), &see_all()).unwrap();
+    desktop.act(
+        &[
+            Step::Set {
+                target: "e11".into(),
+                text: "draft".into(),
+            },
+            invoke("e1"),
+            invoke("e12"),
+            Step::Focus {
+                window: WindowSel::Id(NOTES_ID),
+            },
+            Step::Open {
+                target: "fakeedit".into(),
+            },
+        ],
+        true,
+    );
+    let (raw, seq) = lim.changes_raw(0);
+    assert_eq!(raw.len(), 5);
+    let allowed = lim.allowed();
+    let kept: Vec<u64> = raw
+        .iter()
+        .filter(|c| lim.keeps(&allowed, c))
+        .map(|c| c.seq)
+        .collect();
+    // The count in the editor, and the new editor window.
+    assert_eq!(kept, [2, 5]);
+    let (filtered, same_seq) = lim.changes_since(0);
+    assert_eq!(same_seq, seq);
+    assert_eq!(filtered.iter().map(|c| c.seq).collect::<Vec<_>>(), [2, 5]);
+    no_notes(&serde_json::to_string(&filtered).unwrap());
+    // A change of no window is kept.
+    let note = Change {
+        seq: 9,
+        t_ms: 0,
+        window: 0,
+        kind: ChangeKind::Note { text: "n".into() },
+    };
+    assert!(lim.keeps(&allowed, &note));
+    // A window-level change goes by the app it carries.
+    let opened = |app: &str| Change {
+        seq: 10,
+        t_ms: 0,
+        window: 0x7777,
+        kind: ChangeKind::WindowOpened {
+            title: "t".into(),
+            app: app.into(),
+        },
+    };
+    assert!(lim.keeps(&allowed, &opened("fakeedit")));
+    assert!(!lim.keeps(&allowed, &opened("fakenotes")));
+    // An element change of a window never seen is left out.
+    let unknown = Change {
+        seq: 11,
+        t_ms: 0,
+        window: 0x8888,
+        kind: ChangeKind::WindowMinimized,
+    };
+    assert!(!lim.keeps(&allowed, &unknown));
+    // `act` lists only the step changes inside the limit.
+    let results = lim.act(&[invoke("e1")], true);
+    assert_eq!(results[0].changes.len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_6_pixels_and_colours_are_refused_under_a_limit() {
+    let (_, lim, dir) = limited("look", Some(&["fakeedit"]));
+    for target in [
+        LookTarget::Screen,
+        LookTarget::Region(Rect::new(0, 0, 10, 10)),
+        LookTarget::Window(WindowSel::Focused),
+        LookTarget::Window(WindowSel::Id(EDITOR_ID)),
+        LookTarget::Element("e1".into()),
+    ] {
+        let message = out_of_scope(lim.look(&target, 64));
+        assert!(message.contains("look"), "{message}");
+        out_of_scope(lim.look_marked(&target, 64));
+    }
+    out_of_scope(lim.colors(&WindowSel::Focused, &["e1".to_string()]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_broken_limit_file_allows_nothing() {
+    let (_, lim, dir) = limited("broken", Some(&["fakeedit"]));
+    fs::write(dir.join(LIMIT_FILE), "{ not a limit").unwrap();
+    lim.store.reload();
+    assert!(lim.windows().unwrap().is_empty());
+    let message = out_of_scope(lim.see(&WindowSel::Focused, &see_all()));
+    assert!(message.contains("cannot be read"), "{message}");
+    refused_out_of_scope(&one(&lim, invoke("e1")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_engines_own_door_is_limited_too() {
+    let (desktop, lim, dir) = limited("door", Some(&["fakeedit"]));
+    desktop.act(
+        &[Step::Set {
+            target: "e11".into(),
+            text: "draft".into(),
+        }],
+        true,
+    );
+    let audit = Mutex::new(Audit::off());
+    let ask = |params: Value| crate::remote::serve(lim.as_ref(), &audit, &params, &|| false);
+    let v = ask(json!({ "op": "windows" }));
+    assert_eq!(v["ok"].as_array().unwrap().len(), 1);
+    let v = ask(
+        json!({ "op": "see", "window": WindowSel::Id(NOTES_ID), "opts": SeeOptions::default() }),
+    );
+    assert_eq!(v["err"]["code"], "out_of_scope");
+    let v = ask(json!({ "op": "changes", "since": 0 }));
+    assert_eq!(v["ok"]["changes"], json!([]));
+    let v = ask(json!({ "op": "act", "steps": [invoke("e12")], "stop_on_error": true }));
+    assert_eq!(v["ok"][0]["error"], "out_of_scope");
+    let v = ask(json!({ "op": "look", "target": LookTarget::Screen, "max_px": 64 }));
+    assert_eq!(v["err"]["code"], "out_of_scope");
+    no_notes(&v.to_string());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_step_runs_while_the_question_is_open() {
+    for apps in [None, Some(&["fakeedit"][..])] {
+        let (_, lim, dir) = limited("gate", apps);
+        lim.see(&WindowSel::Id(EDITOR_ID), &see_all()).unwrap();
+        let open = lim.store.asking();
+        let results = lim.act(&[invoke("e1"), Step::Wait { ms: 1 }], false);
+        assert_eq!(results[0].effect, Effect::Refused, "{:?}", results[0]);
+        assert_eq!(results[0].error, Some(ErrorCode::Refused));
+        assert!(results[0].detail.contains("question"), "{:?}", results[0]);
+        assert_eq!(results[0].route, "none");
+        drop(open);
+        let results = lim.act(&[invoke("e1")], true);
+        assert_eq!(results[0].effect, Effect::Confirmed, "{:?}", results[0]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn the_question_waits_for_a_running_step_and_is_open_while_asked() {
+    let (desktop, lim, dir) = limited("gate-order", Some(&["fakeedit"]));
+    let store = lim.store.clone();
+    // The box does not open while a step holds the gate.
+    let running = store.acting().expect("no question is open");
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (flag, other) = (asked.clone(), store.clone());
+    let asker = std::thread::spawn(move || {
+        let _open = other.asking();
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+    drop(running);
+    asker.join().unwrap();
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
+    // While the person is asked, a step gets no gate.
+    let blocked = std::cell::Cell::new(false);
+    let ask = |_: &str, _: &str| {
+        blocked.set(store.acting().is_none());
+        false
+    };
+    let v = answer(
+        &store,
+        desktop.as_ref(),
+        &json!({ "off": true }),
+        &ask,
+        None,
+    );
+    assert_eq!(v["isError"], true, "{v}");
+    assert!(blocked.get(), "a step could run while the box was open");
+    assert!(store.acting().is_some());
+    let _ = fs::remove_dir_all(&dir);
+}

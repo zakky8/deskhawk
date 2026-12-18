@@ -2,7 +2,8 @@
 //!
 //! A line holds the time, the step echo the backend marked safe to log, the
 //! effect, the route, the error code and the duration. Nothing else from the
-//! screen is written: no reasons, no changes, no titles.
+//! screen is written: no reasons, no changes, no titles. Every change of the
+//! app limit, and every question about one with its answer, is a line too.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskhawk_core::StepResult;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::format::{code_word, effect_word};
 
@@ -64,7 +65,6 @@ impl Audit {
     }
 
     fn record_at(&mut self, now: SystemTime, results: &[StepResult]) {
-        let Some(dir) = self.dir.clone() else { return };
         if results.is_empty() {
             return;
         }
@@ -74,6 +74,23 @@ impl Audit {
             text.push_str(&line(&stamp, r));
             text.push('\n');
         }
+        self.append(&stamp, &text);
+    }
+
+    /// Append one line about the app limit: the time, then `fields`, which
+    /// name apps and never a window's title. Never fails the caller.
+    pub fn note(&mut self, fields: Value) {
+        let stamp = Utc::now();
+        let mut line = serde_json::Map::new();
+        line.insert("t".into(), json!(stamp.iso()));
+        if let Value::Object(fields) = fields {
+            line.extend(fields);
+        }
+        self.append(&stamp, &format!("{}\n", Value::Object(line)));
+    }
+
+    fn append(&mut self, stamp: &Utc, text: &str) {
+        let Some(dir) = self.dir.clone() else { return };
         let path = dir.join(format!("{}.jsonl", stamp.date()));
         let written = fs::create_dir_all(&dir).and_then(|()| {
             let mut file = OpenOptions::new().create(true).append(true).open(&path)?;

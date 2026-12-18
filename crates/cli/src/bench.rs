@@ -162,7 +162,7 @@ fn tool(door: &mut Door, name: &str, arguments: Value) -> Result<Reply, Fail> {
 /// The error code of a failed reply. Only the engine's own code words are
 /// passed on; a message could hold text from the screen.
 fn code(data: &Value) -> &'static str {
-    const WORDS: [&str; 10] = [
+    const WORDS: [&str; 11] = [
         "not_found",
         "stale_ref",
         "timeout",
@@ -170,6 +170,7 @@ fn code(data: &Value) -> &'static str {
         "stopped",
         "paused",
         "no_access",
+        "out_of_scope",
         "unsupported",
         "invalid",
         "os",

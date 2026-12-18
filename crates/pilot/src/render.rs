@@ -161,6 +161,7 @@ pub fn code_word(code: ErrorCode) -> &'static str {
         ErrorCode::Stopped => "stopped",
         ErrorCode::Paused => "paused",
         ErrorCode::NoAccess => "no_access",
+        ErrorCode::OutOfScope => "out_of_scope",
         ErrorCode::Unsupported => "unsupported",
         ErrorCode::Invalid => "invalid",
         ErrorCode::Os => "os",

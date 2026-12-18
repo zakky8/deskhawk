@@ -26,6 +26,7 @@ mod fake;
 mod format;
 #[cfg(any(windows, unix))]
 mod host;
+mod limit;
 #[cfg(windows)]
 mod pipe;
 #[cfg(unix)]
@@ -80,6 +81,12 @@ Usage:
       Stop every action at once. Only the person at the PC can resume.
   deskhawk resume
       Ask the person at the PC, in a Yes/No box, whether agents may act again.
+  deskhawk limit [SEL]... [--app NAME]... [--off]
+      Without arguments, print the app limit. Otherwise let agents see and use
+      only the apps of the windows the SELs pick now and the apps named, or
+      with --off every app. A narrower limit is set at once; a wider one, or
+      --off, only after the person at the PC answers Yes in a box. Outside
+      the limit everything is refused with out_of_scope.
   deskhawk serve [--idle-exit-s N] [--shutdown]
       Run the engine host. The other commands start it when it is not running.
       --shutdown ends a running host instead; it does not undo a stop.
@@ -113,7 +120,7 @@ Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
 
 Environment:
   DESKHAWK_CLIENT        Default for --client (otherwise \"cli\").
-  DESKHAWK_STATE_DIR     Folder of the stop record.
+  DESKHAWK_STATE_DIR     Folder of the stop record and the app limit.
                           Default: {STATE_DIR}
   DESKHAWK_AUDIT_DIR     Folder of the audit log, or \"off\".
                           Default: the folder \"audit\" inside that default.
@@ -588,7 +595,11 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
                 let epoch = std::time::Instant::now();
                 let desktop = start_engine(true).map_err(Fail::Runtime)?;
                 let audit = crate::audit::Audit::from_env(true);
-                let session = tools::Session::new(desktop, audit, epoch);
+                // The app limit holds here too, read from the same folder.
+                let store = Arc::new(limit::LimitStore::new(state::dir(true), None));
+                let limited = Arc::new(limit::Limited::new(desktop, store, false));
+                let session =
+                    tools::Session::new(limited.clone(), audit, epoch).with_limit(limited);
                 return Ok(server::run(session, mcp_structured()));
             }
             hosted(&command, rest, common)
@@ -602,7 +613,7 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         }
         "skill" => skill_command(rest, &mut common),
         "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
-        | "serve" | "bench" | "pilot" => hosted(&command, rest, common),
+        | "limit" | "serve" | "bench" | "pilot" => hosted(&command, rest, common),
         other => Err(usage(format!(
             "unknown command: {}",
             format::plain(other, 40)

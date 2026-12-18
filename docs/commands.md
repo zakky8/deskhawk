@@ -103,7 +103,7 @@ Each step reports an effect:
 | `confirmed` | The step ran and the screen changed |
 | `no_change` | The step ran and nothing changed |
 | `unverified` | The step ran on a surface that reports no changes |
-| `refused` | The engine did not run it: stopped, paused, or not allowed |
+| `refused` | The engine did not run it: stopped, paused, outside the app limit (`out_of_scope`), or not allowed |
 | `failed` | The step could not run. The text says why |
 | `skipped` | An earlier step failed |
 
@@ -137,6 +137,51 @@ Positions are kept per caller. When several agents use one PC, give each a name 
 
 Every command that lists changes takes `--changes all | off | SEL`. `all`, the default, lists the changes of every window, and `off` lists none. `SEL` is a window as `--window` takes it (`focused`, an id such as `0x2a0f1c`, or part of a title), and only the changes in its scope are listed: those of a window it picks in the window list at the start of the command or at its end, those of another window of the same app such as a dialog, a window's own changes whose title it matches (so a closed window is still reported), and changes that belong to no window. The changes left out are counted on one line after the list, `+3 in other windows`, or `+3 not shown` with `off`. In the JSON they are left out of `changes`, and `"changes_hidden": 3` stands next to it. Left-out changes still count as seen, so the next reply does not list them, and `wait` conditions still watch every window.
 
+## limit
+
+```
+deskhawk limit [SEL]... [--app NAME]... [--off]
+```
+
+An app limit lets agents see and use the windows of some apps only. The engine host enforces it for every client (the commands, the pilot, the MCP door), whatever options a client sends. It is meant to be run by the person at the PC; the skill does not approve it ahead.
+
+| Form | What it does |
+|---|---|
+| `deskhawk limit` | Prints `no limit`, or `limit: notepad, calculatorapp` |
+| `deskhawk limit SEL... [--app NAME]...` | Sets the limit to the apps of the windows each `SEL` picks now, plus each `NAME`. `SEL` is a window as `--window` takes it: `focused`, an id such as `0x2a0f1c`, or part of a title. `--app` names an app that is not open yet, as the engine reports app names: the program's file name without `.exe`, in lower case |
+| `deskhawk limit --off` | Removes the limit |
+
+```
+$ deskhawk limit focused --app calculatorapp
+limit: calculatorapp, notepad
+  focused: window 0x2a0f1c "notes.txt - Notepad" (notepad)
+  --app calculatorapp
+```
+
+A `SEL` that picks no window ends with code 1 and says to open the app first or to use `--app`. Some apps start under another name than their windows carry: Windows Calculator starts as `calc`, and its window belongs to `calculatorapp`. For agents to start such an app with `open`, add the starter's name too, `--app calc`. A window belongs to the app of its process: a window of `applicationframehost` is in the limit only when that very name is.
+
+**Narrowing and widening.** A limit that is no wider than the one in force, or a first limit, is set at once. Any other change, a new app or `--off`, is made only after the person at the PC answers Yes in a box that the engine host itself shows. The box names the apps that would become allowed, or says that every app would. No, no answer, or no desktop to show the box on leaves the limit as it was, prints `the limit is unchanged: the person did not allow more apps` and ends with code 1. The programs that show such boxes (`deskhawk` itself and the question tools of macOS and Linux) can never be in a limit.
+
+**What is refused.** While a limit is set:
+
+- `windows` lists only the windows inside it, then `+N windows outside the limit`; the JSON has `"windows_hidden": N`.
+- `see`, `find`, `look`, `wait` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back.
+- Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `type` without `--into` and `key` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given.
+- `look` and `see --colors` are refused for every target: on Windows a picture is taken from the screen, and could show another window that lies over the one asked for.
+- `wait` conditions on windows, controls and text see only the windows inside the limit. `change` and `quiet` count only the changes inside it.
+- Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `off` narrow further.
+
+The message of every refusal names the apps allowed and says that only the person can change the limit:
+
+```
+error out_of_scope: outside the app limit: only notepad can be seen and used; only the person at the PC can change the limit, with `deskhawk limit`
+hint: this is outside the apps the person allowed; ask the person, who alone can change the limit
+```
+
+What timing can still show: how long a `wait` for `change` or `quiet` takes depends only on changes inside the limit, but a reply still takes as long as the engine takes, and the timeline positions (`#412`) count every change, so the numbers can show that something changed elsewhere.
+
+The limit is kept in the file `limit` in the state folder, next to the stop record, and a new engine host starts with it. A file that cannot be read allows nothing until the person sets the limit again. `deskhawk status` shows the limit, and every change of it, every question and its answer go to the audit log. See [safety.md](safety.md#the-app-limit).
+
 ## Refs
 
 A ref such as `e12` names one control; a ref such as `p3` names one picture item. Refs come only from `see` and `find`. A ref stays with its control for as long as the control exists; when the control is gone, a step that uses the ref reports `stale_ref`.
@@ -154,6 +199,7 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk status` | Print the engine's state, capabilities and audit log folder |
 | `deskhawk stop [reason]` | Stop every action at once. With no host running, the stop is written to disk and the next host starts stopped |
 | `deskhawk resume` | Ask the person at the PC, in a native Yes/No box, whether agents may act again. Only a Yes lifts the stop |
+| `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
 | `deskhawk serve [--idle-exit-s N] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run as administrator or root |
 | `deskhawk skill [--install claude\|codex] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes]` | Measure calls on this PC. Prints numbers only, never text from the screen. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
@@ -172,7 +218,7 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | Variable | Meaning |
 |---|---|
 | `DESKHAWK_CLIENT` | Default for `--client`. Otherwise `cli` |
-| `DESKHAWK_STATE_DIR` | Folder of the stop record. Default `%LOCALAPPDATA%\DeskHawk` on Windows, `~/Library/Application Support/DeskHawk` on macOS, `$XDG_STATE_HOME/deskhawk` or `~/.local/state/deskhawk` on Linux |
+| `DESKHAWK_STATE_DIR` | Folder of the stop record and the app limit. Default `%LOCALAPPDATA%\DeskHawk` on Windows, `~/Library/Application Support/DeskHawk` on macOS, `$XDG_STATE_HOME/deskhawk` or `~/.local/state/deskhawk` on Linux |
 | `DESKHAWK_AUDIT_DIR` | Folder of the audit log, or `off`. Default: the folder `audit` inside the default state folder |
 | `DESKHAWK_PIPE` | A bare name of 1 to 128 letters, digits, dots, dashes or underscores that replaces the variable part of the host's pipe or socket name. Used to run a separate host for tests |
 | `DESKHAWK_NO_AUTOSTART` | Set to `1` and no command starts the host by itself |

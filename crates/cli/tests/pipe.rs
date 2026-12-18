@@ -263,6 +263,7 @@ fn version_and_help() {
         &["windows", "--help"],
         &["stop", "--help"],
         &["--fake", "resume", "--help"],
+        &["limit", "--help"],
         &["serve", "--help"],
         #[cfg(feature = "mcp")]
         &["mcp", "--help"],
@@ -285,6 +286,7 @@ fn version_and_help() {
             "deskhawk status",
             "deskhawk stop [reason]",
             "deskhawk resume",
+            "deskhawk limit",
             "deskhawk serve",
             "deskhawk skill",
             "deskhawk bench",
@@ -522,7 +524,7 @@ fn skill_prints_the_file_and_installs_it_only_where_told() {
     assert!(out.contains("\nallowed-tools:\n  - Bash(deskhawk see*)\n"));
     assert!(out.contains("\n  - Bash(deskhawk stop*)\n---\n"));
     assert!(!out.contains("Bash(deskhawk *)"));
-    for held in ["resume", "serve", "skill", "bench", "pilot"] {
+    for held in ["resume", "limit", "serve", "skill", "bench", "pilot"] {
         assert!(!out.contains(&format!("Bash(deskhawk {held}")), "{held}");
     }
 
@@ -1507,6 +1509,184 @@ fn a_stop_with_no_host_running_holds_for_the_next_one() {
     );
     let (code, _, _) = bed.run(&["--fake", "act", "invoke", "e1"]);
     assert_eq!(code, 1);
+}
+
+/// Nothing in this output names the notes window or what it holds.
+fn names_no_notes(out: &str) {
+    for hidden in [
+        "Fake Notes",
+        "fakenotes",
+        "Body",
+        "hello world",
+        "[950,120",
+        "[960,",
+    ] {
+        assert!(!out.contains(hidden), "{hidden} in: {out}");
+    }
+}
+
+#[test]
+fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
+    let mut bed = Bed::new("limit");
+    bed.start_host(&[]);
+    assert_eq!(
+        bed.run(&["--fake", "limit"]),
+        (0, "no limit\n".into(), String::new())
+    );
+
+    // Narrowing needs no question.
+    let (code, out, err) = bed.run(&["--fake", "limit", "focused"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "limit: fakeedit\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)\n"
+    );
+    let (code, out, _) = bed.run(&["--fake", "limit", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(json_of(&out)["limit"], json!(["fakeedit"]));
+
+    // The window list, and its JSON.
+    let (code, out, _) = bed.run(&["--fake", "windows"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.ends_with("1 window, front to back:\nwindow 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused\n+1 windows outside the limit\n"),
+        "{out}"
+    );
+    let (_, out, _) = bed.run(&["--fake", "windows", "--json"]);
+    let data = json_of(&out);
+    assert_eq!(data["windows"].as_array().map(Vec::len), Some(1));
+    assert_eq!(data["windows_hidden"], 1);
+
+    // Reading, acting and looking outside the limit are refused.
+    for args in [
+        &["--fake", "see", "--window", "0x1002"][..],
+        &["--fake", "find", "e", "--window", "0x1002"],
+        &["--fake", "act", "click", "960,560"],
+        &["--fake", "act", "focus", "0x1002"],
+        &["--fake", "look", "screen"],
+        &["--fake", "look", "window", "focused"],
+    ] {
+        let (code, out, _) = bed.run(args);
+        assert_eq!(code, 1, "{args:?}: {out}");
+        assert!(out.contains("out_of_scope"), "{args:?}: {out}");
+        assert!(out.contains("deskhawk limit"), "{args:?}: {out}");
+        names_no_notes(&out);
+    }
+    for args in [
+        &["--fake", "see"][..],
+        &["--fake", "see", "--window", "*", "--json"],
+        &["--fake", "find", "orld"],
+        &["--fake", "act", "invoke", "e1", "--changes", "all"],
+        &["--fake", "wait", "window", "Notes", "--timeout", "100"],
+        &["--fake", "status", "--json"],
+    ] {
+        let (_, out, _) = bed.run(args);
+        names_no_notes(&out);
+    }
+    let (_, out, _) = bed.run(&["--fake", "status"]);
+    assert!(out.contains("\nlimit: fakeedit\n"), "{out}");
+
+    // Wider: the fake desktop has nobody to ask, so nothing changes.
+    for args in [
+        &["--fake", "limit", "--app", "fakenotes"][..],
+        &["--fake", "limit", "Fake Notes"],
+        &["--fake", "limit", "--off"],
+    ] {
+        let (code, out, err) = bed.run(args);
+        assert_eq!(code, 1, "{args:?}");
+        assert_eq!(
+            out,
+            "the limit is unchanged: the person did not allow more apps\nlimit: fakeedit\n"
+        );
+        assert_eq!(err, "");
+    }
+    let (_, out, _) = bed.run(&["--fake", "limit"]);
+    assert_eq!(out, "limit: fakeedit\n");
+    // Every question and its answer is in the audit log.
+    let mut asked = 0;
+    for entry in std::fs::read_dir(bed.audit()).expect("an audit log") {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        for line in text.lines() {
+            let line = json_of(line);
+            if line["limit"] == "ask" {
+                assert_eq!(line["answer"], "no");
+                asked += 1;
+            }
+        }
+    }
+    assert_eq!(asked, 3);
+
+    // Mistakes.
+    let (code, out, _) = bed.run(&["--fake", "limit", "Calculator"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("picks no window now; open the app first, or name it with --app NAME"),
+        "{out}"
+    );
+    for args in [
+        &["--fake", "limit", "--off", "focused"][..],
+        &["--fake", "limit", "--app"],
+        &["--fake", "limit", "*"],
+        &["--fake", "limit", "--app", "deskhawk"],
+    ] {
+        let (code, _, err) = bed.run(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn a_limit_outlives_the_host() {
+    let mut bed = Bed::new("limit-restart");
+    bed.start_host(&[]);
+    let (code, out, _) = bed.run(&["--fake", "limit", "--app", "FakeEdit"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "limit: fakeedit\n  --app fakeedit\n")
+    );
+    let record = json_of(&std::fs::read_to_string(bed.state().join("limit")).expect("the record"));
+    assert_eq!(record["apps"], json!(["fakeedit"]));
+
+    // A new host on the same state folder starts with the limit.
+    bed.kill_host();
+    bed.start_host(&[]);
+    let (_, out, _) = bed.run(&["--fake", "windows"]);
+    assert!(out.ends_with("+1 windows outside the limit\n"), "{out}");
+    names_no_notes(&out);
+    let (code, out, _) = bed.run(&["--fake", "act", "click", "960,560", "then", "invoke", "e1"]);
+    assert_eq!(code, 1);
+    let text = untimed(&out);
+    assert!(
+        text.contains("1. click 960,560 -> refused (none, N ms): out_of_scope: outside the app limit: only fakeedit can be seen and used"),
+        "{text}"
+    );
+    assert!(text.contains("2. invoke e1 -> skipped"), "{text}");
+    assert!(
+        text.contains("hint: this is outside the apps the person allowed"),
+        "{text}"
+    );
+    let (code, out, _) = bed.run(&["--fake", "see", "--window", "Fake Notes", "--json"]);
+    assert_eq!(code, 1);
+    assert_eq!(json_of(&out)["error"]["code"], "out_of_scope");
+
+    // A record that cannot be read allows nothing.
+    std::fs::write(bed.state().join("limit"), "not a limit").unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let (_, out, _) = bed.run(&["--fake", "windows"]);
+    assert!(
+        out.contains("0 windows, front to back:\n+2 windows outside the limit"),
+        "{out}"
+    );
+    let (_, out, _) = bed.run(&["--fake", "status"]);
+    assert!(
+        out.contains("limit: the limit file cannot be read ("),
+        "{out}"
+    );
+    let (code, out, _) = bed.run(&["--fake", "see"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("error out_of_scope: outside the app limit: the limit file cannot be read"),
+        "{out}"
+    );
 }
 
 #[test]

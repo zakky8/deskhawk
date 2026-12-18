@@ -10,6 +10,10 @@
 //! it is stopped and the stop is not on record. A host with a real engine
 //! also writes the person's stop key to the default state folder and obeys
 //! a stop recorded there, so the person's stop reaches every engine.
+//!
+//! Every connection reaches the engine through the app limit (see
+//! [`crate::limit`]), which is kept in the same folders. The host itself asks
+//! the person before the limit becomes wider.
 
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -22,6 +26,7 @@ use deskhawk_core::{Desktop, RunState};
 use serde_json::{json, Value};
 
 use crate::audit::Audit;
+use crate::limit::{self, LimitStore, Limited};
 use crate::pipe::{BindError, Listener};
 use crate::server::{self, HostLink};
 use crate::tools::{CursorSlot, Session};
@@ -43,6 +48,10 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(50);
 const STOP_KEY_REASON: &str = "stop key";
 /// Exit code of a host that refuses to run elevated.
 const ELEVATED_EXIT: i32 = 3;
+
+/// Asks the person at the PC a Yes/No question: the box's title, then its
+/// text. True for Yes only.
+type Asker = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -75,6 +84,14 @@ struct Host {
     default_problem: Mutex<Option<String>>,
     /// Calls that ask the engine to stop, running now.
     stop_calls: AtomicUsize,
+    /// The app limit, kept in the same folders as the stop.
+    limits: Arc<LimitStore>,
+    /// Asks the person at the PC a Yes/No question. Without one, the answer
+    /// is No.
+    ask: Asker,
+    /// One change of the limit at a time, question included.
+    limit_lock: Mutex<()>,
+    audit: Option<Arc<Mutex<Audit>>>,
 }
 
 impl Host {
@@ -83,7 +100,12 @@ impl Host {
         state_dir: Option<PathBuf>,
         default_dir: Option<PathBuf>,
     ) -> Self {
+        let limits = Arc::new(LimitStore::new(state_dir.clone(), default_dir.clone()));
         Self {
+            limits,
+            ask: Box::new(|_, _| false),
+            limit_lock: Mutex::new(()),
+            audit: None,
             desktop,
             cursors: Mutex::new(HashMap::new()),
             connections: AtomicUsize::new(0),
@@ -99,6 +121,18 @@ impl Host {
             default_problem: Mutex::new(None),
             stop_calls: AtomicUsize::new(0),
         }
+    }
+
+    /// Ask the person with `ask` before the limit becomes wider.
+    fn with_asker(mut self, ask: Asker) -> Self {
+        self.ask = ask;
+        self
+    }
+
+    /// Write every change of the limit, and every question, to this log.
+    fn with_audit(mut self, audit: Arc<Mutex<Audit>>) -> Self {
+        self.audit = Some(audit);
+        self
     }
 
     /// Obey the stops on record, before anyone connects: the host's own
@@ -271,6 +305,24 @@ impl HostLink for Host {
         self.touch();
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
+
+    fn limit(&self, params: &Value) -> Value {
+        // A change waits for one in progress, whose question may be open; a
+        // request that only reads the limit does not.
+        let changes = ["off", "windows", "apps"]
+            .iter()
+            .any(|key| params.get(*key).is_some_and(|v| !v.is_null()));
+        let _one_at_a_time = changes.then(|| locked(&self.limit_lock));
+        // The engine itself: a selector may pick a window outside the limit,
+        // and only the person's Yes lets its app in.
+        limit::answer(
+            &self.limits,
+            self.desktop.as_ref(),
+            params,
+            &*self.ask,
+            self.audit.as_deref(),
+        )
+    }
 }
 
 /// Counts a connection for as long as it lives, also when its thread panics.
@@ -351,9 +403,23 @@ pub fn run(
     } else {
         state::default_dir()
     };
-    let host = Arc::new(Host::new(desktop.clone(), options.state_dir, default_dir));
-    host.obey_records();
     let audit = Arc::new(Mutex::new(options.audit));
+    let fake = options.fake;
+    let host = Arc::new(
+        Host::new(desktop.clone(), options.state_dir, default_dir)
+            .with_audit(audit.clone())
+            .with_asker(Box::new(move |title, question| {
+                crate::cli::ask_person(fake, title, question)
+            })),
+    );
+    host.obey_records();
+    // Every connection reaches the engine through the limit. Points are
+    // checked with the system's own hit test, except on the fake desktop.
+    let limited = Arc::new(Limited::new(
+        desktop.clone(),
+        host.limits.clone(),
+        first.platform != "fake",
+    ));
     let pid = std::process::id();
     let idle = Duration::from_secs(options.idle_exit_s);
     let mut failures = 0_u32;
@@ -398,7 +464,8 @@ pub fn run(
         };
         host.connections.fetch_add(1, Ordering::SeqCst);
         let connected = Connected(host.clone());
-        let session = Session::shared(desktop.clone(), audit.clone(), epoch, Some(pid));
+        let session = Session::shared(limited.clone(), audit.clone(), epoch, Some(pid))
+            .with_limit(limited.clone());
         let link: Arc<dyn HostLink> = host.clone();
         let spawned = std::thread::Builder::new()
             .name("deskhawk-connection".into())
@@ -608,6 +675,62 @@ mod tests {
         assert!(why.contains("no state folder"), "{why}");
         assert!(host.shutdown().is_err());
         assert!(!host.may_idle_exit());
+    }
+
+    fn limit_text(v: &Value) -> &str {
+        v["content"][0]["text"].as_str().unwrap_or("")
+    }
+
+    #[test]
+    fn the_host_asks_the_person_before_a_wider_limit() {
+        let own = scratch("limit-ask");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::new(AtomicBool::new(false));
+        let (seen, yes) = (asked.clone(), answer.clone());
+        let (host, _) = new_host(Some(&own), None);
+        let host = host.with_asker(Box::new(move |title, question| {
+            assert_eq!(title, crate::limit::QUESTION_TITLE);
+            assert!(question.contains("Would be allowed"), "{question}");
+            seen.fetch_add(1, Ordering::SeqCst);
+            yes.load(Ordering::SeqCst)
+        }));
+        // Narrower: nobody is asked.
+        let v = host.limit(&json!({ "windows": ["focused"] }));
+        assert_eq!(
+            limit_text(&v),
+            "limit: fakeedit\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)"
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        // Wider: asked, and No changes nothing.
+        let v = host.limit(&json!({ "apps": ["fakenotes"] }));
+        assert_eq!(v["isError"], true);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(limit_text(&host.limit(&json!({}))), "limit: fakeedit");
+        // Yes widens it.
+        answer.store(true, Ordering::SeqCst);
+        let v = host.limit(&json!({ "off": true }));
+        assert_eq!(v["isError"], false, "{v}");
+        assert_eq!(limit_text(&host.limit(&json!({}))), "no limit");
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn a_host_with_nobody_to_ask_never_widens_the_limit() {
+        let own = scratch("limit-nobody");
+        let (host, _) = new_host(Some(&own), None);
+        host.limit(&json!({ "apps": ["fakeedit"] }));
+        let v = host.limit(&json!({ "apps": ["fakeedit", "fakenotes"] }));
+        assert_eq!(v["isError"], true);
+        assert_eq!(
+            limit_text(&v),
+            "the limit is unchanged: the person did not allow more apps\nlimit: fakeedit"
+        );
+        // A new host on the same folder keeps the limit.
+        drop(host);
+        let (host, _) = new_host(Some(&own), None);
+        assert_eq!(limit_text(&host.limit(&json!({}))), "limit: fakeedit");
+        assert!(host.limits.allowed().is_limited());
+        let _ = fs::remove_dir_all(&own);
     }
 
     #[test]

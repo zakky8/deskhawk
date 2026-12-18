@@ -36,6 +36,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "status" => status(rest, common),
         "stop" => stop(rest, common),
         "resume" => resume(rest, common),
+        "limit" => limit(rest, common),
         "serve" => serve(rest, common),
         "bench" => bench_command(rest, common),
         // Every word after `pilot` belongs to the pilot, `--help` included.
@@ -475,14 +476,19 @@ fn host_gone(fake: bool) -> Result<bool, Fail> {
     Ok(true)
 }
 
-/// Ask the person at the PC. This is the only place that opens the box.
-/// The fake desktop has no person to ask: with `--fake` the answer is No.
-fn ask_to_resume(fake: bool, question: &str) -> bool {
+/// Ask the person at the PC. This is the only place that opens the box:
+/// `resume` here, and in the engine host a wider `limit`. The fake desktop
+/// has no person to ask: with `--fake` the answer is No.
+pub(crate) fn ask_person(fake: bool, title: &str, question: &str) -> bool {
     if fake {
         crate::warn("the fake desktop has nobody to ask: the answer is No");
         return false;
     }
-    pipe::ask_yes_no("DeskHawk: let agents use this PC again?", question)
+    pipe::ask_yes_no(title, question)
+}
+
+fn ask_to_resume(fake: bool, question: &str) -> bool {
+    ask_person(fake, "DeskHawk: let agents use this PC again?", question)
 }
 
 /// `deskhawk resume`: only a Yes in the native box lifts a stop.
@@ -552,6 +558,109 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         Err(_) => print("resumed: the next command starts the engine host\n"),
     }
     Ok(0)
+}
+
+/// The words of `deskhawk limit`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LimitArgs {
+    /// Window selectors, resolved by the host to the apps of the windows
+    /// they pick now.
+    windows: Vec<String>,
+    /// App names given with `--app`, lower case.
+    apps: Vec<String>,
+    off: bool,
+}
+
+/// `deskhawk limit [SEL]... [--app NAME]... [--off]`. `--app` may be given
+/// more than once, which `parse` does not allow.
+fn limit_args(rest: &[String], common: &mut Common) -> Result<LimitArgs, Fail> {
+    let mut args = LimitArgs::default();
+    let mut it = rest.iter();
+    let mut literal = false;
+    while let Some(arg) = it.next() {
+        if literal || !arg.starts_with("--") {
+            if arg == "-h" && !literal {
+                common.help = true;
+                continue;
+            }
+            let sel = arg.trim();
+            if sel.is_empty() || sel == "*" {
+                return Err(usage(
+                    "limit: a window is one window: focused, an id such as 0x2a0f1c, or part of a title",
+                ));
+            }
+            args.windows.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            literal = true;
+            continue;
+        }
+        let (name, inline) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        match name {
+            "--app" | "--client" | "--changes" => {
+                let value = match inline {
+                    Some(v) => v.to_string(),
+                    None => it
+                        .next()
+                        .cloned()
+                        .ok_or_else(|| usage(format!("{name} needs a value")))?,
+                };
+                match name {
+                    "--app" => args.apps.push(
+                        crate::limit::app_name(&value)
+                            .map_err(|why| usage(format!("--app: {why}")))?,
+                    ),
+                    "--changes" => common.take_changes(&value)?,
+                    _ => {
+                        common.take("--client", Some(&value));
+                    }
+                }
+            }
+            "--off" if inline.is_some() => return Err(usage("--off takes no value")),
+            "--off" => args.off = true,
+            _ if inline.is_none() && common.take(name, None) => {}
+            _ => {
+                return Err(usage(format!(
+                    "limit: unknown option {}",
+                    crate::format::plain(name, 40)
+                )))
+            }
+        }
+    }
+    if args.off && !(args.windows.is_empty() && args.apps.is_empty()) {
+        return Err(usage("limit: --off takes no window and no --app"));
+    }
+    Ok(args)
+}
+
+/// `deskhawk limit`: show, narrow, widen or remove the app limit. The host
+/// decides; a wider limit is set only after the person answers Yes in the
+/// box the host shows.
+fn limit(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let args = limit_args(rest, &mut common)?;
+    if common.help {
+        return help();
+    }
+    let mut params = Map::new();
+    if args.off {
+        params.insert("off".into(), json!(true));
+    }
+    if !args.windows.is_empty() {
+        params.insert("windows".into(), json!(args.windows));
+    }
+    if !args.apps.is_empty() {
+        params.insert("apps".into(), json!(args.apps));
+    }
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let result = door
+        .request("deskhawk/limit", Value::Object(params))
+        .map_err(Fail::Runtime)?;
+    Ok(show(&result, common.json))
 }
 
 /// Seconds for `--idle-exit-s`: the option, else the environment, else 600.
@@ -779,6 +888,58 @@ mod tests {
         #[cfg(unix)]
         let (shell, args) = (PathBuf::from("/bin/sh"), words(&["-c", "exit 7"]));
         assert_eq!(run_pilot(&shell, &args), 7);
+    }
+
+    #[test]
+    fn the_words_of_limit() {
+        let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let parsed = |list: &[&str]| {
+            let mut common = Common::default();
+            limit_args(&words(list), &mut common).map(|a| (a, common))
+        };
+        assert_eq!(parsed(&[]).unwrap().0, LimitArgs::default());
+        let (a, common) = parsed(&[
+            "focused",
+            "Save As",
+            "--app",
+            " Notepad ",
+            "--app=calculatorapp",
+            "--json",
+            "--fake",
+            "--client",
+            "person",
+        ])
+        .unwrap();
+        assert_eq!(a.windows, ["focused", "Save As"]);
+        assert_eq!(a.apps, ["notepad", "calculatorapp"]);
+        assert!(!a.off);
+        assert!(common.json && common.fake);
+        assert_eq!(common.client.as_deref(), Some("person"));
+        assert!(parsed(&["--off"]).unwrap().0.off);
+        assert_eq!(parsed(&["--", "--off"]).unwrap().0.windows, ["--off"]);
+        assert!(parsed(&["-h"]).unwrap().1.help);
+        for (args, part) in [
+            (
+                &["--off", "focused"][..],
+                "--off takes no window and no --app",
+            ),
+            (
+                &["--off", "--app", "notepad"],
+                "--off takes no window and no --app",
+            ),
+            (&["--app"], "--app needs a value"),
+            (&["--app", "C:\\x\\notepad"], "not an app name"),
+            (&["--app", "deskhawk"], "cannot be in a limit"),
+            (&["*"], "one window"),
+            (&[" "], "one window"),
+            (&["--all"], "limit: unknown option --all"),
+            (&["--off=yes"], "--off takes no value"),
+        ] {
+            match parsed(args) {
+                Err(Fail::Usage(text)) => assert!(text.contains(part), "{args:?}: {text}"),
+                other => panic!("{args:?}: {:?}", other.map(|(a, _)| a)),
+            }
+        }
     }
 
     #[test]
