@@ -319,13 +319,46 @@ pub fn change_lines(out: &mut String, changes: &[Change], prev_ms: &mut u64) {
     }
 }
 
-/// `changes since #412:` and its lines, or `no changes since #412`.
-pub fn changes_block(out: &mut String, since: u64, changes: &[Change], prev_ms: &mut u64) {
-    if changes.is_empty() {
+/// The changes of one list that `--changes` left out: how many, and whether
+/// every change was left out (`off`) rather than those of other windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hidden {
+    pub count: usize,
+    pub off: bool,
+}
+
+/// `  +3 in other windows`, or `  +3 not shown` with `--changes off`;
+/// nothing when no change was left out.
+pub fn hidden_line(out: &mut String, hidden: Hidden) {
+    if hidden.count > 0 {
+        let _ = writeln!(
+            out,
+            "  +{} {}",
+            hidden.count,
+            if hidden.off {
+                "not shown"
+            } else {
+                "in other windows"
+            }
+        );
+    }
+}
+
+/// `changes since #412:` and its lines, or `no changes since #412`. The
+/// changes left out are counted on the last line.
+pub fn changes_block(
+    out: &mut String,
+    since: u64,
+    changes: &[Change],
+    hidden: Hidden,
+    prev_ms: &mut u64,
+) {
+    if changes.is_empty() && hidden.count == 0 {
         let _ = writeln!(out, "no changes since #{since}");
     } else {
         let _ = writeln!(out, "changes since #{since}:");
         change_lines(out, changes, prev_ms);
+        hidden_line(out, hidden);
     }
 }
 
@@ -663,7 +696,7 @@ mod tests {
         };
         let mut out = String::new();
         let mut prev = 10_000;
-        changes_block(&mut out, 412, &changes, &mut prev);
+        changes_block(&mut out, 412, &changes, Hidden::default(), &mut prev);
         snapshot(&mut out, &snap, &opts, &[]);
         let want = "\
 changes since #412:
@@ -683,7 +716,7 @@ window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused gen 7
     fn no_changes_is_one_line() {
         let mut out = String::new();
         let mut prev = 5;
-        changes_block(&mut out, 9, &[], &mut prev);
+        changes_block(&mut out, 9, &[], Hidden::default(), &mut prev);
         assert_eq!(out, "no changes since #9\n");
         assert_eq!(prev, 5);
     }
@@ -952,7 +985,7 @@ window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused gen 7
             .collect();
         let mut out = String::new();
         let mut prev = 0;
-        changes_block(&mut out, 0, &changes, &mut prev);
+        changes_block(&mut out, 0, &changes, Hidden::default(), &mut prev);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 1 + 30 + 1);
         assert_eq!(lines[0], "changes since #0:");
@@ -1006,7 +1039,7 @@ window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused gen 7
         ));
         let mut out = String::new();
         let mut prev = 0;
-        changes_block(&mut out, 2, &changes, &mut prev);
+        changes_block(&mut out, 2, &changes, Hidden::default(), &mut prev);
         assert_eq!(
             out,
             "\
@@ -1065,6 +1098,55 @@ changes since #2:
         assert_eq!(lines[0], "  #1..#40 40 controls moved or resized");
         assert_eq!(lines[29], "  #69 +0.00s window 0x2a0f1c minimized");
         assert_eq!(lines[30], "  ... 6 more changes");
+    }
+
+    fn hidden(count: usize, off: bool) -> Hidden {
+        Hidden { count, off }
+    }
+
+    #[test]
+    fn hidden_changes_end_the_list_with_one_count_line() {
+        let changes = vec![renamed(3, 1_000)];
+        let mut out = String::new();
+        let mut prev = 0;
+        changes_block(&mut out, 2, &changes, hidden(2, false), &mut prev);
+        assert_eq!(
+            out,
+            "\
+changes since #2:
+  #3 +1.00s e15 text \"Display is 1\": name \"Display is 0\" -> \"Display is 1\"
+  +2 in other windows
+"
+        );
+        // Under a list cut at 30 lines, the count comes last.
+        let many: Vec<Change> = (1..=34)
+            .map(|n| change(n, 0, ChangeKind::WindowMinimized))
+            .collect();
+        let mut out = String::new();
+        changes_block(&mut out, 0, &many, hidden(1, false), &mut 0);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1 + 30 + 2);
+        assert_eq!(lines[31], "  ... 4 more changes");
+        assert_eq!(lines[32], "  +1 in other windows");
+        // Nothing hidden, no line.
+        let mut out = String::new();
+        hidden_line(&mut out, Hidden::default());
+        assert_eq!(out, "");
+    }
+
+    #[test]
+    fn with_every_change_hidden_the_block_still_opens_with_its_header() {
+        let mut out = String::new();
+        let mut prev = 5;
+        changes_block(&mut out, 9, &[], hidden(3, false), &mut prev);
+        assert_eq!(out, "changes since #9:\n  +3 in other windows\n");
+        assert_eq!(prev, 5);
+        let mut out = String::new();
+        changes_block(&mut out, 9, &[], hidden(4, true), &mut prev);
+        assert_eq!(out, "changes since #9:\n  +4 not shown\n");
+        let mut out = String::new();
+        changes_block(&mut out, 9, &[], hidden(0, true), &mut prev);
+        assert_eq!(out, "no changes since #9\n");
     }
 
     #[test]

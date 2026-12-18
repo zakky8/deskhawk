@@ -370,15 +370,11 @@ impl Inner {
 
     fn window_index(&self, sel: &WindowSel) -> Result<usize> {
         let found = match sel {
-            WindowSel::Focused => self.windows.iter().position(|w| w.info.focused),
-            WindowSel::Id(id) => self.windows.iter().position(|w| w.info.id == *id),
-            WindowSel::Title(t) => {
-                let t = t.to_lowercase();
-                self.windows
-                    .iter()
-                    .position(|w| w.info.title.to_lowercase().contains(&t))
-            }
             WindowSel::All => return Err(Error::invalid("one window is needed here, not all")),
+            one => self
+                .windows
+                .iter()
+                .position(|w| crate::steps::picks(one, &w.info)),
         };
         found.ok_or_else(|| Error::not_found("no such window"))
     }

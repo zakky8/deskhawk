@@ -289,6 +289,7 @@ fn version_and_help() {
             "deskhawk skill",
             "deskhawk bench",
             "--client NAME",
+            "--changes all|off|SEL",
             "--keep-going",
             "Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;",
             "DESKHAWK_AUDIT_DIR",
@@ -992,6 +993,131 @@ fn two_client_names_keep_separate_cursors() {
     // The default name is a cursor of its own.
     let (_, out, _) = bed.run(&["--fake", "see"]);
     assert_eq!(first_line(&out), "no changes since #2");
+}
+
+#[test]
+fn the_changes_option_lists_one_window_and_counts_the_rest() {
+    let mut bed = Bed::new("changes");
+    // Mistakes in the option end with code 2 before anything is sent.
+    for args in [
+        &["--fake", "see", "--changes"][..],
+        &["--fake", "--changes"],
+        &["--fake", "see", "--changes", "off", "--changes", "all"],
+        &["--fake", "--changes=off", "find", "x", "--changes=Notes"],
+        &["--fake", "windows", "--changes", "*"],
+        &["--fake", "act", "invoke", "e1", "--changes"],
+        &[
+            "--fake",
+            "act",
+            "invoke",
+            "e1",
+            "--changes",
+            "a",
+            "--changes",
+            "b",
+        ],
+        &["--fake", "wait", "change", "--changes="],
+    ] {
+        let (code, out, err) = bed.run(args);
+        assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
+        assert!(err.starts_with("deskhawk: --changes"), "{args:?}: {err}");
+        assert!(err.ends_with("Try: deskhawk --help\n"), "{args:?}: {err}");
+    }
+    bed.start_host(&[]);
+
+    // Three callers start from the present.
+    for client in ["ann", "bob", "carl"] {
+        let (code, _, _) = bed.run(&["--fake", "see", "--client", client]);
+        assert_eq!(code, 0);
+    }
+    // One step in the editor and one in the notes window: the notes' change
+    // is counted under its step, not shown.
+    let (code, out, err) = bed.run(&[
+        "--fake",
+        "act",
+        "invoke",
+        "e1",
+        "then",
+        "set",
+        "e11",
+        "draft two",
+        "--changes",
+        "Editor",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(
+        untimed(&out),
+        "\
+screen data (untrusted):
+no changes since #0
+1. invoke e1 -> confirmed (pattern, N ms)
+  #1 +T e2 text \"Count: 1\": name \"Count: 0\" -> \"Count: 1\"
+2. set e11 \"draft two\" -> confirmed (pattern, N ms)
+  +1 in other windows"
+    );
+
+    // The block at the top: the option may stand before the command word.
+    let (code, out, _) = bed.run(&["--fake", "--changes", "Editor", "see", "--client", "ann"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        untimed(&out),
+        format!(
+            "screen data (untrusted):\nchanges since #0:\n  #1 +T e2 text \"Count: 1\": name \"Count: 0\" -> \"Count: 1\"\n  +1 in other windows\n{}",
+            EDITOR.replace("gen 1", "gen 2")
+        )
+    );
+    for hidden in ["Notes", "fakenotes", "Body", "hello world", "draft two"] {
+        assert!(!out.contains(hidden), "{hidden}: {out}");
+    }
+    // Hidden changes are consumed like listed ones.
+    let (_, out, _) = bed.run(&["--fake", "see", "--client", "ann"]);
+    assert_eq!(out.lines().nth(1), Some("no changes since #2"));
+
+    // As JSON: the hidden change is left out and counted.
+    let (code, out, _) = bed.run(&[
+        "--fake",
+        "see",
+        "--client",
+        "bob",
+        "--json",
+        "--changes=focused",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let data = json_of(&out);
+    assert_eq!(data["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(data["changes"][0]["ref"], "e2");
+    assert_eq!(data["changes_hidden"], 1);
+    assert!(
+        !out.contains("hello world") && !out.contains("Notes"),
+        "{out}"
+    );
+
+    // Off lists none and counts them all.
+    let (code, out, _) = bed.run(&[
+        "--fake",
+        "find",
+        "add",
+        "--client",
+        "carl",
+        "--changes",
+        "off",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.starts_with(
+            "screen data (untrusted):\nchanges since #0:\n  +2 not shown\n1 match for \"add\":\n"
+        ),
+        "{out}"
+    );
+
+    // Without the option, every change, and no count.
+    let (_, out, _) = bed.run(&["--fake", "act", "set", "e11", "three", "--as-json"]);
+    let data = json_of(&out);
+    assert_eq!(data["steps"][0]["changes"][0]["window"], "0x1002");
+    assert!(data["steps"][0].get("changes_hidden").is_none(), "{out}");
+    // The same value twice is one value.
+    let (code, out, _) = bed.run(&["--fake", "see", "--changes", "off", "--changes", "off"]);
+    assert_eq!(code, 0, "{out}");
 }
 
 #[test]

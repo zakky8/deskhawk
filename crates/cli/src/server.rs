@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use crate::format::plain;
 #[cfg(feature = "mcp")]
 use crate::tools;
-use crate::tools::{CursorSlot, Session};
+use crate::tools::{ChangeView, CursorSlot, Session};
 
 /// Revisions without a handshake, newest first.
 #[cfg(feature = "mcp")]
@@ -489,7 +489,21 @@ impl Core {
             ));
         };
         let arguments = params.get("arguments").unwrap_or(&Value::Null);
-        match self.session.call(name, arguments, stop) {
+        // Which changes the reply lists; without the field, every change.
+        let view = match params.get("changes") {
+            None | Some(Value::Null) => Ok(ChangeView::All),
+            Some(Value::String(text)) => ChangeView::parse(text),
+            Some(_) => Err("must be a string: all, off or a window".to_string()),
+        }
+        .map_err(|why| {
+            error(
+                id,
+                INVALID_PARAMS,
+                format!("Invalid params: \"changes\" {why}"),
+                None,
+            )
+        })?;
+        match self.session.call(name, arguments, &view, stop) {
             Some(mut reply) => {
                 if name == "status" {
                     if let Some(host) = &self.host {
@@ -1004,6 +1018,7 @@ mod tests {
     use super::*;
     use crate::audit::Audit;
     use crate::fake::FakeDesktop;
+    use deskhawk_core::Desktop;
     use std::io::Cursor;
 
     // The tests of the MCP door are marked with the `mcp` feature. The rest
@@ -1753,6 +1768,64 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("\"client\""));
+        }
+    }
+
+    #[test]
+    fn a_call_may_say_which_changes_its_reply_lists() {
+        let desktop = Arc::new(FakeDesktop::new());
+        let host = Arc::new(TestHost::default());
+        let mut c = connection(&desktop, &host);
+        reply(&mut c, "deskhawk/hello", json!({ "client": "cli" }));
+        see_text(&mut c);
+        let edit = |target: &str| {
+            desktop.act(
+                &[deskhawk_core::Step::Set {
+                    target: target.into(),
+                    text: format!("draft {}", desktop.status().seq),
+                }],
+                true,
+            );
+        };
+        let see = |c: &mut Core, changes: Value| {
+            let v = reply(
+                c,
+                "tools/call",
+                json!({ "name": "see", "arguments": {}, "changes": changes }),
+            );
+            v["result"]["content"][0]["text"]
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| v.to_string())
+        };
+        edit("e3");
+        edit("e11");
+        let text = see(&mut c, json!("Fake Editor"));
+        assert!(
+            text.contains("\nchanges since #0:\n  #1 ")
+                && text.contains("\n  +1 in other windows\n"),
+            "{text}"
+        );
+        edit("e11");
+        let text = see(&mut c, json!("off"));
+        assert!(
+            text.contains("\nchanges since #2:\n  +1 not shown\n"),
+            "{text}"
+        );
+        // Null is the same as no field: every change.
+        edit("e11");
+        assert!(see(&mut c, Value::Null).contains("\nchanges since #3:\n  #4 "));
+        for bad in [json!(""), json!("*"), json!(5), json!(["off"])] {
+            let v = reply(
+                &mut c,
+                "tools/call",
+                json!({ "name": "see", "arguments": {}, "changes": bad }),
+            );
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{bad}");
+            assert!(v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Invalid params: \"changes\" "));
         }
     }
 

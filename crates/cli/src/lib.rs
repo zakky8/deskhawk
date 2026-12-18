@@ -104,6 +104,9 @@ window title; see and find also take \"*\" for every window.
 Every command that reads or acts takes:
   --json          print the reply as JSON instead of text (act: --as-json)
   --client NAME   keep this caller's own position in the list of changes
+  --changes all|off|SEL
+                  list the changes of every window (all, the default), none, or
+                  only those of the windows SEL picks and of their apps
 
 Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
 3 the engine host cannot be reached, or refuses to run as administrator or root.
@@ -255,6 +258,8 @@ pub(crate) struct Common {
     pub json: bool,
     /// `--client NAME`.
     pub client: Option<String>,
+    /// `--changes all|off|SEL`, as given.
+    pub changes: Option<String>,
     pub help: bool,
 }
 
@@ -269,6 +274,21 @@ impl Common {
             _ => return false,
         }
         true
+    }
+
+    /// Take `--changes VALUE`. The same value twice is one value; two
+    /// different values are a mistake.
+    pub fn take_changes(&mut self, value: &str) -> Result<(), Fail> {
+        tools::ChangeView::parse(value).map_err(|why| usage(format!("--changes: {why}")))?;
+        match &self.changes {
+            Some(given) if given != value => {
+                Err(usage("--changes is given twice with different values"))
+            }
+            _ => {
+                self.changes = Some(value.to_string());
+                Ok(())
+            }
+        }
     }
 
     /// The name of this caller's cursor in the host.
@@ -371,15 +391,19 @@ pub(crate) fn parse(
                 return Err(usage(format!("{known} takes no value")));
             }
             p.flags.push(known);
-        } else if name == "--client" {
+        } else if name == "--client" || name == "--changes" {
             let value = match inline {
                 Some(v) => v.to_string(),
                 None => it
                     .next()
                     .cloned()
-                    .ok_or_else(|| usage("--client needs a value"))?,
+                    .ok_or_else(|| usage(format!("{name} needs a value")))?,
             };
-            common.take("--client", Some(&value));
+            if name == "--changes" {
+                common.take_changes(&value)?;
+            } else {
+                common.take("--client", Some(&value));
+            }
         } else if inline.is_some() || !common.take(name, None) {
             return Err(usage(format!(
                 "{command}: unknown option {}",
@@ -529,6 +553,15 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         } else if let Some(value) = word.strip_prefix("--client=") {
             common.client = Some(value.to_string());
             at += 1;
+        } else if word == "--changes" {
+            let value = words
+                .get(at + 1)
+                .ok_or_else(|| usage("--changes needs a value"))?;
+            common.take_changes(value)?;
+            at += 2;
+        } else if let Some(value) = word.strip_prefix("--changes=") {
+            common.take_changes(value)?;
+            at += 1;
         } else if common.take(word, None) {
             at += 1;
         } else {
@@ -646,6 +679,7 @@ mod tests {
                 fake: true,
                 json: true,
                 client: Some("claude".into()),
+                changes: None,
                 help: false
             }
         );
@@ -665,6 +699,47 @@ mod tests {
             };
             assert!(matches!(common.client_name(), Err(Fail::Usage(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_changes_option_is_shared_and_checked() {
+        let (p, common) = parsed(&["--changes", "Save As", "--window", "x"]).unwrap();
+        assert_eq!(p.text("--window"), Some("x"));
+        assert_eq!(common.changes.as_deref(), Some("Save As"));
+        let (_, common) = parsed(&["--changes=off", "--json", "--changes", "off"]).unwrap();
+        assert_eq!(common.changes.as_deref(), Some("off"));
+        assert!(common.json);
+        assert_eq!(
+            parsed(&["--changes"]).err().unwrap(),
+            "--changes needs a value"
+        );
+        assert_eq!(
+            parsed(&["--changes", "off", "--changes=all"])
+                .err()
+                .unwrap(),
+            "--changes is given twice with different values"
+        );
+        for bad in ["", "*"] {
+            assert!(
+                parsed(&["--changes", bad])
+                    .err()
+                    .unwrap()
+                    .starts_with("--changes: must be all, off"),
+                "{bad:?}"
+            );
+        }
+        // Before the command word, too.
+        for args in [
+            &["--changes"][..],
+            &["--changes", "*", "see"],
+            &["--changes", "a", "--changes=b", "see"],
+            &["--changes=off", "--fake"],
+        ] {
+            let os: Vec<OsString> = args.iter().map(OsString::from).collect();
+            assert!(matches!(run(os), Err(Fail::Usage(_))), "{args:?}");
+        }
+        let os: Vec<OsString> = ["--changes", "off"].iter().map(OsString::from).collect();
+        assert!(matches!(run(os), Err(Fail::Usage(t)) if t == "no command given"));
     }
 
     #[test]
