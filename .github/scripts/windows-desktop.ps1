@@ -9,9 +9,11 @@ $title = 'DeskHawk: let agents use more apps?'
 
 Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-public static extern IntPtr FindWindowW(string cls, string title);
+public static extern IntPtr FindWindowW(IntPtr cls, string title);
 [DllImport("user32.dll")]
 public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+[DllImport("user32.dll")]
+public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
 '@
 
 function Step {
@@ -38,7 +40,7 @@ function Refused([string]$word) {
 
 function Find-Box {
     for ($i = 0; $i -lt 100; $i++) {
-        $h = [Native.Win]::FindWindowW($null, $title)
+        $h = [Native.Win]::FindWindowW([IntPtr]::Zero, $title)
         if ($h -ne [IntPtr]::Zero) { return $h }
         Start-Sleep -Milliseconds 200
     }
@@ -79,6 +81,12 @@ Write-Host "The host runs here, so this account has no elevated split token."
 Start-Process notepad.exe
 Start-Process charmap.exe
 Start-Sleep -Seconds 6
+# Put the two windows side by side, so a point in one is not under the other.
+$np = Get-Process notepad -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+$cm = Get-Process charmap -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
+if ($np) { $null = [Native.Win]::MoveWindow($np.MainWindowHandle, 520, 40, 480, 400, $true) }
+if ($cm) { $null = [Native.Win]::MoveWindow($cm.MainWindowHandle, 10, 40, 480, 430, $true) }
+Start-Sleep -Seconds 1
 
 $w = Step windows
 if ($w.Out -notmatch 'Notepad') { Bad "Notepad is not listed" }
@@ -90,6 +98,12 @@ if ($other -match '\[(-?\d+),(-?\d+) (\d+)x(\d+)\]') {
     $py = [int]$Matches[2] + [int]([int]$Matches[4] / 2)
 }
 Write-Host "a point in Character Map: $px,$py"
+$mine = ($w.Out -split "`n" | Where-Object { $_ -match '^window .*Notepad' } | Select-Object -First 1)
+if ($mine -match '\[(-?\d+),(-?\d+) (\d+)x(\d+)\]') {
+    $inX = $px -ge [int]$Matches[1] -and $px -lt ([int]$Matches[1] + [int]$Matches[3])
+    $inY = $py -ge [int]$Matches[2] -and $py -lt ([int]$Matches[2] + [int]$Matches[4])
+    if ($inX -and $inY) { Bad "test setup: the point is also inside Notepad" }
+}
 
 $r = Step act focus Notepad then type 'deskhawk 42'
 $r = Step see --window Notepad --scope all --max 60
@@ -113,6 +127,7 @@ $box = Find-Box
 if ($box -eq [IntPtr]::Zero) {
     Bad "the question box did not appear"
     if (-not $p.HasExited) { $p.Kill() }
+    Get-Content 'off1.out.txt', 'off1.err.txt' -ErrorAction SilentlyContinue | Write-Host
 }
 else {
     Write-Host "the question box is open"
