@@ -1,0 +1,32 @@
+[package]
+name = "deskhawk-fixture"
+description = "Two small test windows for DeskHawk's tests: one with known controls, one that only paints."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "deskhawk-fixture"
+path = "src/main.rs"
+
+# A window that paints everything itself: no controls for UI Automation.
+[[bin]]
+name = "deskhawk-canvas"
+path = "src/canvas.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The tests also drive the window through UI Automation, the way DeskHawk does.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Com", "Win32_UI_Accessibility"] }

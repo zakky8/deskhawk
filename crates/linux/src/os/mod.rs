@@ -1,0 +1,803 @@
+//! The Linux system behind the engine: AT-SPI over D-Bus for windows,
+//! reading, events and accessibility actions; X11 for the window manager's
+//! view of windows, real input, the guard and the screen.
+//!
+//! **Not run on Linux.** Everything in this folder compiles for Linux and
+//! has never talked to a real accessibility bus or X server. `TESTING.md`
+//! lists what to try.
+//!
+//! What a session allows:
+//!
+//! | | X11 | Wayland |
+//! |---|---|---|
+//! | windows, reading, events, accessibility actions | AT-SPI | AT-SPI |
+//! | window order, minimized, bring to front | window manager (EWMH) | no |
+//! | real mouse and keyboard input | XTEST | no: `Unsupported` |
+//! | the person's input, the stop key | XInput 2 raw events, key grab | no |
+//! | the screen's pixels | root window | no: `Unsupported` |
+//!
+//! On Wayland a client may not send input to other apps, see input meant
+//! for them, hold a key for itself or read the screen. The portals for it
+//! (RemoteDesktop, ScreenCast) are not built, so those operations return
+//! `Unsupported` and their capabilities are left out of the status.
+
+mod bus;
+mod checks;
+mod events;
+mod reader;
+mod x11;
+mod xwatch;
+
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use deskhawk_core::{Error, ErrorCode, MouseButton, Rect, Result, WindowInfo};
+
+use self::bus::{A11y, Args, Call, ObjectRef, Speed};
+use self::events::Events;
+use self::x11::X;
+use self::xwatch::Watch;
+use crate::engine::{lock, Hub};
+use crate::guard;
+use crate::roles::{
+    self, ActionWant, Ifaces, ROLE_PASSWORD_TEXT, STATE_ACTIVE, STATE_CHECKED, STATE_EXPANDED,
+    STATE_HORIZONTAL, STATE_ICONIFIED, STATE_PRESSED, STATE_SHOWING,
+};
+use crate::session::{self, SessionKind};
+use crate::system::{Caps, ElementOp, Handle, ReadOut, System};
+use crate::tree::NULL_PATH;
+use crate::winlog::{self, WindowIds};
+use crate::{Key, LinuxConfig};
+
+/// The whole of one window list may take this long.
+const LIST_DEADLINE: Duration = Duration::from_secs(2);
+/// The accessibility switch is asked again after this long.
+const ENABLED_FRESH: Duration = Duration::from_secs(1);
+/// Most apps and most top-level objects of one app taken into a list.
+const MAX_APPS: usize = 256;
+const MAX_FRAMES: usize = 64;
+/// Most named actions of one element looked at.
+const MAX_ACTIONS: i32 = 16;
+/// `Component.ScrollTo`: "anywhere", the least movement that shows it.
+const SCROLL_ANYWHERE: u32 = 6;
+/// How long `open` watches the opener for an early failure.
+const OPEN_WATCH: Duration = Duration::from_millis(800);
+
+/// What `NoAccess` says when the desktop's accessibility switch is off.
+/// The command sets the same `org.a11y.Status.IsEnabled` property this
+/// engine reads. The engine never runs it.
+const SWITCH_OFF: &str = "the desktop's accessibility switch is off, so apps do not publish their controls; turn it on with: \
+     busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true";
+
+/// A top-level object of an app, as AT-SPI describes it.
+#[derive(Clone, Debug)]
+struct Frame {
+    handle: Handle,
+    title: String,
+    app: String,
+    pid: u32,
+    rect: Rect,
+    states: u64,
+}
+
+/// What the last list learned about a window beyond its `WindowInfo`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Meta {
+    /// The window manager's window, where one was matched.
+    xid: Option<u32>,
+    /// Added to element positions to make them screen positions.
+    shift: (i32, i32),
+}
+
+pub struct LinuxSystem {
+    kind: SessionKind,
+    hub: Arc<Hub>,
+    a11y: A11y,
+    ids: Arc<Mutex<WindowIds>>,
+    x: Option<X>,
+    watch: Option<Watch>,
+    events: Option<Events>,
+    caps: Caps,
+    meta: Mutex<HashMap<u64, Meta>>,
+    /// Each app's windows from the last list, kept for an app that has
+    /// stopped answering so its windows do not seem to close.
+    last: Mutex<HashMap<String, Vec<Frame>>>,
+    /// The accessibility switch and when it was read.
+    enabled: Mutex<Option<(Instant, bool)>>,
+    /// The app of each tracked window, for when tracking ends.
+    tracked: Mutex<HashMap<u64, String>>,
+}
+
+impl LinuxSystem {
+    /// Connect to the accessibility bus and, in an X11 session, to the X
+    /// server; start the event thread and the guard. `Unsupported` when the
+    /// session has no accessibility bus.
+    pub fn start(cfg: &LinuxConfig, hub: Arc<Hub>) -> Result<Arc<LinuxSystem>> {
+        let hot = guard::hotkey_parts(&cfg.guard.stop_hotkey)?;
+        let var = |name: &str| std::env::var(name).ok();
+        let kind = session::detect_session(
+            var("XDG_SESSION_TYPE").as_deref(),
+            var("WAYLAND_DISPLAY").as_deref(),
+            var("DISPLAY").as_deref(),
+        );
+        let a11y = A11y::connect(Duration::from_millis(
+            cfg.read_deadline_ms.clamp(100, 30_000),
+        ))?;
+        let ids = Arc::new(Mutex::new(WindowIds::default()));
+
+        // Only a real X11 session gets the X side. In a Wayland session the
+        // X display is XWayland, which shows X11 apps only.
+        let x = if kind == SessionKind::X11 {
+            X::connect().ok()
+        } else {
+            None
+        };
+        let watch = x
+            .as_ref()
+            .and_then(|_| xwatch::start(Arc::clone(&hub), &cfg.guard, hot).ok());
+        let events = if cfg.track_events {
+            Events::start(a11y.address(), Arc::clone(&hub), Arc::clone(&ids)).ok()
+        } else {
+            None
+        };
+        let caps = Caps {
+            events: events.is_some(),
+            guard: watch.as_ref().is_some_and(|w| w.guard),
+            stop_key: watch.as_ref().is_some_and(|w| w.stop_key),
+            input: x.as_ref().is_some_and(X::has_xtest),
+            look: x.as_ref().is_some_and(X::can_capture),
+        };
+        crate::debug(|| {
+            format!(
+                "session {}, x11 {}, capabilities {caps:?}",
+                kind.name(),
+                x.is_some()
+            )
+        });
+        Ok(Arc::new(LinuxSystem {
+            kind,
+            hub,
+            a11y,
+            ids,
+            x,
+            watch,
+            events,
+            caps,
+            meta: Mutex::new(HashMap::new()),
+            last: Mutex::new(HashMap::new()),
+            enabled: Mutex::new(None),
+            tracked: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// The kind of session to give as the reason when there is no X side.
+    fn missing(&self) -> SessionKind {
+        match self.kind {
+            // An X11 session whose display did not accept a connection.
+            SessionKind::X11 => SessionKind::Unknown,
+            other => other,
+        }
+    }
+
+    /// The coordinates asked of apps. With an X connection: the screen's.
+    /// **On Wayland an app is not told where its window is on the screen,
+    /// so positions are asked, and reported, relative to the window**: a
+    /// window's own rectangle starts at 0,0 and every element's rectangle
+    /// is its place inside the window.
+    fn coord(&self) -> u32 {
+        if self.x.is_some() {
+            reader::COORD_SCREEN
+        } else {
+            reader::COORD_WINDOW
+        }
+    }
+
+    /// With the desktop's accessibility switch off, say what to turn on. A
+    /// switch that cannot be read is not taken as off.
+    fn require_enabled(&self) -> Result<()> {
+        let mut slot = lock(&self.enabled);
+        let on = match *slot {
+            Some((at, on)) if at.elapsed() < ENABLED_FRESH => on,
+            _ => {
+                let on = self.a11y.enabled().unwrap_or(true);
+                *slot = Some((Instant::now(), on));
+                on
+            }
+        };
+        if on {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorCode::NoAccess, SWITCH_OFF))
+        }
+    }
+
+    /// Every app's top-level objects that are windows.
+    fn frames(&self) -> Result<Vec<Frame>> {
+        let end = Instant::now() + LIST_DEADLINE;
+        let root = Handle::new(bus::REGISTRY_BUS, bus::ROOT_PATH);
+        let reply = self
+            .a11y
+            .call_patient(
+                Speed::Fast,
+                &Call::method(&root, bus::ACCESSIBLE, "GetChildren", Args::None),
+            )
+            .map_err(|_| Error::os("the accessibility registry did not answer"))?;
+        let apps = bus::handles(&Some(reply), MAX_APPS);
+
+        // Each app: its top-level objects and its name.
+        let mut calls = Vec::with_capacity(apps.len() * 2);
+        for app in &apps {
+            calls.push(Call::method(
+                app,
+                bus::ACCESSIBLE,
+                "GetChildren",
+                Args::None,
+            ));
+            calls.push(Call::get(app, bus::ACCESSIBLE, "Name"));
+        }
+        let replies = self.a11y.batch(Speed::Fast, &calls, end)?;
+        let buses: Vec<&str> = apps.iter().map(|app| app.bus.as_str()).collect();
+        let pids = self.a11y.pids(&buses, end)?;
+        let mut names: Vec<String> = Vec::with_capacity(apps.len());
+        let mut candidates: Vec<(Handle, usize)> = Vec::new();
+        for (i, two) in replies.chunks(2).enumerate() {
+            names.push(
+                two.get(1)
+                    .and_then(bus::property::<String>)
+                    .unwrap_or_default(),
+            );
+            let Some(kids) = two.first() else { continue };
+            candidates.extend(
+                bus::handles(kids, MAX_FRAMES)
+                    .into_iter()
+                    .filter(|h| h.path != NULL_PATH)
+                    .map(|h| (h, i)),
+            );
+        }
+
+        // Each top-level object: role, title, states, rectangle.
+        let coord = self.coord();
+        let mut calls = Vec::with_capacity(candidates.len() * 4);
+        for (object, _) in &candidates {
+            calls.push(Call::method(object, bus::ACCESSIBLE, "GetRole", Args::None));
+            calls.push(Call::get(object, bus::ACCESSIBLE, "Name"));
+            calls.push(Call::method(
+                object,
+                bus::ACCESSIBLE,
+                "GetState",
+                Args::None,
+            ));
+            calls.push(Call::method(
+                object,
+                bus::COMPONENT,
+                "GetExtents",
+                Args::U32(coord),
+            ));
+        }
+        let replies = self.a11y.batch(Speed::Fast, &calls, end)?;
+        let mut frames: Vec<Frame> = Vec::new();
+        for ((object, app), four) in candidates.iter().zip(replies.chunks(4)) {
+            let [role, name, states, extents] = four else {
+                continue;
+            };
+            let Some(role) = bus::body::<u32>(role) else {
+                continue;
+            };
+            if !roles::is_window_role(role) {
+                continue;
+            }
+            frames.push(Frame {
+                handle: object.clone(),
+                title: bus::property::<String>(name).unwrap_or_default(),
+                app: names.get(*app).cloned().unwrap_or_default(),
+                pid: pids.get(*app).copied().unwrap_or(0),
+                rect: reader::rect_of(extents).unwrap_or_default(),
+                states: roles::states_from_wire(&bus::body::<Vec<u32>>(states).unwrap_or_default()),
+            });
+        }
+
+        // An app that is not answering keeps the windows it had.
+        let mut last = lock(&self.last);
+        for bus in &buses {
+            if self.a11y.penalised(bus) {
+                frames.retain(|f| f.handle.bus != *bus);
+                frames.extend(last.get(*bus).into_iter().flatten().cloned());
+            }
+        }
+        last.clear();
+        for frame in &frames {
+            last.entry(frame.handle.bus.clone())
+                .or_default()
+                .push(frame.clone());
+        }
+        Ok(frames)
+    }
+
+    fn states(&self, object: &Handle) -> Result<u64> {
+        let reply = self.a11y.call(
+            Speed::Fast,
+            &Call::method(object, bus::ACCESSIBLE, "GetState", Args::None),
+        )?;
+        Ok(roles::states_from_wire(
+            &bus::body::<Vec<u32>>(&Some(reply)).unwrap_or_default(),
+        ))
+    }
+
+    fn ifaces(&self, object: &Handle) -> Result<Ifaces> {
+        let reply = self.a11y.call(
+            Speed::Fast,
+            &Call::method(object, bus::ACCESSIBLE, "GetInterfaces", Args::None),
+        )?;
+        let names: Vec<String> = bus::body(&Some(reply)).unwrap_or_default();
+        Ok(Ifaces::from_names(names.iter().map(String::as_str)))
+    }
+
+    /// A call that does something and answers true when it did. The app is
+    /// given the read deadline for it and is not set aside when it takes
+    /// longer: an action that opens a dialog may answer only when the
+    /// dialog closes.
+    fn ask(&self, call: &Call<'_>, refusal: &str) -> Result<()> {
+        let reply = self.a11y.call_patient(Speed::Slow, call)?;
+        match bus::body::<bool>(&Some(reply)) {
+            Some(false) => Err(Error::refused(refusal)),
+            // True, or an app that answers with nothing where a flag belongs.
+            _ => Ok(()),
+        }
+    }
+
+    /// Run one of the element's named actions.
+    fn do_action(&self, object: &Handle, want: ActionWant) -> Result<()> {
+        let none = || Error::refused("the element offers no action");
+        let reply = self
+            .a11y
+            .call(Speed::Fast, &Call::get(object, bus::ACTION, "NActions"))
+            .map_err(|e| match e.code {
+                ErrorCode::Refused => none(),
+                _ => e,
+            })?;
+        let count = bus::property::<i32>(&Some(reply))
+            .unwrap_or(0)
+            .clamp(0, MAX_ACTIONS);
+        if count == 0 {
+            return Err(none());
+        }
+        // The names are the toolkit's own words ("click", "press",
+        // "toggle", "expand or contract"), not the translated ones.
+        let calls: Vec<Call<'_>> = (0..count)
+            .map(|i| Call::method(object, bus::ACTION, "GetName", Args::I32(i)))
+            .collect();
+        let replies = self
+            .a11y
+            .batch(Speed::Fast, &calls, Instant::now() + LIST_DEADLINE)?;
+        let names: Vec<String> = replies
+            .iter()
+            .map(|r| bus::body::<String>(r).unwrap_or_default())
+            .collect();
+        let index = roles::pick_action(&names, want).ok_or_else(none)?;
+        self.ask(
+            &Call::method(object, bus::ACTION, "DoAction", Args::I32(index as i32)),
+            "the app answered that it did not do the action",
+        )
+    }
+
+    /// Put text into an entry field, or a number into a slider or spin box.
+    fn set(&self, object: &Handle, text: &str) -> Result<()> {
+        let ifaces = self.ifaces(object)?;
+        if ifaces.has(Ifaces::EDITABLE_TEXT) {
+            let call = Call::method(
+                object,
+                bus::EDITABLE_TEXT,
+                "SetTextContents",
+                Args::Text(text.to_string()),
+            );
+            return self.ask(&call, "the field did not take the text");
+        }
+        if ifaces.has(Ifaces::VALUE) {
+            let number: f64 = text
+                .trim()
+                .parse()
+                .map_err(|_| Error::invalid("this element takes a number"))?;
+            if !number.is_finite() {
+                return Err(Error::invalid("this element takes a number"));
+            }
+            self.a11y.call_patient(
+                Speed::Slow,
+                &Call::set_number(object, bus::VALUE, "CurrentValue", number),
+            )?;
+            return Ok(());
+        }
+        Err(Error::refused(
+            "the element takes neither text nor a number",
+        ))
+    }
+
+    /// Select an element: its parent is asked to select it; a radio button,
+    /// whose parent has no selection, is pressed instead.
+    fn select(&self, object: &Handle) -> Result<()> {
+        let parent = self
+            .a11y
+            .call(Speed::Fast, &Call::get(object, bus::ACCESSIBLE, "Parent"))?;
+        let parent = bus::property::<ObjectRef>(&Some(parent)).map(|p| bus::handle_of(&p));
+        if let Some(parent) = parent.filter(|p| p.path != NULL_PATH) {
+            if self.ifaces(&parent)?.has(Ifaces::SELECTION) {
+                let index = self.a11y.call(
+                    Speed::Fast,
+                    &Call::method(object, bus::ACCESSIBLE, "GetIndexInParent", Args::None),
+                )?;
+                let index = bus::body::<i32>(&Some(index))
+                    .filter(|i| *i >= 0)
+                    .ok_or_else(|| Error::os("the element did not tell its place in its parent"))?;
+                return self.ask(
+                    &Call::method(&parent, bus::SELECTION, "SelectChild", Args::I32(index)),
+                    "the app did not select the element",
+                );
+            }
+        }
+        self.do_action(object, ActionWant::Default)
+    }
+
+    /// Move a scroll bar by wheel notches through its Value interface.
+    fn scroll_bar(&self, object: &Handle, dx: i32, dy: i32) -> Result<()> {
+        let calls = [
+            Call::get(object, bus::VALUE, "CurrentValue"),
+            Call::get(object, bus::VALUE, "MinimumValue"),
+            Call::get(object, bus::VALUE, "MaximumValue"),
+            Call::get(object, bus::VALUE, "MinimumIncrement"),
+            Call::method(object, bus::ACCESSIBLE, "GetState", Args::None),
+        ];
+        let replies = self
+            .a11y
+            .batch(Speed::Fast, &calls, Instant::now() + LIST_DEADLINE)?;
+        let [current, min, max, step, states] = replies.as_slice() else {
+            return Err(Error::os("the scroll bar did not answer"));
+        };
+        let number = |reply: &Option<zbus::Message>| bus::property::<f64>(reply);
+        let (Some(current), Some(min), Some(max)) = (number(current), number(min), number(max))
+        else {
+            return Err(Error::refused("the element has no position to scroll"));
+        };
+        let horizontal =
+            roles::states_from_wire(&bus::body::<Vec<u32>>(states).unwrap_or_default())
+                & STATE_HORIZONTAL
+                != 0;
+        let notches = match (horizontal, dx, dy) {
+            (true, dx, dy) if dx != 0 || dy == 0 => dx,
+            (true, _, dy) => dy,
+            (false, dx, 0) => dx,
+            (false, _, dy) => dy,
+        };
+        let target = roles::scrolled_value(current, min, max, number(step).unwrap_or(0.0), notches);
+        if target == current {
+            return Ok(());
+        }
+        self.a11y.call_patient(
+            Speed::Slow,
+            &Call::set_number(object, bus::VALUE, "CurrentValue", target),
+        )?;
+        Ok(())
+    }
+
+    /// Asked before every input event: has the stop latch been set, or has
+    /// the person started to use the mouse or keyboard?
+    fn go_on(&self) -> Result<()> {
+        if self.hub.guard.stopped() {
+            let reason = self.hub.guard.stop_reason().unwrap_or_default();
+            return Err(Error::new(ErrorCode::Stopped, format!("stopped: {reason}")));
+        }
+        if self.caps.guard && self.hub.guard.paused() {
+            return Err(Error::new(
+                ErrorCode::Paused,
+                "the person started using the mouse or keyboard",
+            ));
+        }
+        Ok(())
+    }
+
+    fn input(&self) -> Result<&X> {
+        match &self.x {
+            Some(x) if x.has_xtest() => Ok(x),
+            _ => Err(Error::unsupported(self.why_no_input())),
+        }
+    }
+
+    fn display(&self) -> Result<&X> {
+        self.x
+            .as_ref()
+            .ok_or_else(|| Error::unsupported(session::no_look_reason(self.missing())))
+    }
+}
+
+impl System for LinuxSystem {
+    fn caps(&self) -> Caps {
+        self.caps
+    }
+
+    fn list_windows(&self) -> Result<Vec<WindowInfo>> {
+        self.require_enabled()?;
+        let frames = self.frames()?;
+        // On X11 the window manager tells the order and what is minimized.
+        let xlist = self.x.as_ref().and_then(|x| x.list().ok());
+        let matches: Vec<Option<usize>> = match &xlist {
+            Some(xlist) => {
+                let keys: Vec<(u32, &str)> =
+                    frames.iter().map(|f| (f.pid, f.title.as_str())).collect();
+                winlog::match_frames(&keys, &xlist.wins)
+            }
+            None => vec![None; frames.len()],
+        };
+        let active_by_x = xlist.as_ref().filter(|l| l.active != 0).and_then(|l| {
+            let at = l.wins.iter().position(|w| w.xid == l.active)?;
+            matches.iter().position(|m| *m == Some(at))
+        });
+
+        let mut ids = lock(&self.ids);
+        let mut meta: HashMap<u64, Meta> = HashMap::new();
+        // (matched or not, place in the window manager's order, focused last or first, place in the registry)
+        let mut out: Vec<((u8, usize, u8, usize), WindowInfo)> = Vec::new();
+        for (i, frame) in frames.iter().enumerate() {
+            let xwin = matches[i].and_then(|j| xlist.as_ref().and_then(|l| l.wins.get(j)));
+            // An object an app keeps around unshown is not a window on screen.
+            if xwin.is_none()
+                && frame.states & (STATE_SHOWING | STATE_ACTIVE | STATE_ICONIFIED) == 0
+            {
+                continue;
+            }
+            let id = ids.id_for(&frame.handle);
+            let focused = match active_by_x {
+                Some(active) => active == i,
+                None => frame.states & STATE_ACTIVE != 0,
+            };
+            let info = WindowInfo {
+                id,
+                title: frame.title.clone(),
+                app: frame.app.clone(),
+                pid: frame.pid,
+                rect: xwin.map_or(frame.rect, |x| x.rect),
+                focused,
+                minimized: xwin.map_or(frame.states & STATE_ICONIFIED != 0, |x| x.hidden),
+                accessible: true,
+            };
+            meta.insert(
+                id,
+                Meta {
+                    xid: xwin.map(|x| x.xid),
+                    shift: winlog::origin_shift(frame.rect, xwin.map(|x| x.rect)),
+                },
+            );
+            let order = match matches[i] {
+                Some(place) => (0, place, 0, i),
+                None => (1, 0, u8::from(!focused), i),
+            };
+            out.push((order, info));
+        }
+        out.sort_by_key(|(order, _)| *order);
+        let mut list: Vec<WindowInfo> = out.into_iter().map(|(_, info)| info).collect();
+        // One window has the focus, at most.
+        let mut seen = false;
+        for info in &mut list {
+            info.focused &= !seen;
+            seen |= info.focused;
+        }
+        ids.retain(&list.iter().map(|w| w.id).collect());
+        *lock(&self.meta) = meta;
+        Ok(list)
+    }
+
+    fn read_window(&self, id: u64, deadline: Duration) -> Result<ReadOut> {
+        self.require_enabled()?;
+        let frame = lock(&self.ids)
+            .handle(id)
+            .ok_or_else(|| Error::stale("the window is gone"))?;
+        let shift = lock(&self.meta).get(&id).map_or((0, 0), |m| m.shift);
+        reader::read(&self.a11y, &frame, self.coord(), shift, deadline)
+    }
+
+    fn element_op(&self, handle: &Handle, op: &ElementOp) -> Result<()> {
+        match op {
+            ElementOp::Invoke => self.do_action(handle, ActionWant::Default),
+            ElementOp::Set(text) => self.set(handle, text),
+            ElementOp::Toggle(to) => {
+                if let Some(to) = to {
+                    let on = self.states(handle)? & (STATE_CHECKED | STATE_PRESSED) != 0;
+                    if on == *to {
+                        return Ok(());
+                    }
+                }
+                self.do_action(handle, ActionWant::Toggle)
+            }
+            ElementOp::Select => self.select(handle),
+            ElementOp::Expand(open) => {
+                if (self.states(handle)? & STATE_EXPANDED != 0) == *open {
+                    return Ok(());
+                }
+                self.do_action(
+                    handle,
+                    if *open {
+                        ActionWant::Open
+                    } else {
+                        ActionWant::Close
+                    },
+                )
+            }
+            ElementOp::Scroll(dx, dy) => self.scroll_bar(handle, *dx, *dy),
+            ElementOp::Focus => self.ask(
+                &Call::method(handle, bus::COMPONENT, "GrabFocus", Args::None),
+                "the element did not take the keyboard focus",
+            ),
+            ElementOp::IntoView => {
+                // The answer does not matter: the element's place is read afterwards.
+                self.a11y
+                    .call(
+                        Speed::Fast,
+                        &Call::method(
+                            handle,
+                            bus::COMPONENT,
+                            "ScrollTo",
+                            Args::U32(SCROLL_ANYWHERE),
+                        ),
+                    )
+                    .map(|_| ())
+            }
+        }
+    }
+
+    fn element_rect(&self, window: u64, handle: &Handle) -> Result<Rect> {
+        let reply = self.a11y.call(
+            Speed::Fast,
+            &Call::method(
+                handle,
+                bus::COMPONENT,
+                "GetExtents",
+                Args::U32(self.coord()),
+            ),
+        )?;
+        let rect = reader::rect_of(&Some(reply))
+            .ok_or_else(|| Error::os("the element did not tell its rectangle"))?;
+        let shift = lock(&self.meta).get(&window).map_or((0, 0), |m| m.shift);
+        Ok(Rect::new(
+            rect.x.saturating_add(shift.0),
+            rect.y.saturating_add(shift.1),
+            rect.w,
+            rect.h,
+        ))
+    }
+
+    fn focus_is_password(&self) -> Option<bool> {
+        // Known only through focus events; with none seen, nobody can say.
+        let focused = self.events.as_ref()?.focus()?;
+        let reply = self
+            .a11y
+            .call(
+                Speed::Fast,
+                &Call::method(&focused, bus::ACCESSIBLE, "GetRole", Args::None),
+            )
+            .ok()?;
+        bus::body::<u32>(&Some(reply)).map(|role| role == ROLE_PASSWORD_TEXT)
+    }
+
+    fn activate(&self, id: u64) -> Result<()> {
+        let Some(x) = &self.x else {
+            return Err(Error::unsupported(match self.kind {
+                SessionKind::Wayland => {
+                    "a Wayland client cannot bring another app's window to the front; that goes with real input through the RemoteDesktop portal, and that route is not built"
+                }
+                _ => "there is no X11 display, so a window cannot be brought to the front",
+            }));
+        };
+        let xid = lock(&self.meta).get(&id).and_then(|m| m.xid);
+        let Some(xid) = xid else {
+            return Err(Error::refused("the window manager's window for this window was not found, so it cannot be brought to the front"));
+        };
+        x.activate(xid)?;
+        self.hub.windows_dirty();
+        Ok(())
+    }
+
+    fn why_no_input(&self) -> String {
+        match &self.x {
+            Some(_) => "this step needs real mouse or keyboard input, and the X server has no XTEST extension to send it with".to_string(),
+            None => session::no_input_reason(self.missing()).to_string(),
+        }
+    }
+
+    fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<()> {
+        self.input()?.click(x, y, button, count, &|| self.go_on())
+    }
+
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()> {
+        self.input()?.scroll(x, y, dx, dy, &|| self.go_on())
+    }
+
+    fn type_text(&self, text: &str) -> Result<()> {
+        self.input()?.type_text(text, &|| self.go_on())
+    }
+
+    fn press(&self, keys: &[Key]) -> Result<()> {
+        self.input()?.press(keys, &|| self.go_on())
+    }
+
+    fn screen(&self) -> Result<Rect> {
+        let x = self.display()?;
+        if !x.can_capture() {
+            return Err(Error::unsupported(
+                "the screen's pixel layout is not one this build can read",
+            ));
+        }
+        x.screen()
+    }
+
+    fn capture(&self, rect: Rect) -> Result<Vec<u8>> {
+        self.display()?.capture(rect)
+    }
+
+    /// The desktop's opener, started directly with the target as its one
+    /// argument. No shell is involved.
+    fn open(&self, target: &str) -> Result<()> {
+        let target = session::clean_target(target)?;
+        let mut child = Command::new("xdg-open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    Error::unsupported("xdg-open is not installed, so nothing can be opened")
+                }
+                _ => Error::os("xdg-open could not be started"),
+            })?;
+        // xdg-open ends at once with a code when it cannot open the target.
+        let started = Instant::now();
+        while started.elapsed() < OPEN_WATCH {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    let code = status
+                        .code()
+                        .map_or_else(|| "a signal".to_string(), |c| format!("code {c}"));
+                    return Err(Error::refused(format!(
+                        "xdg-open could not open the target (it ended with {code})"
+                    )));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        // Still running: it waits for the app it started. Collect it when
+        // it ends so it does not stay behind as a zombie.
+        let _ = std::thread::Builder::new()
+            .name("deskhawk-open".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+        Ok(())
+    }
+
+    fn track(&self, id: u64) {
+        let Some(events) = &self.events else { return };
+        let Some(frame) = lock(&self.ids).handle(id) else {
+            return;
+        };
+        if lock(&self.tracked).insert(id, frame.bus.clone()).is_none() {
+            events.track(&frame.bus);
+        }
+    }
+
+    fn untrack(&self, id: u64) {
+        let Some(events) = &self.events else { return };
+        if let Some(bus) = lock(&self.tracked).remove(&id) {
+            events.untrack(&bus);
+        }
+    }
+
+    fn shutdown(&self) {
+        if let Some(events) = &self.events {
+            events.shutdown();
+        }
+        if let (Some(watch), Some(x)) = (&self.watch, &self.x) {
+            watch.shutdown(x);
+        }
+    }
+}

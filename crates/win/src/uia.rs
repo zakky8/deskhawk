@@ -1,0 +1,532 @@
+//! UI Automation: the bulk read of one window and the pattern calls.
+//!
+//! Everything in this file runs on a pool worker (see `pool.rs`), inside the
+//! multithreaded apartment.
+
+use std::time::Instant;
+
+use deskhawk_core::{Error, ErrorCode, Rect, Result};
+use deskhawk_scene::scene::RawNode;
+use windows::core::{Interface, BSTR};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HWND};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
+use windows::Win32::System::Ole::SafeArrayDestroy;
+use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
+use windows::Win32::UI::Accessibility::*;
+
+use crate::pool::{Mta, Uia};
+
+/// A read stops here and is marked truncated.
+pub(crate) const MAX_ELEMENTS: usize = 5000;
+/// Longest name kept, in UTF-16 units. Longer names are cut.
+const MAX_NAME: usize = 1024;
+/// Longest value kept, in UTF-16 units. Longer values are cut.
+const MAX_VALUE: usize = 4096;
+
+/// What one bulk read returns: nodes in document order and, beside each,
+/// the live element it came from so it can be acted on later.
+pub(crate) struct ReadOut {
+    pub nodes: Vec<RawNode>,
+    pub handles: Vec<Mta<IUIAutomationElement>>,
+    pub truncated: bool,
+    pub ms: f64,
+}
+
+/// Turn a COM error into the engine's error.
+pub(crate) fn map_err(what: &str, e: &windows::core::Error) -> Error {
+    let code = e.code().0 as u32;
+    if code == UIA_E_ELEMENTNOTAVAILABLE {
+        Error::new(ErrorCode::StaleRef, format!("{what}: the element is gone"))
+    } else if code == UIA_E_TIMEOUT {
+        Error::timeout(format!("{what}: the app did not answer"))
+    } else if code == E_ACCESSDENIED.0 as u32 {
+        Error::new(ErrorCode::NoAccess, format!("{what}: access denied"))
+    } else if code == UIA_E_ELEMENTNOTENABLED {
+        Error::refused(format!("{what}: the element is disabled"))
+    } else if code == UIA_E_NOTSUPPORTED || code == UIA_E_INVALIDOPERATION {
+        Error::refused(format!("{what}: the element does not support this"))
+    } else {
+        Error::os(format!("{what}: error 0x{code:08X}"))
+    }
+}
+
+/// Create the automation object and the cache request for bulk reads.
+/// `read_deadline_ms` bounds how long UI Automation itself waits for an app,
+/// so a worker stuck in a hung app comes back.
+pub(crate) fn create(read_deadline_ms: u64) -> Result<Uia> {
+    // SAFETY: COM is initialised on this thread (the pool does it); the
+    // calls below only pass valid interface pointers and constants.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| map_err("create UI Automation", &e))?;
+        if let Ok(a2) = automation.cast::<IUIAutomation2>() {
+            let transaction = (read_deadline_ms.saturating_mul(2)).clamp(3_000, 20_000) as u32;
+            let connection = read_deadline_ms.clamp(1_000, 2_000) as u32;
+            let _ = a2.SetTransactionTimeout(transaction);
+            let _ = a2.SetConnectionTimeout(connection);
+        }
+        let cache = automation
+            .CreateCacheRequest()
+            .map_err(|e| map_err("cache request", &e))?;
+        for property in [
+            UIA_RuntimeIdPropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_NamePropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_HasKeyboardFocusPropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_ClassNamePropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_ValueValuePropertyId,
+            UIA_ValueIsReadOnlyPropertyId,
+            UIA_RangeValueValuePropertyId,
+            UIA_ToggleToggleStatePropertyId,
+            UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            UIA_SelectionItemIsSelectedPropertyId,
+            UIA_IsInvokePatternAvailablePropertyId,
+            UIA_IsValuePatternAvailablePropertyId,
+            UIA_IsRangeValuePatternAvailablePropertyId,
+            UIA_IsTogglePatternAvailablePropertyId,
+            UIA_IsExpandCollapsePatternAvailablePropertyId,
+            UIA_IsSelectionItemPatternAvailablePropertyId,
+            UIA_IsScrollPatternAvailablePropertyId,
+        ] {
+            cache
+                .AddProperty(property)
+                .map_err(|e| map_err("cache request", &e))?;
+        }
+        let control_view = automation
+            .ControlViewCondition()
+            .map_err(|e| map_err("control view", &e))?;
+        cache
+            .SetTreeFilter(&control_view)
+            .map_err(|e| map_err("cache request", &e))?;
+        cache
+            .SetTreeScope(TreeScope_Subtree)
+            .map_err(|e| map_err("cache request", &e))?;
+        cache
+            .SetAutomationElementMode(AutomationElementMode_Full)
+            .map_err(|e| map_err("cache request", &e))?;
+        Ok(Uia { automation, cache })
+    }
+}
+
+/// Read a whole window in one cross-process request and walk the cached
+/// result. Stops at [`MAX_ELEMENTS`].
+pub(crate) fn read_window(uia: &Uia, hwnd: HWND) -> Result<ReadOut> {
+    let started = Instant::now();
+    // SAFETY: valid interface pointers; `hwnd` is only a handle value, a
+    // dead one makes the call fail cleanly.
+    let root = unsafe { uia.automation.ElementFromHandleBuildCache(hwnd, &uia.cache) }
+        .map_err(|e| map_err("read window", &e))?;
+    let fetched = started.elapsed();
+
+    let mut nodes = Vec::with_capacity(256);
+    let mut handles = Vec::with_capacity(256);
+    let mut truncated = false;
+    let mut stack: Vec<(IUIAutomationElement, u16)> = vec![(root, 0)];
+    while let Some((element, depth)) = stack.pop() {
+        if nodes.len() >= MAX_ELEMENTS {
+            truncated = true;
+            break;
+        }
+        // SAFETY: `element` carries the cache built above; only cached
+        // properties are read, which never leaves this process.
+        nodes.push(unsafe { read_node(&element, depth) });
+        // SAFETY: as above; a leaf has no cached children and returns an error.
+        unsafe {
+            if let Ok(children) = element.GetCachedChildren() {
+                let count = children.Length().unwrap_or(0);
+                for i in (0..count).rev() {
+                    if let Ok(child) = children.GetElement(i) {
+                        stack.push((child, depth.saturating_add(1)));
+                    }
+                }
+            }
+        }
+        handles.push(Mta(element));
+    }
+    crate::debug(|| {
+        let total = started.elapsed();
+        format!(
+            "read: {} elements, app answered in {:.1} ms, walk {:.1} ms",
+            nodes.len(),
+            fetched.as_secs_f64() * 1000.0,
+            (total - fetched).as_secs_f64() * 1000.0
+        )
+    });
+    Ok(ReadOut {
+        nodes,
+        handles,
+        truncated,
+        ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+fn text(b: windows::core::Result<BSTR>, max: usize) -> String {
+    match b {
+        Ok(b) => {
+            let units: &[u16] = &b;
+            if units.len() > max {
+                let mut s = String::from_utf16_lossy(&units[..max]);
+                s.push('…');
+                s
+            } else {
+                String::from_utf16_lossy(units)
+            }
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// A cached property as a VARIANT; `None` when the provider has none.
+unsafe fn cached(element: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<VARIANT> {
+    // SAFETY: the caller guarantees `element` has a cache with this property.
+    unsafe { element.GetCachedPropertyValue(property).ok() }
+}
+
+unsafe fn cached_bool(element: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> bool {
+    // SAFETY: the union field read matches the checked variant type.
+    unsafe {
+        match cached(element, property) {
+            Some(v) if v.vt() == VT_BOOL => v.Anonymous.Anonymous.Anonymous.boolVal.0 != 0,
+            _ => false,
+        }
+    }
+}
+
+unsafe fn cached_i32(element: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<i32> {
+    // SAFETY: the union field read matches the checked variant type.
+    unsafe {
+        match cached(element, property) {
+            Some(v) if v.vt() == VT_I4 => Some(v.Anonymous.Anonymous.Anonymous.lVal),
+            _ => None,
+        }
+    }
+}
+
+unsafe fn cached_string(
+    element: &IUIAutomationElement,
+    property: UIA_PROPERTY_ID,
+    max: usize,
+) -> Option<String> {
+    // SAFETY: the union field read matches the checked variant type; the
+    // BSTR stays owned by the VARIANT, which frees it when dropped.
+    unsafe {
+        match cached(element, property) {
+            Some(v) if v.vt() == VT_BSTR => {
+                let b: &BSTR = &v.Anonymous.Anonymous.Anonymous.bstrVal;
+                let units: &[u16] = b;
+                if units.len() > max {
+                    let mut s = String::from_utf16_lossy(&units[..max]);
+                    s.push('…');
+                    Some(s)
+                } else {
+                    Some(String::from_utf16_lossy(units))
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Copy the 32-bit integers out of a one-dimensional SAFEARRAY.
+unsafe fn i32_array(array: *const SAFEARRAY) -> Vec<i32> {
+    if array.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `array` is a valid SAFEARRAY from UI Automation; its data is
+    // `cElements` 4-byte integers when it has one dimension of 4-byte elements.
+    unsafe {
+        let a = &*array;
+        if a.cDims != 1 || a.cbElements != 4 || a.pvData.is_null() {
+            return Vec::new();
+        }
+        let len = a.rgsabound[0].cElements as usize;
+        if len > 64 {
+            return Vec::new();
+        }
+        std::slice::from_raw_parts(a.pvData as *const i32, len).to_vec()
+    }
+}
+
+unsafe fn runtime_id(element: &IUIAutomationElement) -> Vec<i32> {
+    // SAFETY: the variant type is checked before the array pointer is read;
+    // the array from GetRuntimeId is owned here and destroyed after copying.
+    unsafe {
+        if let Some(v) = cached(element, UIA_RuntimeIdPropertyId) {
+            if v.vt().0 == (VT_ARRAY.0 | VT_I4.0) {
+                return i32_array(v.Anonymous.Anonymous.Anonymous.parray);
+            }
+        }
+        match element.GetRuntimeId() {
+            Ok(array) if !array.is_null() => {
+                let ids = i32_array(array);
+                let _ = SafeArrayDestroy(array);
+                ids
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One element from its cache. Never calls into the other process, except
+/// for the runtime id of providers that did not cache it.
+unsafe fn read_node(element: &IUIAutomationElement, depth: u16) -> RawNode {
+    // SAFETY: the caller guarantees the element carries the bulk cache.
+    unsafe {
+        let password = password_or_unknown(element.CachedIsPassword());
+        let can_value = cached_bool(element, UIA_IsValuePatternAvailablePropertyId);
+        let can_range = cached_bool(element, UIA_IsRangeValuePatternAvailablePropertyId);
+        let can_toggle = cached_bool(element, UIA_IsTogglePatternAvailablePropertyId);
+        let can_expand = cached_bool(element, UIA_IsExpandCollapsePatternAvailablePropertyId);
+        let can_select = cached_bool(element, UIA_IsSelectionItemPatternAvailablePropertyId);
+
+        // The value of a password element is never copied out of the cache.
+        let value = if password {
+            None
+        } else if can_value {
+            Some(cached_string(element, UIA_ValueValuePropertyId, MAX_VALUE).unwrap_or_default())
+        } else if can_range {
+            match cached(element, UIA_RangeValueValuePropertyId) {
+                Some(v) if v.vt() == VT_R8 => {
+                    let number = v.Anonymous.Anonymous.Anonymous.dblVal;
+                    Some(if number.fract() == 0.0 && number.abs() < 1e15 {
+                        format!("{}", number as i64)
+                    } else {
+                        format!("{number}")
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let read_only = can_value && cached_bool(element, UIA_ValueIsReadOnlyPropertyId);
+        let rect = element
+            .CachedBoundingRectangle()
+            .map(|r| Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+            .unwrap_or_default();
+
+        RawNode {
+            runtime_id: runtime_id(element),
+            control_type: element.CachedControlType().map(|c| c.0).unwrap_or(0),
+            name: text(element.CachedName(), MAX_NAME),
+            value,
+            rect,
+            depth,
+            enabled: element
+                .CachedIsEnabled()
+                .map(|b| b.as_bool())
+                .unwrap_or(false),
+            focused: element
+                .CachedHasKeyboardFocus()
+                .map(|b| b.as_bool())
+                .unwrap_or(false),
+            offscreen: element
+                .CachedIsOffscreen()
+                .map(|b| b.as_bool())
+                .unwrap_or(false),
+            password,
+            aid: text(element.CachedAutomationId(), 256),
+            class_name: text(element.CachedClassName(), 256),
+            toggle: if can_toggle {
+                cached_i32(element, UIA_ToggleToggleStatePropertyId)
+            } else {
+                None
+            },
+            expand: if can_expand {
+                cached_i32(element, UIA_ExpandCollapseExpandCollapseStatePropertyId)
+            } else {
+                None
+            },
+            selected: if can_select {
+                Some(cached_bool(element, UIA_SelectionItemIsSelectedPropertyId))
+            } else {
+                None
+            },
+            can_invoke: cached_bool(element, UIA_IsInvokePatternAvailablePropertyId),
+            can_set: can_value && !read_only,
+            can_toggle,
+            can_expand,
+            can_select,
+            can_scroll: cached_bool(element, UIA_IsScrollPatternAvailablePropertyId),
+        }
+    }
+}
+
+// ------------------------------------------------------------ pattern calls
+
+fn pattern<T: Interface>(
+    element: &IUIAutomationElement,
+    id: UIA_PATTERN_ID,
+    action: &str,
+) -> Result<T> {
+    // SAFETY: a live element; the call fails cleanly when the element is
+    // gone or lacks the pattern.
+    unsafe { element.GetCurrentPatternAs::<T>(id) }.map_err(|e| {
+        let mapped = map_err(action, &e);
+        if mapped.code == ErrorCode::Os {
+            Error::refused(format!("the element has no {action} action"))
+        } else {
+            mapped
+        }
+    })
+}
+
+pub(crate) fn invoke(element: &IUIAutomationElement) -> Result<()> {
+    let p: IUIAutomationInvokePattern = pattern(element, UIA_InvokePatternId, "invoke")?;
+    // SAFETY: a live pattern object.
+    unsafe { p.Invoke() }.map_err(|e| map_err("invoke", &e))
+}
+
+pub(crate) fn set_value(element: &IUIAutomationElement, text: &str) -> Result<()> {
+    let p: IUIAutomationValuePattern = pattern(element, UIA_ValuePatternId, "set")?;
+    // SAFETY: a live pattern object and an owned BSTR.
+    unsafe { p.SetValue(&BSTR::from(text)) }.map_err(|e| map_err("set", &e))
+}
+
+/// Toggle once, or with `to` toggle until the state matches (three tries).
+pub(crate) fn toggle(element: &IUIAutomationElement, to: Option<bool>) -> Result<()> {
+    let p: IUIAutomationTogglePattern = pattern(element, UIA_TogglePatternId, "toggle")?;
+    // SAFETY: a live pattern object.
+    unsafe {
+        let Some(want) = to else {
+            return p.Toggle().map_err(|e| map_err("toggle", &e));
+        };
+        let want = if want {
+            ToggleState_On
+        } else {
+            ToggleState_Off
+        };
+        for _ in 0..3 {
+            if p.CurrentToggleState().map_err(|e| map_err("toggle", &e))? == want {
+                return Ok(());
+            }
+            p.Toggle().map_err(|e| map_err("toggle", &e))?;
+        }
+        if p.CurrentToggleState().map_err(|e| map_err("toggle", &e))? == want {
+            Ok(())
+        } else {
+            Err(Error::refused(
+                "toggle: the control did not reach the wanted state in three tries",
+            ))
+        }
+    }
+}
+
+pub(crate) fn select(element: &IUIAutomationElement) -> Result<()> {
+    let p: IUIAutomationSelectionItemPattern =
+        pattern(element, UIA_SelectionItemPatternId, "select")?;
+    // SAFETY: a live pattern object.
+    unsafe { p.Select() }.map_err(|e| map_err("select", &e))
+}
+
+pub(crate) fn expand(element: &IUIAutomationElement, open: bool) -> Result<()> {
+    let p: IUIAutomationExpandCollapsePattern =
+        pattern(element, UIA_ExpandCollapsePatternId, "expand")?;
+    // SAFETY: a live pattern object.
+    unsafe {
+        if open {
+            p.Expand()
+        } else {
+            p.Collapse()
+        }
+    }
+    .map_err(|e| map_err(if open { "expand" } else { "collapse" }, &e))
+}
+
+/// Scroll by wheel notches through the scroll pattern: three small steps per notch.
+pub(crate) fn scroll(element: &IUIAutomationElement, dx: i32, dy: i32) -> Result<()> {
+    let p: IUIAutomationScrollPattern = pattern(element, UIA_ScrollPatternId, "scroll")?;
+    let amount = |n: i32| {
+        if n > 0 {
+            ScrollAmount_SmallIncrement
+        } else if n < 0 {
+            ScrollAmount_SmallDecrement
+        } else {
+            ScrollAmount_NoAmount
+        }
+    };
+    let steps = (dx.unsigned_abs().max(dy.unsigned_abs()) as usize * 3).min(90);
+    let (mut left_x, mut left_y) = (
+        dx.unsigned_abs() as usize * 3,
+        dy.unsigned_abs() as usize * 3,
+    );
+    for _ in 0..steps {
+        let h = if left_x > 0 {
+            amount(dx)
+        } else {
+            ScrollAmount_NoAmount
+        };
+        let v = if left_y > 0 {
+            amount(dy)
+        } else {
+            ScrollAmount_NoAmount
+        };
+        left_x = left_x.saturating_sub(1);
+        left_y = left_y.saturating_sub(1);
+        // SAFETY: a live pattern object.
+        unsafe { p.Scroll(h, v) }.map_err(|e| map_err("scroll", &e))?;
+    }
+    Ok(())
+}
+
+/// Scroll the element into view when it can do that. Not being able to is fine.
+pub(crate) fn scroll_into_view(element: &IUIAutomationElement) {
+    // SAFETY: a live element; failures are ignored on purpose.
+    unsafe {
+        if let Ok(p) =
+            element.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+        {
+            let _ = p.ScrollIntoView();
+        }
+    }
+}
+
+pub(crate) fn set_focus(element: &IUIAutomationElement) -> Result<()> {
+    // SAFETY: a live element.
+    unsafe { element.SetFocus() }.map_err(|e| map_err("focus", &e))
+}
+
+/// The element's rectangle right now, asked from the app.
+pub(crate) fn current_rect(element: &IUIAutomationElement) -> Result<Rect> {
+    // SAFETY: a live element.
+    let r = unsafe { element.CurrentBoundingRectangle() }.map_err(|e| map_err("rectangle", &e))?;
+    Ok(Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
+
+/// Is the element that has keyboard focus a password field?
+pub(crate) fn focused_is_password(uia: &Uia) -> Result<bool> {
+    // SAFETY: valid interface pointers.
+    unsafe {
+        let focused = uia
+            .automation
+            .GetFocusedElement()
+            .map_err(|e| map_err("focused element", &e))?;
+        Ok(password_or_unknown(focused.CurrentIsPassword()))
+    }
+}
+
+/// The IsPassword property as read. A read that failed counts as a password
+/// field, so its value is never read or echoed.
+fn password_or_unknown(read: windows::core::Result<windows::core::BOOL>) -> bool {
+    read.map(|b| b.as_bool()).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn a_failed_password_read_counts_as_a_password() {
+        assert!(password_or_unknown(Err(windows::core::Error::from(E_FAIL))));
+        assert!(password_or_unknown(Ok(BOOL(1))));
+        assert!(!password_or_unknown(Ok(BOOL(0))));
+    }
+}

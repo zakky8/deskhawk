@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to this project are recorded in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). No version has been released yet.
+
+## [0.1.0] - Unreleased
+
+### Added
+
+- `deskhawk` command line: `see`, `windows`, `find`, `look`, `act`, `wait`, `status`, `stop`, `resume`, `serve`, `skill`, `bench` and `pilot`, with text or JSON output and fixed exit codes.
+- Engine host: one per desktop session, started by the first command, reached over a per-user named pipe on Windows and a Unix domain socket on macOS and Linux. It refuses to run as administrator or root.
+- Timeline of screen changes, with a separate position for each caller name, so every reply starts with what changed since that caller last looked.
+- `act` with up to 32 steps per call and an effect for each step: `confirmed`, `no_change`, `unverified`, `refused`, `failed` or `skipped`.
+- Windows backend over UI Automation and WinEvents, tested on one Windows 11 PC.
+- Picture items on Windows: a window with no controls is read from its live picture, with text recognition and colour reading on the PC. Refs `pN`, state word `pixels`; items can be clicked, scrolled and typed into.
+- `see --colors`: each element line's fill and text colour.
+- `look --out FILE.png`: saves a PNG, and replaces an existing file only with `--force`.
+- Safety controls: the stop key `Ctrl+Alt+Shift+X`, a stop that is written to disk and reaches every engine host of the user, resume only through a Yes/No box for the person at the PC, refusal of real input while the person uses the mouse or keyboard, at most 10,000 characters per `type` step, an `open` step that refuses network paths, most URL schemes and scripts, password values never read, and a local audit log.
+- Skill file for agents, printed or installed with `deskhawk skill`.
+- macOS backend, built into `deskhawk`, compile-checked only, never run on a Mac.
+- Linux backend, built into `deskhawk`, compile-checked only, never run on a Linux desktop.
+- Voice pilot (`deskhawk-pilot`) with two realtime provider backends, tested only against local stand-ins and never connected to a live provider. It asks for consent at a terminal before anything is sent.
+- Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
+- `deskhawk bench` and the measurements in `docs/benchmarks.md`.

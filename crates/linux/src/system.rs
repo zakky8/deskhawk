@@ -1,0 +1,134 @@
+//! What the engine needs from the operating system, as one trait.
+//!
+//! The engine, the actions and the tests are written against [`System`] and
+//! never name D-Bus or X11. On Linux `os::LinuxSystem` implements it; the
+//! unit tests use a scripted one, which is how the engine's logic is tested
+//! on a machine with no Linux desktop.
+
+use std::time::Duration;
+
+use deskhawk_core::{MouseButton, Rect, Result, WindowInfo};
+use deskhawk_scene::scene::RawNode;
+
+use crate::Key;
+
+/// One accessible object: the D-Bus name of its app and its object path.
+/// Plain data, so a model can hold thousands of them and drop them freely.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Handle {
+    pub bus: String,
+    pub path: String,
+}
+
+impl Handle {
+    pub fn new(bus: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            bus: bus.into(),
+            path: path.into(),
+        }
+    }
+}
+
+/// What one read of one window returns: nodes in document order and, beside
+/// each, the object it came from so it can be acted on later.
+#[derive(Debug, Default)]
+pub struct ReadOut {
+    pub nodes: Vec<RawNode>,
+    pub handles: Vec<Handle>,
+    pub truncated: bool,
+    /// How long the read took, in milliseconds.
+    pub ms: f64,
+}
+
+/// An action on one element that goes through the accessibility interface.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ElementOp {
+    Invoke,
+    Set(String),
+    Toggle(Option<bool>),
+    Select,
+    Expand(bool),
+    Scroll(i32, i32),
+    /// Give the element keyboard focus.
+    Focus,
+    /// Ask the app to scroll the element into view. Failing is fine.
+    IntoView,
+}
+
+/// What this system can do in this session. A capability the system does
+/// not allow is left out of `Status::capabilities`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// Accessibility events arrive and mark windows dirty.
+    pub events: bool,
+    /// The person's own mouse and keyboard input is seen.
+    pub guard: bool,
+    /// The stop key is in force.
+    pub stop_key: bool,
+    /// Real mouse and keyboard input can be sent.
+    pub input: bool,
+    /// The screen can be captured.
+    pub look: bool,
+}
+
+/// A window event that names a window the engine already knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowEvent {
+    Activated,
+    Minimized,
+    Restored,
+    Closed,
+}
+
+pub trait System: Send + Sync {
+    fn caps(&self) -> Caps;
+
+    /// Every window, asked from the system now. Front to back where the
+    /// system tells the order; otherwise the focused window first.
+    fn list_windows(&self) -> Result<Vec<WindowInfo>>;
+
+    /// Read a whole window. Every call to the app has a deadline and the
+    /// whole read ends with `Timeout` once `deadline` has passed.
+    fn read_window(&self, id: u64, deadline: Duration) -> Result<ReadOut>;
+
+    /// Run one accessibility action. Blocks until the app answered or the
+    /// per-call deadline passed.
+    fn element_op(&self, handle: &Handle, op: &ElementOp) -> Result<()>;
+
+    /// The element's rectangle right now, in the same coordinates as a read
+    /// of `window` gives.
+    fn element_rect(&self, window: u64, handle: &Handle) -> Result<Rect>;
+
+    /// Does the element with keyboard focus hide its text? `None` when that
+    /// cannot be told; callers then treat it as hidden.
+    fn focus_is_password(&self) -> Option<bool>;
+
+    /// Restore the window if it is minimized and bring it to the front.
+    fn activate(&self, id: u64) -> Result<()>;
+
+    /// One sentence for a step that needs real input when `caps().input`
+    /// is false: why there is none here.
+    fn why_no_input(&self) -> String {
+        "real mouse and keyboard input is not available in this session".to_string()
+    }
+
+    fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<()>;
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()>;
+    fn type_text(&self, text: &str) -> Result<()>;
+    fn press(&self, keys: &[Key]) -> Result<()>;
+
+    /// The rectangle of the whole screen.
+    fn screen(&self) -> Result<Rect>;
+    /// Copy a screen rectangle into RGB bytes (3 per pixel, top row first).
+    fn capture(&self, rect: Rect) -> Result<Vec<u8>>;
+
+    /// Open an app, a file or a URL with the desktop's opener.
+    fn open(&self, target: &str) -> Result<()>;
+
+    /// The engine started or stopped following a window.
+    fn track(&self, _id: u64) {}
+    fn untrack(&self, _id: u64) {}
+
+    /// End the system's threads. Called once.
+    fn shutdown(&self) {}
+}

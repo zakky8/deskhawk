@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as the README says
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: DeskHawk version
+      description: The output of `deskhawk --version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: For example Windows 11 24H2, macOS 15.2, Ubuntu 24.04 with GNOME on Wayland
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      description: Claude Code, Codex, another agent, or the command line by hand
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did, what happened, what you expected
+      description: Paste the command and its output. Remove any private text from window titles or fields first.
+    validations:
+      required: true

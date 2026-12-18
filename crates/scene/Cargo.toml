@@ -1,0 +1,11 @@
+[package]
+name = "deskhawk-scene"
+description = "What every backend shares: the scene model with its refs, the timeline, search ranking and key names."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+deskhawk-core = { workspace = true }

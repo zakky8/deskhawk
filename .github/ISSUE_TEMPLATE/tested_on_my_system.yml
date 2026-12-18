@@ -1,0 +1,37 @@
+name: Tested on my system
+description: Tell us what worked and what did not on your macOS or Linux desktop, or with the voice pilot and your own API key
+labels: [platform-test]
+body:
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: System and version, desktop environment, X11 or Wayland, screen scaling
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DeskHawk version
+      description: The output of `deskhawk --version`
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: "`deskhawk windows` lists my windows"
+        - label: "`deskhawk see` reads the controls of the focused window"
+        - label: "`deskhawk act invoke` presses a button"
+        - label: "`deskhawk act type` types into a field"
+        - label: "`deskhawk wait` returns when something changes"
+        - label: "`deskhawk look` returns colours for a control"
+        - label: The stop key stops actions
+        - label: "`deskhawk resume` shows a Yes/No box, and only Yes lifts the stop"
+        - label: "Voice pilot: the session connected and the model's first action ran"
+  - type: textarea
+    id: notes
+    attributes:
+      label: What did not work
+      description: Commands and their output. Remove private text first, and never paste an API key.

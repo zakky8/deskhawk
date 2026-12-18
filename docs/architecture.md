@@ -1,0 +1,108 @@
+# Architecture
+
+DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; each platform backend implements it; the engine host, the command line and the voice pilot are written against the contract only.
+
+## The parts
+
+| Part | Folder | What it does |
+|---|---|---|
+| Contract | `crates/core` | The shared types (windows, elements, changes, steps, effects, colours) and the `Desktop` trait. No operating-system code |
+| Windows backend | `crates/win` | The `Desktop` on Windows: UI Automation, WinEvents, the timeline, actions, picture items and `look` |
+| macOS backend | `crates/mac` | The `Desktop` on macOS: the accessibility API, Quartz window lists and events, ScreenCaptureKit. Not run on a Mac yet |
+| Linux backend | `crates/linux` | The `Desktop` on Linux: AT-SPI over D-Bus, input and `look` on X11. Not run on Linux yet |
+| Capture | `crates/capture` | Picture work on Windows: live window capture, confirmed changes, text recognition, colours, regions and numbered marks |
+| Input and guard | `crates/input` | Real mouse and keyboard input, `open`, the clipboard, and the guard that holds back input while the person uses the PC. Windows only |
+| Engine host, command line, skill | `crates/cli` | The `deskhawk` program: the engine host, the commands, the skill file and the bench. It links the backend of the system it is built for |
+| Voice pilot | `crates/pilot` | The `deskhawk-pilot` program: a realtime voice model that receives the screen as event text and frames and acts through the engine host. All network code of the product is in this crate |
+| Overlay | `crates/overlay` | What the person sees while the pilot works: the tool's own pointer, a status pill and an input bar. Windows only |
+| Test windows | `crates/fixture` | A window of standard controls and a painted window with no controls, used by tests and the bench |
+
+The skill file is `skills/deskhawk/SKILL.md`. It is built into the program and printed or installed by `deskhawk skill`.
+
+The cargo feature `engine`, on by default, builds the backend of the target system (Windows, macOS or Linux) into `deskhawk`. A build with `--no-default-features` has the fake desktop only. The program is built for all three systems and tested on Windows only.
+
+## The contract
+
+`crates/core` holds the `Desktop` trait. Its methods are `status`, `windows`, `see`, `find`, `act`, `changes_since`, `wait`, `look` and `stop`, plus two optional ones, `colors` and `look_marked`, that return `unsupported` on a backend that lacks them. There is no `resume` on the trait: only the person at the PC can resume.
+
+All rectangles and points in the contract are physical screen pixels. The macOS backend uses screen points instead, the unit its system APIs share, and on Wayland the Linux backend reports element positions relative to their window.
+
+## One command, end to end
+
+1. The agent runs `deskhawk act invoke e32` in its shell.
+2. The program parses the command line. A mistake ends it with exit code 2 before anything is sent.
+3. It connects to the engine host. If no host is running, it starts one in the background and waits up to 5 seconds for it. With `DESKHAWK_NO_AUTOSTART=1` it does not start one. A host that cannot be reached ends the command with exit code 3. So does a host that would run as administrator (Windows) or root (macOS, Linux): it refuses to start.
+4. It sends one call with the caller's name (`--client`, default `cli`).
+5. The host runs the call on the engine. For `act`, each step takes the first route that applies: the control's own accessibility action, then real input at the control, then real input at a point. Before real input the guard checks that the person is not using the mouse or keyboard. After the step the engine waits for the screen to settle and collects the changes the step caused.
+6. The host writes one audit line per step, then replies with the changes since this caller's last call and the result of each step.
+7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error.
+
+The host exits after 600 seconds with no connection and no call (`--idle-exit-s`, `DESKHAWK_IDLE_EXIT_S`; `0` is never). Refs, the timeline and each caller's position live in the host, so they outlive a single command.
+
+## The engine host and its transport
+
+There is one host per desktop session. Every client talks to the same engine, so the stop key stops everything at once.
+
+| System | Transport | How it is kept private |
+|---|---|---|
+| Windows | A named pipe whose name holds the user's SID and the desktop session number | It rejects remote clients, its access list names the current user only, and a client checks that the pipe it reached belongs to that user before it sends anything. Tested |
+| macOS, Linux | A Unix domain socket in a folder only the current user can enter, under `XDG_RUNTIME_DIR` or the temporary folder | The folder is checked before every use: a real directory, owned by this user, closed to everyone else. A lock file held by the host says whether one is running. Compile-checked only |
+
+`DESKHAWK_PIPE` replaces the variable part of the name, to run a separate host for tests.
+
+A stop is written to the host's state folder, so it survives a restart of the host. A stop made with the stop key is also written to the default state folder, which every engine host of that user reads four times a second, so it reaches all of them. See [safety.md](safety.md).
+
+The default build has no MCP server and no network code in the engine program; an optional cargo feature `mcp`, off by default, adds a stdio MCP server over the same engine host.
+
+## The timeline
+
+The timeline is a numbered ring buffer of changes, 4,096 entries by default in the Windows backend. A change is a window that opened, closed, came to the front, moved, was renamed, minimised or restored; a control that appeared, left or changed its name, value, state, enabled flag or rectangle; focus that moved; or a note. When a window changes too much to list element by element, one `rebuilt` entry gives the counts.
+
+On Windows, WinEvents mark tracked windows dirty; the engine re-reads a dirty window and adds the difference to the timeline. A window becomes tracked when `see` reads it. Each caller name has its own position in the timeline, so several agents on one PC do not consume each other's changes. `wait` blocks on the PC until a condition holds, for at most 45 seconds.
+
+Values of password fields never enter the timeline.
+
+## Refs
+
+A ref names one element for as long as it exists.
+
+- `eN`: a control read through the accessibility API. A ref stays with its control while the control exists; a step that uses the ref of a control that is gone reports `stale_ref`.
+- `pN`: a picture item, read from the live picture of a window whose accessibility tree is empty. It has the role `text` or `image` and the state word `pixels`. Its ref stays the same while the item stays in place. It can be clicked, scrolled and typed into, nothing else.
+
+Refs come only from `see` and `find`.
+
+## Picture items
+
+On Windows, a window whose accessibility tree says nothing worth using is followed through its live picture (`crates/win/src/surface.rs`, built on `crates/capture`). The capture session sends a frame when the picture changes. The frame is split into 32x32 tiles and each tile is hashed, so only parts that really changed are read again. Text is recognised with the recogniser built into Windows, in the person's profile languages; colours are read from the pixels. Nothing here sends a picture anywhere.
+
+A watcher costs a capture session and a thread, so only two windows are watched at once, and a watcher nobody asked about for 120 seconds ends.
+
+After a step in such a window the engine waits for 600 ms of quiet instead of 120 ms, because a change reaches the timeline only after the picture has stood still and its changed parts have been read.
+
+## Effect verdicts
+
+Every step of `act` returns one effect:
+
+| Effect | Meaning |
+|---|---|
+| `confirmed` | The step ran and the scene changed |
+| `no_change` | The step ran and nothing changed before the settle deadline |
+| `unverified` | The step ran; the backend could not observe its effect |
+| `refused` | The engine did not run it: stopped, paused, or not allowed |
+| `failed` | The step was attempted and failed |
+| `skipped` | An earlier step failed and the call stops at the first failure |
+
+Each result also names its route (`pattern`, `input`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
+
+## The pilot and the overlay
+
+The pilot (`crates/pilot`) joins a realtime voice backend to a `Desktop`. It has two network backends, written from the providers' documentation and never connected to a live service, a scripted backend for tests, five tools for the model, and a planner that a stronger model can answer. It asks for consent per combination of providers and input (microphone or typing), and only of a person at a terminal. It never writes a key to a log or an error. See [pilot.md](pilot.md).
+
+The overlay (`crates/overlay`) draws; it decides nothing. Its pointer and status pill are in click-through windows that are left out of screen capture, so the engine's own frames never show them.
+
+## Where to read next
+
+- [commands.md](commands.md): every command and option.
+- [platforms.md](platforms.md): what each platform has, and how it was checked.
+- [safety.md](safety.md): what limits an agent's reach.
+- [benchmarks.md](benchmarks.md): measured numbers.

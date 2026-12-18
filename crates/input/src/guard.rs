@@ -1,0 +1,609 @@
+//! The guard: the stop key and the person's own mouse and keyboard input.
+//!
+//! One thread with a message loop owns the stop hotkey and two low-level
+//! hooks. The hooks only note the time of input that did not come from
+//! software; everything else happens on the callers' threads.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use deskhawk_scene::keys::{self, VK_CONTROL, VK_F1, VK_LWIN, VK_MENU, VK_SHIFT};
+
+use crate::{Error, ErrorCode, GuardConfig, Result};
+
+/// The reason recorded when the stop hotkey is pressed.
+const STOP_KEY_REASON: &str = "stop key";
+
+// Hotkey modifier bits, as `RegisterHotKey` takes them.
+const MOD_ALT: u32 = 0x1;
+const MOD_CONTROL: u32 = 0x2;
+const MOD_SHIFT: u32 = 0x4;
+const MOD_WIN: u32 = 0x8;
+
+/// When the person last used the mouse or keyboard, in [`now_ms`] time.
+/// 0 means no such input has been seen. Written by the hooks.
+static LAST_USER_INPUT: AtomicU64 = AtomicU64::new(0);
+
+/// How many mouse and keyboard events the hooks have been shown, whoever
+/// sent them. A number that grows proves the hooks are alive.
+static EVENTS_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Milliseconds on a clock that only moves forward. Never 0.
+fn now_ms() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// How long ago the person last used the mouse or keyboard, if ever.
+fn idle_ms() -> Option<u64> {
+    match LAST_USER_INPUT.load(Ordering::Relaxed) {
+        0 => None,
+        last => Some(now_ms().saturating_sub(last)),
+    }
+}
+
+/// What the guard's thread and its owner share.
+struct Shared {
+    stopped: AtomicBool,
+    reason: Mutex<Option<String>>,
+}
+
+impl Shared {
+    fn reason(&self) -> MutexGuard<'_, Option<String>> {
+        // A panic while the lock was held cannot leave the reason half-written.
+        self.reason
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Stop. The first reason given is the one kept.
+    fn stop(&self, reason: &str) {
+        let mut slot = self.reason();
+        if slot.is_none() {
+            *slot = Some(reason.to_owned());
+        }
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The modifier bits and virtual key of a stop hotkey, or `None` when the
+/// chord is empty (no hotkey). A hotkey is one key with modifiers; a function
+/// key may stand alone, any other key may not, because it would be taken away
+/// from every app.
+fn hotkey_parts(chord: &str) -> Result<Option<(u32, u32)>> {
+    if chord.trim().is_empty() {
+        return Ok(None);
+    }
+    let parsed = keys::parse_chord(chord)?;
+    let mut modifiers = 0;
+    let mut key = None;
+    for k in parsed {
+        if k.modifier {
+            modifiers |= match k.vk {
+                VK_CONTROL => MOD_CONTROL,
+                VK_SHIFT => MOD_SHIFT,
+                VK_MENU => MOD_ALT,
+                VK_LWIN => MOD_WIN,
+                _ => 0,
+            };
+        } else {
+            key = Some(k.vk);
+        }
+    }
+    let Some(vk) = key else {
+        return Err(Error::invalid(format!(
+            "stop hotkey {chord:?} needs a key that is not a modifier"
+        )));
+    };
+    let function_key = (VK_F1..VK_F1 + 24).contains(&vk);
+    if modifiers == 0 && !function_key {
+        return Err(Error::invalid(format!(
+            "stop hotkey {chord:?} needs ctrl, alt, shift or win with it"
+        )));
+    }
+    Ok(Some((modifiers, vk as u32)))
+}
+
+/// The guard watches for the stop key and for the person's own input.
+///
+/// It owns one thread with a message loop. Dropping the last `Arc` stops the
+/// thread and removes the hooks and the hotkey.
+pub struct Guard {
+    shared: Arc<Shared>,
+    pause_ms: u64,
+    hotkey_registered: bool,
+    #[cfg(windows)]
+    worker: Mutex<imp::Worker>,
+}
+
+impl Guard {
+    /// Start the guard. An unparsable `stop_hotkey` is `Invalid`. A hotkey
+    /// that another program already holds is not an error: see
+    /// [`Guard::hotkey_registered`].
+    pub fn start(config: GuardConfig) -> Result<Arc<Guard>> {
+        let hotkey = hotkey_parts(&config.stop_hotkey)?;
+        let shared = Arc::new(Shared {
+            stopped: AtomicBool::new(false),
+            reason: Mutex::new(None),
+        });
+        // Start the clock before any hook can read it.
+        now_ms();
+        #[cfg(windows)]
+        {
+            let started = imp::start(hotkey, config.watch_input, shared.clone())?;
+            Ok(Arc::new(Guard {
+                shared,
+                pause_ms: config.pause_ms,
+                hotkey_registered: started.hotkey_registered,
+                worker: Mutex::new(started.worker),
+            }))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (hotkey, shared, config);
+            Err(Error::unsupported(
+                "Guard::start: only built for Windows so far",
+            ))
+        }
+    }
+
+    /// True once stopped by the hotkey or by [`Guard::stop`]. Never resets
+    /// inside this process: a person resumes by restarting it.
+    pub fn stopped(&self) -> bool {
+        self.shared.stopped.load(Ordering::SeqCst)
+    }
+
+    /// Stop all actions. The first reason given is the one kept.
+    pub fn stop(&self, reason: &str) {
+        self.shared.stop(reason);
+    }
+
+    /// Why the guard stopped: `stop key` for the hotkey, otherwise the text
+    /// given to [`Guard::stop`]. `None` while it has not stopped.
+    pub fn stop_reason(&self) -> Option<String> {
+        self.shared.reason().clone()
+    }
+
+    /// True when the stop hotkey is in force. False when the configuration
+    /// has none or when another program holds the same hotkey; the guard then
+    /// still runs and [`Guard::stop`] still works, but the key does nothing.
+    pub fn hotkey_registered(&self) -> bool {
+        self.hotkey_registered
+    }
+
+    /// How many mouse and keyboard events the guard's hooks have been shown
+    /// since the process started, the person's and software's alike. It grows
+    /// while the hooks are alive and input is happening; it says nothing
+    /// about what the input was. Always 0 when `watch_input` is off.
+    pub fn input_events_seen(&self) -> u64 {
+        EVENTS_SEEN.load(Ordering::Relaxed)
+    }
+
+    /// True when the person used the mouse or keyboard within the last `ms`.
+    /// Input carrying [`crate::INPUT_TAG`] does not count, nor does any other
+    /// input sent by software. Always false when `watch_input` is off.
+    pub fn user_active_within(&self, ms: u64) -> bool {
+        idle_ms().is_some_and(|idle| idle <= ms)
+    }
+
+    /// Wait until the person has been idle for the configured pause.
+    /// Returns `Err(Stopped)` at once if stopped, and `Err(Paused)` if the
+    /// person is still active after `max_wait_ms`.
+    pub fn wait_clear(&self, max_wait_ms: u64) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            if self.stopped() {
+                let reason = self.stop_reason().unwrap_or_default();
+                return Err(Error::new(ErrorCode::Stopped, format!("stopped: {reason}")));
+            }
+            let left = match idle_ms() {
+                None => 0,
+                Some(idle) => self.pause_ms.saturating_sub(idle),
+            };
+            if left == 0 {
+                return Ok(());
+            }
+            let waited = start.elapsed().as_millis() as u64;
+            if waited >= max_wait_ms {
+                return Err(Error::new(
+                    ErrorCode::Paused,
+                    "the person is using the mouse or keyboard",
+                ));
+            }
+            // Short naps, so a stop during the wait is noticed quickly.
+            std::thread::sleep(Duration::from_millis(
+                left.min(max_wait_ms - waited).min(20),
+            ));
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .shut_down();
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::sync::atomic::Ordering;
+    use std::sync::{mpsc, Arc};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
+        MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY, WM_QUIT, WM_USER,
+    };
+
+    use super::{now_ms, Shared, EVENTS_SEEN, LAST_USER_INPUT, STOP_KEY_REASON};
+    use crate::{debug, winerr, Error, Result};
+
+    const HOTKEY_ID: i32 = 0x5047; // "PG"
+
+    /// The guard's thread, as its owner sees it.
+    pub(super) struct Worker {
+        thread_id: u32,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    pub(super) struct Started {
+        pub worker: Worker,
+        pub hotkey_registered: bool,
+    }
+
+    impl Worker {
+        /// End the message loop and wait for the thread, which removes the
+        /// hooks and the hotkey on its way out.
+        pub(super) fn shut_down(&mut self) {
+            let Some(handle) = self.handle.take() else {
+                return;
+            };
+            let mut asked = false;
+            // About two seconds at most. Posting can fail while the thread's
+            // queue is full, so it is tried until it gets through.
+            for _ in 0..1000 {
+                if handle.is_finished() {
+                    break;
+                }
+                if !asked {
+                    // SAFETY: posts to a thread id; no pointers travel.
+                    asked = unsafe {
+                        PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0))
+                    }
+                    .is_ok();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                // Waiting longer could hang the caller; the thread is left to itself.
+                debug(|| "the guard thread did not end when asked".to_owned());
+            }
+        }
+    }
+
+    pub(super) fn start(
+        hotkey: Option<(u32, u32)>,
+        watch_input: bool,
+        shared: Arc<Shared>,
+    ) -> Result<Started> {
+        let (tx, rx) = mpsc::channel::<Result<(u32, bool)>>();
+        let handle = std::thread::Builder::new()
+            .name("deskhawk-guard".into())
+            .spawn(move || run(hotkey, watch_input, shared, tx))
+            .map_err(|e| Error::os(format!("could not start the guard thread: {e}")))?;
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok((thread_id, hotkey_registered))) => Ok(Started {
+                worker: Worker {
+                    thread_id,
+                    handle: Some(handle),
+                },
+                hotkey_registered,
+            }),
+            Ok(Err(e)) => {
+                let _ = handle.join();
+                Err(e)
+            }
+            Err(_) => Err(Error::os("the guard thread did not start")),
+        }
+    }
+
+    /// The guard thread: set up, tell `start` how it went, pump messages
+    /// until WM_QUIT, clean up.
+    fn run(
+        hotkey: Option<(u32, u32)>,
+        watch_input: bool,
+        shared: Arc<Shared>,
+        ready: mpsc::Sender<Result<(u32, bool)>>,
+    ) {
+        let mut msg = MSG::default();
+        // SAFETY: `msg` is a valid MSG. The call makes this thread's message
+        // queue exist before its id is handed out.
+        let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+        // SAFETY: no arguments.
+        let thread_id = unsafe { GetCurrentThreadId() };
+
+        let mut registered = false;
+        if let Some((modifiers, vk)) = hotkey {
+            // SAFETY: a hotkey for this thread (no window); removed below.
+            match unsafe {
+                RegisterHotKey(
+                    None,
+                    HOTKEY_ID,
+                    HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
+                    vk,
+                )
+            } {
+                Ok(()) => registered = true,
+                // Most often another program holds the same hotkey. The guard
+                // still runs; `hotkey_registered` tells the caller.
+                Err(e) => debug(|| format!("stop hotkey not registered: {}", e.message())),
+            }
+        }
+
+        let mut hooks: Vec<HHOOK> = Vec::new();
+        let mut failure = None;
+        if watch_input {
+            // SAFETY: a null name asks for the handle of this executable.
+            let module: Option<HINSTANCE> = unsafe { GetModuleHandleW(None) }.ok().map(Into::into);
+            for (id, callback) in [
+                (WH_KEYBOARD_LL, keyboard_hook as HookFn),
+                (WH_MOUSE_LL, mouse_hook as HookFn),
+            ] {
+                // SAFETY: the callback is a plain function that lives as long
+                // as the program; the hook is removed below, on this thread.
+                match unsafe { SetWindowsHookExW(id, Some(callback), module, 0) } {
+                    Ok(h) => hooks.push(h),
+                    Err(e) => {
+                        failure = Some(winerr::os("could not watch for the person's input", &e));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let failed = failure.is_some();
+        let _ = ready.send(match failure {
+            Some(e) => Err(e),
+            None => Ok((thread_id, registered)),
+        });
+
+        if !failed {
+            // SAFETY: `msg` is a valid MSG; the loop runs on the thread that
+            // owns the hooks and the hotkey. The hooks are called from inside
+            // GetMessageW.
+            while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
+                    shared.stop(STOP_KEY_REASON);
+                }
+            }
+        }
+
+        for hook in hooks {
+            // SAFETY: a hook this thread installed.
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        }
+        if registered {
+            // SAFETY: the hotkey this thread registered.
+            let _ = unsafe { UnregisterHotKey(None, HOTKEY_ID) };
+        }
+    }
+
+    type HookFn = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
+
+    // The two callbacks below run for every key and every mouse event on the
+    // PC, and all input waits for them. They count the event, read one flag,
+    // store one number and pass the event on. Nothing else belongs here.
+
+    unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            // SAFETY: for HC_ACTION the system passes a KBDLLHOOKSTRUCT in lparam.
+            let flags = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags };
+            EVENTS_SEEN.fetch_add(1, Ordering::Relaxed);
+            // Input sent by software is flagged as injected: DeskHawk's own
+            // (which also carries INPUT_TAG) and anyone else's. Neither is the person.
+            if flags.0 & LLKHF_INJECTED.0 == 0 {
+                LAST_USER_INPUT.store(now_ms(), Ordering::Relaxed);
+            }
+        }
+        // SAFETY: passing on the event exactly as it was given.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            // SAFETY: for HC_ACTION the system passes an MSLLHOOKSTRUCT in lparam.
+            let flags = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).flags };
+            EVENTS_SEEN.fetch_add(1, Ordering::Relaxed);
+            if flags & LLMHF_INJECTED == 0 {
+                LAST_USER_INPUT.store(now_ms(), Ordering::Relaxed);
+            }
+        }
+        // SAFETY: passing on the event exactly as it was given.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_hotkey_parses() {
+        let (modifiers, vk) = hotkey_parts(&GuardConfig::default().stop_hotkey)
+            .unwrap()
+            .unwrap();
+        assert_eq!(modifiers, MOD_CONTROL | MOD_ALT | MOD_SHIFT);
+        assert_eq!(vk, 0x58); // X
+    }
+
+    #[test]
+    fn an_empty_hotkey_means_none() {
+        assert_eq!(hotkey_parts("").unwrap(), None);
+        assert_eq!(hotkey_parts("   ").unwrap(), None);
+    }
+
+    #[test]
+    fn hotkey_modifiers_map_to_their_bits() {
+        assert_eq!(
+            hotkey_parts("win+shift+f9").unwrap(),
+            Some((MOD_WIN | MOD_SHIFT, 0x78))
+        );
+        assert_eq!(hotkey_parts("alt+q").unwrap(), Some((MOD_ALT, 0x51)));
+        assert_eq!(hotkey_parts("f24").unwrap(), Some((0, 0x87)));
+    }
+
+    #[test]
+    fn bad_hotkeys_are_invalid() {
+        for chord in ["ctrl", "x", "enter", "ctrl+bogus", "ctrl+a+b", "space"] {
+            assert_eq!(
+                hotkey_parts(chord).unwrap_err().code,
+                ErrorCode::Invalid,
+                "{chord:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_stop_reason_is_kept() {
+        let shared = Shared {
+            stopped: AtomicBool::new(false),
+            reason: Mutex::new(None),
+        };
+        assert!(!shared.stopped.load(Ordering::SeqCst));
+        shared.stop("first");
+        shared.stop("second");
+        assert!(shared.stopped.load(Ordering::SeqCst));
+        assert_eq!(shared.reason().as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn the_clock_moves_forward_and_is_never_zero() {
+        let a = now_ms();
+        std::thread::sleep(Duration::from_millis(5));
+        let b = now_ms();
+        assert!(a >= 1 && b > a);
+    }
+
+    /// A guard with no hotkey and no hooks touches nothing on the desktop, so
+    /// this runs with the ordinary tests.
+    #[cfg(windows)]
+    #[test]
+    fn a_guard_without_hotkey_or_hooks_starts_stops_and_ends() {
+        let guard = Guard::start(GuardConfig {
+            stop_hotkey: String::new(),
+            pause_ms: 1500,
+            watch_input: false,
+        })
+        .unwrap();
+        assert!(!guard.hotkey_registered());
+        assert!(!guard.stopped());
+        assert_eq!(guard.stop_reason(), None);
+        guard.stop("test");
+        guard.stop("again");
+        assert!(guard.stopped());
+        assert_eq!(guard.stop_reason().as_deref(), Some("test"));
+        let err = guard.wait_clear(1000).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Stopped);
+        assert!(err.message.contains("test"));
+        // Dropping the last Arc ends the thread; this returns only when it has.
+        let begun = Instant::now();
+        drop(guard);
+        assert!(begun.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_bad_hotkey_fails_to_start() {
+        let config = GuardConfig {
+            stop_hotkey: "ctrl+nonsense".into(),
+            pause_ms: 1500,
+            watch_input: false,
+        };
+        assert_eq!(
+            Guard::start(config).err().map(|e| e.code),
+            Some(ErrorCode::Invalid)
+        );
+    }
+
+    /// `wait_clear` against a pretend last-input time. The static is shared by
+    /// every guard in the process, so the tests that set it take this lock.
+    static INPUT_TIME: Mutex<()> = Mutex::new(());
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_clear_pauses_while_the_person_is_active_and_clears_after() {
+        let _serial = INPUT_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = Guard::start(GuardConfig {
+            stop_hotkey: String::new(),
+            pause_ms: 150,
+            watch_input: false,
+        })
+        .unwrap();
+
+        LAST_USER_INPUT.store(0, Ordering::Relaxed);
+        assert!(!guard.user_active_within(10_000));
+        assert!(
+            guard.wait_clear(0).is_ok(),
+            "no input ever seen: clear at once"
+        );
+
+        // The person touched the mouse just now.
+        LAST_USER_INPUT.store(now_ms(), Ordering::Relaxed);
+        assert!(guard.user_active_within(100));
+        assert_eq!(guard.wait_clear(0).unwrap_err().code, ErrorCode::Paused);
+        let begun = Instant::now();
+        assert_eq!(guard.wait_clear(40).unwrap_err().code, ErrorCode::Paused);
+        assert!(begun.elapsed() >= Duration::from_millis(40));
+
+        // Given long enough, it clears once the pause has passed.
+        LAST_USER_INPUT.store(now_ms(), Ordering::Relaxed);
+        let begun = Instant::now();
+        assert!(guard.wait_clear(2000).is_ok());
+        let took = begun.elapsed();
+        assert!(
+            took >= Duration::from_millis(140) && took < Duration::from_millis(1500),
+            "{took:?}"
+        );
+        assert!(!guard.user_active_within(100));
+
+        // A stop during the wait ends it at once. The pause is long here so
+        // that only the stop can end the wait, however busy the machine is.
+        let patient = Guard::start(GuardConfig {
+            stop_hotkey: String::new(),
+            pause_ms: 60_000,
+            watch_input: false,
+        })
+        .unwrap();
+        LAST_USER_INPUT.store(now_ms(), Ordering::Relaxed);
+        let stopper = patient.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            stopper.stop("from another thread");
+        });
+        let begun = Instant::now();
+        assert_eq!(
+            patient.wait_clear(30_000).unwrap_err().code,
+            ErrorCode::Stopped
+        );
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        t.join().unwrap();
+        // The first guard is not stopped by the second one's stop.
+        assert!(!guard.stopped());
+        LAST_USER_INPUT.store(0, Ordering::Relaxed);
+    }
+}

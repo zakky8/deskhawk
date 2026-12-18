@@ -1,0 +1,31 @@
+[package]
+name = "deskhawk-win"
+description = "The Windows Desktop: scene graph, timeline, pattern actions, picture items and look."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+deskhawk-capture = { workspace = true }
+deskhawk-core = { workspace = true }
+deskhawk-input = { workspace = true }
+deskhawk-scene = { workspace = true }
+
+[dev-dependencies]
+png = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }

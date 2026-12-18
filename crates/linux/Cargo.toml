@@ -1,0 +1,25 @@
+[package]
+name = "deskhawk-linux"
+description = "The Linux Desktop: AT-SPI over D-Bus, X11 input, guard and look. Compiles for Linux; never run on Linux yet."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+deskhawk-capture = { workspace = true }
+deskhawk-core = { workspace = true }
+deskhawk-scene = { workspace = true }
+
+# Everything that talks to the system is Linux-only. On other systems the
+# crate is its pure modules and a `start` that returns Unsupported.
+[target.'cfg(target_os = "linux")'.dependencies]
+# Only the role and state numbers are taken from `atspi`, as compile-time
+# checks of this crate's own tables. The calls go out through `zbus` with
+# plain tuple types (see src/os/bus.rs for why).
+atspi = { version = "0.30", default-features = false }
+# zbus 5 is the line atspi 0.30 is built on. Blocking API, zbus's own threads.
+zbus = "5"
+# Pure Rust X11 client: no libxcb, no C compiler.
+x11rb = { version = "0.14", features = ["xtest", "xinput"] }

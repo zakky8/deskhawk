@@ -1,0 +1,221 @@
+//! DeskHawk input: real mouse and keyboard input, `open`, the clipboard and
+//! the guard.
+//!
+//! This file is the public contract of the crate: `deskhawk-win` is written
+//! against the names and signatures here. The work is done in the modules:
+//! `plan` (which events to send), `send` (mouse and keyboard), `shell`
+//! (`open`), `clip` (clipboard) and `guard`. Chords are parsed by
+//! `deskhawk_scene::keys`.
+//!
+//! All points are physical screen pixels on the virtual desktop.
+//!
+//! Only Windows is built so far. On other platforms everything that touches
+//! the operating system returns `Unsupported`; [`parse_chord`] works anywhere.
+//!
+//! Nothing here consults the [`Guard`] before sending input: the caller asks
+//! [`Guard::wait_clear`] first. Nothing here writes to stdout.
+
+// Off Windows only the pure parts are used; the rest waits for its backend.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+pub use deskhawk_core::{Error, ErrorCode, MouseButton, Result};
+use deskhawk_scene::keys;
+pub use deskhawk_scene::keys::Key;
+pub use plan::{Scrolled, Typed};
+
+#[cfg(windows)]
+mod clip;
+mod guard;
+mod plan;
+#[cfg(windows)]
+mod send;
+mod shell;
+#[cfg(windows)]
+mod winerr;
+
+pub use guard::Guard;
+
+/// Value DeskHawk puts in `dwExtraInfo` of every input event it sends, so
+/// the guard can tell its own input from a person's.
+pub const INPUT_TAG: usize = 0x5045_5247; // "PERG"
+
+/// Write a line to stderr when the environment variable `DESKHAWK_DEBUG` is
+/// set. Nothing in this crate ever writes to stdout: it belongs to MCP.
+pub(crate) fn debug(message: impl FnOnce() -> String) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("DESKHAWK_DEBUG").is_some()) {
+        eprintln!("[deskhawk-input] {}", message());
+    }
+}
+
+#[cfg(not(windows))]
+fn unsupported<T>(what: &str) -> Result<T> {
+    Err(Error::unsupported(format!(
+        "{what}: only built for Windows so far"
+    )))
+}
+
+/// Make this process, or failing that the calling thread, per-monitor DPI
+/// aware (version 2), so that screen coordinates are physical pixels. Safe to
+/// call any number of times from any thread. Every pointer function here
+/// calls it first; call it yourself before reading window rectangles that
+/// will be passed to them. Does nothing on other platforms.
+pub fn ensure_dpi_aware() {
+    #[cfg(windows)]
+    send::ensure_dpi_aware();
+}
+
+/// Move the pointer. Fails with `Invalid` when the point is on no screen and
+/// with `Os` when the pointer does not arrive (something else is moving it).
+pub fn move_to(x: i32, y: i32) -> Result<()> {
+    #[cfg(windows)]
+    return send::move_to(x, y);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        unsupported("move_to")
+    }
+}
+
+/// Move the pointer to the point and click. `count` is 1, 2 or 3.
+pub fn click_at(x: i32, y: i32, button: MouseButton, count: u8) -> Result<()> {
+    #[cfg(windows)]
+    return send::click_at(x, y, button, count);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, button, count);
+        unsupported("click_at")
+    }
+}
+
+/// Turn the wheel at the point. Positive `dy` scrolls down, positive `dx`
+/// scrolls right; the unit is one wheel notch.
+pub fn scroll_at(x: i32, y: i32, dx: i32, dy: i32) -> Result<()> {
+    #[cfg(windows)]
+    return send::scroll_at(x, y, dx, dy);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, dx, dy);
+        unsupported("scroll_at")
+    }
+}
+
+/// [`scroll_at`], asking `keep_going` between batches of notches. When it
+/// says no, the rest is not sent.
+pub fn scroll_at_while(
+    x: i32,
+    y: i32,
+    dx: i32,
+    dy: i32,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<Scrolled> {
+    #[cfg(windows)]
+    return send::scroll_at_while(x, y, dx, dy, keep_going);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, dx, dy, keep_going);
+        unsupported("scroll_at")
+    }
+}
+
+/// [`type_text`], asking `keep_going` between batches of keys. When it says
+/// no, typing ends between two characters with no key held down.
+pub fn type_text_while(text: &str, keep_going: &mut dyn FnMut() -> bool) -> Result<Typed> {
+    #[cfg(windows)]
+    return send::type_text_while(text, keep_going);
+    #[cfg(not(windows))]
+    {
+        let _ = (text, keep_going);
+        unsupported("type_text")
+    }
+}
+
+/// Type text into whatever has keyboard focus, as Unicode keystrokes.
+/// "\n" is sent as Enter and "\t" as Tab.
+pub fn type_text(text: &str) -> Result<()> {
+    #[cfg(windows)]
+    return send::type_text(text);
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        unsupported("type_text")
+    }
+}
+
+/// Parse a chord such as "ctrl+shift+s", "alt+f4", "enter", "win+r", "a".
+/// Names are case-insensitive. Modifiers come first in the result.
+///
+/// Modifiers: `ctrl`/`control`, `shift`, `alt`, `win`/`meta`/`cmd`. Keys:
+/// `enter`/`return`, `esc`/`escape`, `tab`, `space`, `backspace`,
+/// `delete`/`del`, `insert`, `home`, `end`, `pageup`/`pgup`,
+/// `pagedown`/`pgdn`, `up`, `down`, `left`, `right`, `f1` to `f24`, `a` to
+/// `z`, `0` to `9`, the characters ``- = [ ] \ ; ' , . / ` `` and the words
+/// `plus` and `minus`. A chord is any number of modifiers and one key, or one
+/// modifier alone. Anything else is `Invalid`.
+pub fn parse_chord(chord: &str) -> Result<Vec<Key>> {
+    keys::parse_chord(chord)
+}
+
+/// Press a chord: modifiers down, key down and up, modifiers up.
+pub fn press(chord: &str) -> Result<()> {
+    #[cfg(windows)]
+    return send::press(chord);
+    #[cfg(not(windows))]
+    {
+        // A bad chord is reported as such on every platform.
+        keys::parse_chord(chord)?;
+        unsupported("press")
+    }
+}
+
+/// Open an app, file or URL through the shell's open verb. `target` is passed
+/// whole as the thing to open and never split into a program and arguments.
+pub fn open(target: &str) -> Result<()> {
+    #[cfg(windows)]
+    return shell::open(target);
+    #[cfg(not(windows))]
+    {
+        // A bad target is reported as such on every platform.
+        shell::clean_target(target)?;
+        unsupported("open")
+    }
+}
+
+/// The text on the clipboard. Empty when the clipboard holds no text.
+pub fn clipboard_text() -> Result<String> {
+    #[cfg(windows)]
+    return clip::clipboard_text();
+    #[cfg(not(windows))]
+    unsupported("clipboard_text")
+}
+
+/// Replace the clipboard's content with this text.
+pub fn set_clipboard_text(text: &str) -> Result<()> {
+    #[cfg(windows)]
+    return clip::set_clipboard_text(text);
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        unsupported("set_clipboard_text")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GuardConfig {
+    /// Chord that stops everything, e.g. "ctrl+alt+shift+x". Empty disables it.
+    pub stop_hotkey: String,
+    /// How long physical input keeps actions paused, in milliseconds.
+    pub pause_ms: u64,
+    /// Watch for the person's own mouse and keyboard input.
+    pub watch_input: bool,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            stop_hotkey: "ctrl+alt+shift+x".into(),
+            pause_ms: 1500,
+            watch_input: true,
+        }
+    }
+}

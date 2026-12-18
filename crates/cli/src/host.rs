@@ -1,0 +1,628 @@
+//! `deskhawk serve`: the engine host. One per desktop session.
+//!
+//! It starts the engine once and listens on the per-user named pipe. Every
+//! door (a command-line call, or in a build with the `mcp` feature that
+//! door's proxy) is a client of it, so the stop key stops everything at once
+//! and refs and the timeline outlive a single command. Each connection runs
+//! the conversation of `server.rs`.
+//!
+//! A stop is written to the state folder, and the host does not end while
+//! it is stopped and the stop is not on record. A host with a real engine
+//! also writes the person's stop key to the default state folder and obeys
+//! a stop recorded there, so the person's stop reaches every engine.
+
+use std::collections::HashMap;
+use std::io::BufReader;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use deskhawk_core::{Desktop, RunState};
+use serde_json::{json, Value};
+
+use crate::audit::Audit;
+use crate::pipe::{BindError, Listener};
+use crate::server::{self, HostLink};
+use crate::tools::{CursorSlot, Session};
+use crate::{format, state};
+
+/// The host exits after this long with no connection and no call.
+pub const DEFAULT_IDLE_EXIT_S: u64 = 600;
+/// Environment variable that replaces the default above; `--idle-exit-s`
+/// replaces both. Tests set it so a host they lose track of soon exits.
+pub const IDLE_VAR: &str = "DESKHAWK_IDLE_EXIT_S";
+/// How often the accept loop looks at the clock, and at least how often the
+/// engine is asked whether it was stopped.
+const TICK_MS: u32 = 250;
+/// A host that was told to shut down waits this long for calls in flight.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(50);
+/// The reason the guard of every engine gives for a stop made with the stop
+/// key. A caller can give any reason, this one too, so a stop counts as the
+/// person's only when no stop call was running when it was first seen.
+const STOP_KEY_REASON: &str = "stop key";
+/// Exit code of a host that refuses to run elevated.
+const ELEVATED_EXIT: i32 = 3;
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What every connection shares.
+struct Host {
+    desktop: Arc<dyn Desktop>,
+    /// The cursor of each client name; it outlives the connections.
+    cursors: Mutex<HashMap<String, CursorSlot>>,
+    connections: AtomicUsize,
+    in_flight: AtomicUsize,
+    last_activity: Mutex<Instant>,
+    shutdown: AtomicBool,
+    state_dir: Option<PathBuf>,
+    /// The default state folder, for a host with a real engine; `None` with
+    /// the fake desktop.
+    default_dir: Option<PathBuf>,
+    /// The stop is written in the state folder, or was read from there.
+    stop_recorded: AtomicBool,
+    /// Why the stop is not on record, while it is not.
+    record_problem: Mutex<Option<String>>,
+    /// Whether the stop is the person's (made with the stop key), settled
+    /// when the host first sees the engine stopped.
+    persons_stop: Mutex<Option<bool>>,
+    /// The person's stop is written in the default state folder, or need not
+    /// be (it came from a record).
+    default_recorded: AtomicBool,
+    /// The last error writing to the default state folder, said once.
+    default_problem: Mutex<Option<String>>,
+    /// Calls that ask the engine to stop, running now.
+    stop_calls: AtomicUsize,
+}
+
+impl Host {
+    fn new(
+        desktop: Arc<dyn Desktop>,
+        state_dir: Option<PathBuf>,
+        default_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            desktop,
+            cursors: Mutex::new(HashMap::new()),
+            connections: AtomicUsize::new(0),
+            in_flight: AtomicUsize::new(0),
+            last_activity: Mutex::new(Instant::now()),
+            shutdown: AtomicBool::new(false),
+            state_dir,
+            default_dir,
+            stop_recorded: AtomicBool::new(false),
+            record_problem: Mutex::new(None),
+            persons_stop: Mutex::new(None),
+            default_recorded: AtomicBool::new(false),
+            default_problem: Mutex::new(None),
+            stop_calls: AtomicUsize::new(0),
+        }
+    }
+
+    /// Obey the stops on record, before anyone connects: the host's own
+    /// record, then the one in the default state folder.
+    fn obey_records(&self) {
+        if let Some(record) = self.state_dir.as_deref().and_then(state::read_stop) {
+            // An old stop: it is on record and is not passed on again.
+            self.stop_recorded.store(true, Ordering::SeqCst);
+            self.default_recorded.store(true, Ordering::SeqCst);
+            self.desktop.stop(&record.reason);
+        }
+        self.obey_default_record();
+    }
+
+    /// A stop recorded in the default state folder stops this engine too.
+    /// Asked at start and on every tick. Only a host with a real engine has
+    /// a default folder to read.
+    fn obey_default_record(&self) {
+        let Some(dir) = self.default_dir.as_deref() else {
+            return;
+        };
+        let Some(record) = state::read_stop(dir) else {
+            return;
+        };
+        if self.desktop.status().state != RunState::Stopped {
+            // Already in the default folder: nothing to write there.
+            self.default_recorded.store(true, Ordering::SeqCst);
+            self.desktop.stop(&record.reason);
+        }
+    }
+
+    /// Write the `stopped` file once the engine is stopped, whoever stopped
+    /// it: a tool call, the stop key, or a record. Asked on every tick and
+    /// after every call, so a write that failed is tried again.
+    fn record_stop(&self) {
+        let status = self.desktop.status();
+        if status.state != RunState::Stopped {
+            return;
+        }
+        let reason = status.reason.unwrap_or_else(|| "stopped".to_string());
+        let persons = *locked(&self.persons_stop).get_or_insert_with(|| {
+            reason == STOP_KEY_REASON && self.stop_calls.load(Ordering::SeqCst) == 0
+        });
+        if !self.stop_recorded.load(Ordering::SeqCst) {
+            let outcome = match &self.state_dir {
+                None => Err(
+                    "there is no state folder to record it in; set DESKHAWK_STATE_DIR".to_string(),
+                ),
+                Some(dir) => state::write_stop(dir, &reason, SystemTime::now())
+                    .map_err(|e| format!("cannot write it in {}: {e}", dir.display())),
+            };
+            let mut problem = locked(&self.record_problem);
+            match outcome {
+                Ok(()) => {
+                    self.stop_recorded.store(true, Ordering::SeqCst);
+                    *problem = None;
+                }
+                Err(why) => {
+                    if problem.as_deref() != Some(why.as_str()) {
+                        crate::warn(&format!("the stop is not on record: {why}"));
+                    }
+                    *problem = Some(why);
+                }
+            }
+        }
+        if persons && !self.default_recorded.load(Ordering::SeqCst) {
+            match self.default_dir.as_deref() {
+                None => self.default_recorded.store(true, Ordering::SeqCst),
+                Some(dir) => match state::write_stop(dir, &reason, SystemTime::now()) {
+                    Ok(()) => self.default_recorded.store(true, Ordering::SeqCst),
+                    Err(e) => {
+                        let why = format!("cannot record the stop key in {}: {e}", dir.display());
+                        let mut said = locked(&self.default_problem);
+                        if said.as_deref() != Some(why.as_str()) {
+                            crate::warn(&why);
+                        }
+                        *said = Some(why);
+                    }
+                },
+            }
+        }
+    }
+
+    /// Why the stop is not on record, while the engine is stopped and it is
+    /// not; `None` otherwise.
+    fn unrecorded_stop(&self) -> Option<String> {
+        if self.stop_recorded.load(Ordering::SeqCst)
+            || self.desktop.status().state != RunState::Stopped
+        {
+            return None;
+        }
+        Some(
+            locked(&self.record_problem)
+                .clone()
+                .unwrap_or_else(|| "it has not been written yet".to_string()),
+        )
+    }
+
+    /// The host may take its idle exit: never while a stop is not on record,
+    /// since a new host would start without it.
+    fn may_idle_exit(&self) -> bool {
+        self.unrecorded_stop().is_none()
+    }
+
+    fn touch(&self) {
+        *locked(&self.last_activity) = Instant::now();
+    }
+
+    fn busy(&self) -> bool {
+        self.connections.load(Ordering::SeqCst) > 0 || self.in_flight.load(Ordering::SeqCst) > 0
+    }
+}
+
+impl HostLink for Host {
+    fn hello(&self, client: &str) -> (CursorSlot, Value) {
+        let slot = locked(&self.cursors)
+            .entry(client.to_string())
+            .or_default()
+            .clone();
+        let status = self.desktop.status();
+        let info = json!({
+            "pid": std::process::id(),
+            "version": env!("CARGO_PKG_VERSION"),
+            "state": format::state_word(status.state),
+            "client": client,
+        });
+        (slot, info)
+    }
+
+    fn shutdown(&self) -> Result<(), String> {
+        // One more try before refusing.
+        self.record_stop();
+        if let Some(why) = self.unrecorded_stop() {
+            return Err(format!(
+                "the engine is stopped and the stop could not be recorded ({why}); the engine host stays up so the stop holds"
+            ));
+        }
+        self.shutdown.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn stop_requested(&self) {
+        self.stop_calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn stop_request_done(&self) {
+        // Settle whose stop it is while the call still counts as running.
+        self.record_stop();
+        self.stop_calls.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn status_notes(&self) -> Vec<String> {
+        match self.unrecorded_stop() {
+            Some(why) => vec![format!(
+                "warning: the stop is not on record ({why}); the engine host stays up so the stop holds"
+            )],
+            None => Vec::new(),
+        }
+    }
+
+    fn call_begun(&self) {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn call_handled(&self) {
+        self.record_stop();
+    }
+
+    fn call_ended(&self) {
+        self.touch();
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Counts a connection for as long as it lives, also when its thread panics.
+struct Connected(Arc<Host>);
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub struct Options {
+    /// Full pipe name.
+    pub pipe: String,
+    /// Seconds without a connection or a call before the host exits; 0 never.
+    pub idle_exit_s: u64,
+    pub state_dir: Option<PathBuf>,
+    pub audit: Audit,
+    /// The host serves the fake desktop, which reaches nothing on this
+    /// machine, so it may also run elevated.
+    pub fake: bool,
+}
+
+/// Why the host does not start, given whether it would run elevated.
+fn elevation_refusal(elevated: std::io::Result<bool>) -> Option<String> {
+    match elevated {
+        Ok(false) => None,
+        Ok(true) => Some(crate::pipe::ELEVATED.to_string()),
+        Err(e) => Some(format!(
+            "cannot tell whether the engine host would run elevated: {e}"
+        )),
+    }
+}
+
+/// Run the host until it is idle for too long or is told to shut down.
+/// `start_engine` is called once, after the pipe name is taken, so a second
+/// `serve` never starts a second engine. Returns the process exit code.
+pub fn run(
+    options: Options,
+    start_engine: impl FnOnce() -> Result<Arc<dyn Desktop>, String>,
+) -> i32 {
+    let refusal = if options.fake {
+        None
+    } else {
+        elevation_refusal(crate::pipe::runs_elevated())
+    };
+    if let Some(why) = refusal {
+        crate::warn(&why);
+        return ELEVATED_EXIT;
+    }
+    let mut listener = match Listener::bind(&options.pipe) {
+        Ok(listener) => listener,
+        Err(BindError::Taken) => {
+            crate::warn("already running");
+            return 0;
+        }
+        Err(BindError::Os(e)) => {
+            crate::warn(&format!("cannot open the engine host's pipe: {e}"));
+            return 1;
+        }
+    };
+    let epoch = Instant::now();
+    let desktop = match start_engine() {
+        Ok(desktop) => desktop,
+        Err(why) => {
+            crate::warn(&why);
+            return 1;
+        }
+    };
+    let first = desktop.status();
+    if format::stop_key_inactive(&first) {
+        crate::warn(format::STOP_KEY_INACTIVE);
+    }
+    // Only a real engine shares the person's stop through the default folder.
+    let default_dir = if first.platform == "fake" {
+        None
+    } else {
+        state::default_dir()
+    };
+    let host = Arc::new(Host::new(desktop.clone(), options.state_dir, default_dir));
+    host.obey_records();
+    let audit = Arc::new(Mutex::new(options.audit));
+    let pid = std::process::id();
+    let idle = Duration::from_secs(options.idle_exit_s);
+    let mut failures = 0_u32;
+    let mut shutdown_since: Option<Instant> = None;
+
+    loop {
+        // At most every tick: has the stop key been pressed here, or has a
+        // stop been recorded for every engine?
+        host.obey_default_record();
+        host.record_stop();
+        if host.shutdown.load(Ordering::SeqCst) {
+            let since = *shutdown_since.get_or_insert_with(Instant::now);
+            if host.in_flight.load(Ordering::SeqCst) == 0 || since.elapsed() > SHUTDOWN_GRACE {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        if options.idle_exit_s > 0
+            && !host.busy()
+            && locked(&host.last_activity).elapsed() >= idle
+            && host.may_idle_exit()
+        {
+            break;
+        }
+        let stream = match listener.accept(TICK_MS) {
+            Ok(Some(stream)) => stream,
+            Ok(None) => continue,
+            Err(e) => {
+                failures += 1;
+                if failures > 20 {
+                    crate::warn(&format!("the engine host's pipe keeps failing: {e}"));
+                    return 1;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+        };
+        failures = 0;
+        let Ok((reader, writer)) = stream.split() else {
+            continue;
+        };
+        host.connections.fetch_add(1, Ordering::SeqCst);
+        let connected = Connected(host.clone());
+        let session = Session::shared(desktop.clone(), audit.clone(), epoch, Some(pid));
+        let link: Arc<dyn HostLink> = host.clone();
+        let spawned = std::thread::Builder::new()
+            .name("deskhawk-connection".into())
+            .spawn(move || {
+                let _connected = connected;
+                // Text only, until the connection asks for more.
+                server::serve_on(session, BufReader::new(reader), writer, Some(link), false);
+            });
+        if spawned.is_err() {
+            // The closure, and with it the count, was dropped unrun.
+            crate::warn("cannot start a thread for a connection");
+        }
+    }
+    // Free the name first, so a new host can take it while this one ends.
+    drop(listener);
+    host.record_stop();
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeDesktop;
+    use std::fs;
+    use std::path::Path;
+
+    /// A folder of this test's own under `target`; it never names the
+    /// person's own folders.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("tmp")
+            .join(format!("deskhawk-unit-host-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A host on the fake desktop, as a host with a real engine would be
+    /// when `default` is given.
+    fn new_host(own: Option<&Path>, default: Option<&Path>) -> (Host, Arc<FakeDesktop>) {
+        let desktop = Arc::new(FakeDesktop::new());
+        let host = Host::new(
+            desktop.clone(),
+            own.map(Path::to_path_buf),
+            default.map(Path::to_path_buf),
+        );
+        (host, desktop)
+    }
+
+    fn reason(desktop: &FakeDesktop) -> Option<String> {
+        desktop.status().reason
+    }
+
+    #[test]
+    fn a_stop_key_stop_is_recorded_here_and_in_the_default_folder() {
+        let (own, default) = (scratch("key-own"), scratch("key-default"));
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.record_stop();
+        assert_eq!(state::read_stop(&own), None, "nothing is stopped yet");
+        desktop.stop(STOP_KEY_REASON);
+        host.record_stop();
+        assert_eq!(state::read_stop(&own).unwrap().reason, "stop key");
+        assert_eq!(state::read_stop(&default).unwrap().reason, "stop key");
+        assert!(host.unrecorded_stop().is_none());
+        assert!(host.status_notes().is_empty());
+        assert_eq!(host.shutdown(), Ok(()));
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn a_stop_call_is_recorded_only_in_the_hosts_own_folder() {
+        let (own, default) = (scratch("call-own"), scratch("call-default"));
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        // Even when the caller gives the stop key's own reason.
+        host.stop_requested();
+        desktop.stop(STOP_KEY_REASON);
+        host.stop_request_done();
+        host.record_stop();
+        assert_eq!(state::read_stop(&own).unwrap().reason, "stop key");
+        assert_eq!(state::read_stop(&default), None);
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn a_stop_call_that_did_not_stop_leaves_the_next_stop_key_the_persons() {
+        let (own, default) = (scratch("noop-own"), scratch("noop-default"));
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.stop_requested();
+        host.stop_request_done();
+        desktop.stop(STOP_KEY_REASON);
+        host.record_stop();
+        assert_eq!(state::read_stop(&default).unwrap().reason, "stop key");
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn the_fake_desktops_host_has_no_default_folder() {
+        let own = scratch("fake-own");
+        let (host, desktop) = new_host(Some(&own), None);
+        desktop.stop(STOP_KEY_REASON);
+        host.record_stop();
+        assert!(state::read_stop(&own).is_some());
+        assert!(host.default_recorded.load(Ordering::SeqCst));
+        host.obey_default_record();
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn a_stop_in_the_default_folder_stops_this_engine() {
+        let (own, default) = (scratch("obey-own"), scratch("obey-default"));
+        state::write_stop(&default, "stop key", SystemTime::now()).unwrap();
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.obey_records();
+        assert_eq!(desktop.status().state, RunState::Stopped);
+        assert_eq!(reason(&desktop).as_deref(), Some("stop key"));
+        host.record_stop();
+        assert_eq!(state::read_stop(&own).unwrap().reason, "stop key");
+        // On a later tick too.
+        let (own2, default2) = (scratch("obey-own2"), scratch("obey-default2"));
+        let (host, desktop) = new_host(Some(&own2), Some(&default2));
+        host.obey_records();
+        assert_eq!(desktop.status().state, RunState::Ready);
+        state::write_stop(&default2, "stop key", SystemTime::now()).unwrap();
+        host.obey_default_record();
+        assert_eq!(desktop.status().state, RunState::Stopped);
+        // A host without a default folder (the fake desktop) does not look.
+        let (host, desktop) = new_host(Some(&own2), None);
+        host.obey_default_record();
+        assert_eq!(desktop.status().state, RunState::Ready);
+        for dir in [own, default, own2, default2] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn the_hosts_own_record_holds_at_start_and_is_not_passed_on() {
+        let (own, default) = (scratch("start-own"), scratch("start-default"));
+        state::write_stop(&own, "stop key", SystemTime::now()).unwrap();
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.obey_records();
+        assert_eq!(desktop.status().state, RunState::Stopped);
+        host.record_stop();
+        assert_eq!(state::read_stop(&default), None);
+        assert!(host.unrecorded_stop().is_none());
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn a_stop_that_cannot_be_recorded_keeps_the_host_up_and_is_tried_again() {
+        let own = scratch("blocked");
+        // A file where the folder should be: nothing can be written in it.
+        fs::create_dir_all(own.parent().unwrap()).unwrap();
+        fs::write(&own, "not a folder").unwrap();
+        let (host, desktop) = new_host(Some(&own), None);
+        assert!(host.may_idle_exit());
+        assert_eq!(host.shutdown(), Ok(()));
+        host.shutdown.store(false, Ordering::SeqCst);
+
+        desktop.stop("an agent stopped it");
+        host.record_stop();
+        let why = host.unrecorded_stop().expect("not on record");
+        assert!(why.contains(&own.display().to_string()), "{why}");
+        assert!(!host.may_idle_exit());
+        let refused = host.shutdown().unwrap_err();
+        assert!(
+            refused.starts_with("the engine is stopped and the stop could not be recorded ("),
+            "{refused}"
+        );
+        assert!(refused.contains(&own.display().to_string()), "{refused}");
+        assert!(!host.shutdown.load(Ordering::SeqCst));
+        let notes = host.status_notes();
+        assert_eq!(notes.len(), 1);
+        assert!(
+            notes[0].starts_with("warning: the stop is not on record ("),
+            "{}",
+            notes[0]
+        );
+
+        // Once the folder can be written, the next tick records the stop.
+        fs::remove_file(&own).unwrap();
+        host.record_stop();
+        assert_eq!(
+            state::read_stop(&own).unwrap().reason,
+            "an agent stopped it"
+        );
+        assert!(host.unrecorded_stop().is_none());
+        assert!(host.may_idle_exit());
+        assert!(host.status_notes().is_empty());
+        assert_eq!(host.shutdown(), Ok(()));
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn with_no_state_folder_a_stop_is_not_on_record() {
+        let (host, desktop) = new_host(None, None);
+        assert_eq!(host.shutdown(), Ok(()));
+        host.shutdown.store(false, Ordering::SeqCst);
+        desktop.stop("x");
+        host.record_stop();
+        let why = host.unrecorded_stop().expect("nowhere to record it");
+        assert!(why.contains("no state folder"), "{why}");
+        assert!(host.shutdown().is_err());
+        assert!(!host.may_idle_exit());
+    }
+
+    #[test]
+    fn an_elevated_host_does_not_start() {
+        assert_eq!(elevation_refusal(Ok(false)), None);
+        assert_eq!(
+            elevation_refusal(Ok(true)).as_deref(),
+            Some(crate::pipe::ELEVATED)
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            crate::pipe::ELEVATED,
+            "the engine host does not run as administrator; start it from a normal terminal"
+        );
+        let unknown = elevation_refusal(Err(std::io::Error::other("no token")));
+        assert!(unknown.unwrap().ends_with("no token"));
+    }
+}

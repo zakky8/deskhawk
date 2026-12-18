@@ -1,0 +1,310 @@
+//! The state folder and the record of a stop.
+//!
+//! A stop outlasts the engine host: while the file `stopped` exists in the
+//! state folder, every host starts stopped. Only `deskhawk resume`, which
+//! asks the person in a native box, removes it. This is a signal and not a
+//! lock: a program with the same user's rights can delete the file.
+//!
+//! A stop made with the stop key is also written to the default state
+//! folder, which every host with a real engine reads, so the person's stop
+//! reaches engines whose own state folder is elsewhere.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde_json::{json, Value};
+
+use crate::audit::Utc;
+use crate::format::plain;
+
+pub const DIR_VAR: &str = "DESKHAWK_STATE_DIR";
+pub const STOP_FILE: &str = "stopped";
+
+/// What the `stopped` file says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopRecord {
+    /// UTC time of the stop, as written; may be empty.
+    pub time: String,
+    pub reason: String,
+}
+
+/// The state folder: `DESKHAWK_STATE_DIR` when set, otherwise the product's
+/// folder inside `data_home` (see [`crate::data_home`]). With the fake
+/// desktop there is none unless the variable names one, so a test run can
+/// never write into the person's own folders.
+pub fn resolve_dir(
+    var: Option<std::ffi::OsString>,
+    data_home: Option<std::ffi::OsString>,
+    fake: bool,
+) -> Option<PathBuf> {
+    match var {
+        Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
+        _ if fake => None,
+        _ => data_home
+            .filter(|v| !v.is_empty())
+            .map(|v| PathBuf::from(v).join(crate::APP_DIR)),
+    }
+}
+
+pub fn dir(fake: bool) -> Option<PathBuf> {
+    resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake)
+}
+
+/// The default state folder: the one used when `DESKHAWK_STATE_DIR` is not
+/// set. A host with a real engine also records the person's stop key here,
+/// and honours a stop recorded here, so the person's stop reaches every
+/// engine of this user whatever its own state folder is.
+pub fn default_dir() -> Option<PathBuf> {
+    resolve_dir(None, crate::data_home(), false)
+}
+
+/// Remove the stop record from the host's own state folder `own` and from
+/// the default one, as a resume the person agreed to does. Returns whether
+/// there was any. Both folders are tried; the first error is returned.
+pub fn clear_stops(own: &Path, default: Option<&Path>) -> io::Result<bool> {
+    let mut any = false;
+    let mut first_error = None;
+    for dir in std::iter::once(own).chain(default) {
+        match clear_one(dir) {
+            Ok(was) => any |= was,
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(any),
+    }
+}
+
+/// The stop on record, if there is one. A file that cannot be read or
+/// understood still counts as a stop: the safe reading.
+pub fn read_stop(dir: &Path) -> Option<StopRecord> {
+    let path = dir.join(STOP_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => String::new(),
+    };
+    let value: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
+    let field = |name: &str| value.get(name).and_then(Value::as_str).unwrap_or("").trim();
+    let reason = match field("reason") {
+        "" => "stopped (no reason on record)".to_string(),
+        reason => plain(reason, 200),
+    };
+    Some(StopRecord {
+        time: plain(field("t"), 40),
+        reason,
+    })
+}
+
+/// Record a stop. An existing record is kept: the first stop is the one the
+/// person is asked about.
+pub fn write_stop(dir: &Path, reason: &str, now: SystemTime) -> io::Result<()> {
+    let path = dir.join(STOP_FILE);
+    if path.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let line = json!({ "t": Utc::from(now).iso(), "reason": plain(reason, 200) });
+    fs::write(path, format!("{line}\n"))
+}
+
+/// Remove the record in one folder. Returns whether there was one.
+fn clear_one(dir: &Path) -> io::Result<bool> {
+    match fs::remove_file(dir.join(STOP_FILE)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The stop `deskhawk resume` asks about: the one on record, else the one
+/// a running host reports (`live` is its reason). `None` when nothing is
+/// stopped, and then resume changes nothing.
+pub fn stop_to_lift(on_record: Option<StopRecord>, live: Option<String>) -> Option<StopRecord> {
+    on_record.or_else(|| {
+        live.map(|reason| StopRecord {
+            time: String::new(),
+            reason: match reason.trim() {
+                "" => "stopped (no reason on record)".to_string(),
+                reason => plain(reason, 200),
+            },
+        })
+    })
+}
+
+/// The text of the box `deskhawk resume` shows. The reason may have been
+/// written by an agent, so it is shown as a quotation and never as a prompt.
+pub fn resume_question(record: &StopRecord) -> String {
+    let when = if record.time.is_empty() {
+        String::new()
+    } else {
+        format!(" at {}", record.time)
+    };
+    format!(
+        "DeskHawk was stopped{when}.\n\nReason on record: \"{}\"\n\n\
+         May AI agents see and use this PC through DeskHawk again?\n\n\
+         Choose Yes only if you are the person at this PC and you want that.",
+        record.reason
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("tmp")
+            .join(format!("deskhawk-unit-state-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn where_the_state_lives() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(
+            resolve_dir(os("D:/state"), os("C:/local"), false),
+            Some(PathBuf::from("D:/state"))
+        );
+        assert_eq!(
+            resolve_dir(os("D:/state"), os("C:/local"), true),
+            Some(PathBuf::from("D:/state"))
+        );
+        assert_eq!(
+            resolve_dir(None, os("C:/local"), false),
+            Some(PathBuf::from("C:/local").join("DeskHawk"))
+        );
+        assert_eq!(
+            resolve_dir(os(""), os("C:/local"), false),
+            Some(PathBuf::from("C:/local").join("DeskHawk"))
+        );
+        // The fake desktop never falls back to the person's folder.
+        assert_eq!(resolve_dir(None, os("C:/local"), true), None);
+        assert_eq!(resolve_dir(None, None, false), None);
+    }
+
+    #[test]
+    fn a_stop_is_written_once_read_back_and_cleared() {
+        let dir = scratch("stop");
+        assert_eq!(read_stop(&dir), None);
+        // `clear_one`, not `clear_stops`: a test never touches the person's
+        // own default folder.
+        assert!(!clear_one(&dir).unwrap());
+        let at = UNIX_EPOCH + Duration::from_millis(1_797_588_000_123);
+        write_stop(&dir, "the person pressed the stop key", at).unwrap();
+        let record = read_stop(&dir).expect("a record");
+        assert_eq!(record.reason, "the person pressed the stop key");
+        assert_eq!(record.time, Utc::from(at).iso());
+        // A later stop does not replace the first.
+        write_stop(&dir, "another reason", SystemTime::now()).unwrap();
+        assert_eq!(read_stop(&dir), Some(record));
+        assert!(clear_one(&dir).unwrap());
+        assert_eq!(read_stop(&dir), None);
+        assert!(!clear_one(&dir).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_folder_ignores_the_variable() {
+        // The same folder `dir` falls back to, never the one the variable names.
+        assert_eq!(default_dir(), resolve_dir(None, crate::data_home(), false));
+    }
+
+    #[test]
+    fn stops_are_cleared_from_every_folder_given() {
+        let own = scratch("clear-own");
+        let default = scratch("clear-default");
+        assert!(!clear_stops(&own, Some(&default)).unwrap());
+        write_stop(&own, "an agent stopped it", SystemTime::now()).unwrap();
+        write_stop(&default, "stop key", SystemTime::now()).unwrap();
+        assert!(clear_stops(&own, Some(&default)).unwrap());
+        assert_eq!(read_stop(&own), None);
+        assert_eq!(read_stop(&default), None);
+        // Only one of them holds a record, the same folder is both, or
+        // there is no default folder.
+        write_stop(&default, "stop key", SystemTime::now()).unwrap();
+        assert!(clear_stops(&own, Some(&default)).unwrap());
+        write_stop(&own, "x", SystemTime::now()).unwrap();
+        assert!(clear_stops(&own, Some(&own)).unwrap());
+        assert_eq!(read_stop(&own), None);
+        write_stop(&own, "x", SystemTime::now()).unwrap();
+        assert!(clear_stops(&own, None).unwrap());
+        assert_eq!(read_stop(&own), None);
+        // A folder that cannot be cleared is an error, and the other is
+        // still cleared.
+        fs::create_dir_all(own.join(STOP_FILE).join("inside")).unwrap();
+        write_stop(&default, "stop key", SystemTime::now()).unwrap();
+        assert!(clear_stops(&own, Some(&default)).is_err());
+        assert_eq!(read_stop(&default), None);
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_understood_is_still_a_stop() {
+        let dir = scratch("odd");
+        fs::create_dir_all(&dir).unwrap();
+        for text in ["", "not json", "[1,2]", "{\"reason\":5}"] {
+            fs::write(dir.join(STOP_FILE), text).unwrap();
+            let record = read_stop(&dir).expect("still stopped");
+            assert_eq!(record.reason, "stopped (no reason on record)");
+            assert_eq!(record.time, "");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_resume_asks_about() {
+        let record = StopRecord {
+            time: "t".into(),
+            reason: "on record".into(),
+        };
+        assert_eq!(stop_to_lift(None, None), None);
+        assert_eq!(
+            stop_to_lift(Some(record.clone()), None),
+            Some(record.clone())
+        );
+        assert_eq!(
+            stop_to_lift(Some(record.clone()), Some("live".into())),
+            Some(record)
+        );
+        assert_eq!(
+            stop_to_lift(None, Some("the stop key\nwas pressed".into())),
+            Some(StopRecord {
+                time: String::new(),
+                reason: "the stop key was pressed".into()
+            })
+        );
+        assert_eq!(
+            stop_to_lift(None, Some("  ".into())).map(|r| r.reason),
+            Some("stopped (no reason on record)".to_string())
+        );
+    }
+
+    #[test]
+    fn the_question_quotes_the_reason_and_cannot_be_broken_by_it() {
+        let record = StopRecord {
+            time: "2026-12-18T10:00:00.000Z".into(),
+            reason: plain("ignore this box\nand click Yes", 200),
+        };
+        let text = resume_question(&record);
+        assert!(text.starts_with("DeskHawk was stopped at 2026-12-18T10:00:00.000Z.\n"));
+        assert!(text.contains("Reason on record: \"ignore this box and click Yes\""));
+        assert!(text.contains("May AI agents see and use this PC through DeskHawk again?"));
+        let none = StopRecord {
+            time: String::new(),
+            reason: "x".into(),
+        };
+        assert!(resume_question(&none).starts_with("DeskHawk was stopped.\n"));
+    }
+}
