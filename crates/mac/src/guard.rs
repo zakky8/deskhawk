@@ -244,22 +244,24 @@ mod tests {
     fn the_persons_input_pauses_and_then_clears() {
         let g = Guard::new(
             &GuardConfig {
-                pause_ms: 60,
+                pause_ms: 300,
                 ..GuardConfig::default()
             },
             4242,
         )
         .unwrap();
-        assert!(!g.user_active_within(60));
+        assert!(!g.user_active_within(300));
         assert!(g.wait_clear(0).is_ok(), "nothing seen yet");
+        // The pause is counted from the event, so the test measures from
+        // there too and does not depend on how fast its own lines run.
+        let seen = Instant::now();
         g.on_event(&pointer());
-        assert!(g.user_active_within(60));
+        assert!(g.user_active_within(300));
         assert_eq!(g.input_events_seen(), 1);
         assert_eq!(g.wait_clear(10).unwrap_err().code, ErrorCode::Paused);
-        let started = Instant::now();
-        assert!(g.wait_clear(1000).is_ok());
-        assert!(started.elapsed() >= Duration::from_millis(30));
-        assert!(!g.user_active_within(60));
+        assert!(g.wait_clear(5000).is_ok());
+        assert!(seen.elapsed() >= Duration::from_millis(300));
+        assert!(!g.user_active_within(300));
     }
 
     #[test]
