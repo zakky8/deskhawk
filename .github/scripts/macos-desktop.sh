@@ -13,7 +13,7 @@ step windows || fail=1
 step see --window Calculator --max 120 | tee see.txt
 grep -q 'button' see.txt || { echo "see listed no button"; fail=1; }
 
-ref() { grep -E "^\s+e[0-9]+ button \"($1)\"" see.txt | head -1 | awk '{print $1}'; }
+ref() { grep -iE "^\s+e[0-9]+ button \"($1)\"" see.txt | head -1 | awk '{print $1}'; }
 seven=$(ref '7|seven'); times=$(ref 'multiply|×|\*'); six=$(ref '6|six'); equals=$(ref 'equals|=')
 echo "refs: 7=$seven times=$times 6=$six equals=$equals"
 if [ -n "$seven" ] && [ -n "$six" ] && [ -n "$times" ] && [ -n "$equals" ]; then
