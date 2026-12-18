@@ -1120,6 +1120,56 @@ impl Desktop for FakeDesktop {
         })
     }
 
+    /// A capture of one window alone is light grey all over, so a test can
+    /// tell it from a picture of the screen.
+    fn look_window_only(&self, window: u64, target: &LookTarget, _max_px: u32) -> Result<Look> {
+        let g = self.lock();
+        let wi = g.window_index(&WindowSel::Id(window))?;
+        let frame = g.windows[wi].info.rect;
+        let rect = match target {
+            LookTarget::Window(WindowSel::Id(id)) if *id == window => frame,
+            LookTarget::Element(r) => match g.locate(r) {
+                Some((at, ei)) if at == wi => g.windows[wi].elements[ei].rect,
+                Some(_) => return Err(Error::refused(format!("{r} is not in that window"))),
+                None => return Err(Error::stale(format!("{r} is gone"))),
+            },
+            LookTarget::Region(r) => {
+                let x = r.x.max(frame.x);
+                let y = r.y.max(frame.y);
+                let w = (r.x + r.w).min(frame.x + frame.w) - x;
+                let h = (r.y + r.h).min(frame.y + frame.h) - y;
+                if w <= 0 || h <= 0 {
+                    return Err(Error::invalid("the region is not in that window"));
+                }
+                Rect::new(x, y, w, h)
+            }
+            _ => return Err(Error::invalid("one window, an element of it or a region")),
+        };
+        Ok(Look {
+            png: png_rgb(4, 4, &[240; 48]),
+            rect,
+            width: 4,
+            height: 4,
+            colors: vec![ColorShare {
+                hex: "#f0f0f0".into(),
+                name: "light grey".into(),
+                share: 1.0,
+            }],
+        })
+    }
+
+    fn colors_window_only(&self, window: u64, refs: &[String]) -> Result<Vec<ElementColors>> {
+        let wi = self.lock().window_index(&WindowSel::Id(window))?;
+        let mine: Vec<String> = {
+            let g = self.lock();
+            refs.iter()
+                .filter(|r| g.locate(r).is_some_and(|(at, _)| at == wi))
+                .cloned()
+                .collect()
+        };
+        self.colors(&WindowSel::Id(window), &mine)
+    }
+
     fn stop(&self, reason: &str) {
         let mut g = self.lock();
         if g.stopped.is_none() {

@@ -38,7 +38,7 @@ pub use marks::draw_marks;
 pub use ocr::{recognise, TextLine, Word};
 pub use regions::{colors_of, segment, Colors, Region, RegionKind};
 #[cfg(windows)]
-pub use session::{CaptureOptions, CaptureSession, SessionInfo, Stopper};
+pub use session::{grab_window, CaptureOptions, CaptureSession, SessionInfo, Stopper};
 #[cfg(windows)]
 pub use surface::{
     ItemKind, SurfaceChange, SurfaceChangeKind, SurfaceItem, SurfaceWatcher, WatchStats,

@@ -1564,7 +1564,8 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
         &["--fake", "act", "click", "960,560"],
         &["--fake", "act", "focus", "0x1002"],
         &["--fake", "look", "screen"],
-        &["--fake", "look", "window", "focused"],
+        &["--fake", "look", "window", "0x1002"],
+        &["--fake", "look", "region", "960", "130", "20", "20"],
     ] {
         let (code, out, _) = bed.run(args);
         assert_eq!(code, 1, "{args:?}: {out}");
@@ -1585,6 +1586,10 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
     }
     let (_, out, _) = bed.run(&["--fake", "status"]);
     assert!(out.contains("\nlimit: fakeedit\n"), "{out}");
+    // A window inside the limit is looked at, from its capture alone.
+    let (code, out, _) = bed.run(&["--fake", "look", "window", "focused"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("look [100,100 800x600]"), "{out}");
 
     // Wider: the fake desktop has nobody to ask, so nothing changes.
     for args in [

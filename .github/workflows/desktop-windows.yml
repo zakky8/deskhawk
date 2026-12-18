@@ -13,6 +13,7 @@ on:
       - "crates/input/**"
       - "crates/cli/src/limit.rs"
       - "crates/cli/src/pipe.rs"
+      - "crates/fixture/**"
       - ".github/workflows/desktop-windows.yml"
       - ".github/scripts/windows-desktop.ps1"
 
@@ -32,7 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --locked -p deskhawk
+        run: cargo build --locked -p deskhawk -p deskhawk-fixture
       - name: Drive Notepad
         shell: powershell
-        run: .\.github\scripts\windows-desktop.ps1 "$PWD\target\debug\deskhawk.exe"
+        run: .\.github\scripts\windows-desktop.ps1 "$PWD\target\debug\deskhawk.exe" "$PWD\target\debug\deskhawk-canvas.exe"

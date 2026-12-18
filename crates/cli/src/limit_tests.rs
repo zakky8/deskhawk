@@ -244,6 +244,177 @@ fn the_default_folder_limits_a_host_with_a_folder_of_its_own() {
     let _ = fs::remove_dir_all(&default);
 }
 
+/// The `limit` lines of an audit log folder, in order.
+fn limit_lines(audit_dir: &Path) -> Vec<Value> {
+    let Ok(days) = fs::read_dir(audit_dir) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for day in days {
+        let text = fs::read_to_string(day.unwrap().path()).unwrap();
+        lines.extend(
+            text.lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .filter(|l| l["limit"].is_string()),
+        );
+    }
+    lines
+}
+
+/// A store on a folder of its own, holding `apps`, that logs to a folder of
+/// its own.
+fn held_store(name: &str, apps: &[&str]) -> (LimitStore, PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let audit_dir = scratch(&format!("{name}-audit"));
+    let store = LimitStore::new(Some(dir.clone()), None);
+    store.log_to(Arc::new(Mutex::new(Audit::at(&audit_dir))));
+    store.save(Some(&set(apps))).unwrap();
+    (store, dir, audit_dir)
+}
+
+#[test]
+fn a_deleted_limit_file_does_not_widen_a_running_host() {
+    let (store, dir, audit_dir) = held_store("held-deleted", &["fakeedit"]);
+    fs::remove_file(dir.join(LIMIT_FILE)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    }
+    // The file is written back, so a later host starts with it.
+    assert_eq!(read_limit(&dir), Allowed::Apps(set(&["fakeedit"])));
+    let lines = limit_lines(&audit_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["limit"], "restored");
+    assert_eq!(lines[0]["held"], json!(["fakeedit"]));
+    assert_eq!(lines[0]["found"], Value::Null);
+    // Deleted again: a new change, one more line.
+    fs::remove_file(dir.join(LIMIT_FILE)).unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(limit_lines(&audit_dir).len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&audit_dir);
+}
+
+#[test]
+fn a_widened_limit_file_does_not_widen_a_running_host() {
+    let (store, dir, audit_dir) = held_store("held-widened", &["fakeedit"]);
+    write_limit(
+        &dir,
+        Some(&set(&["fakeedit", "fakenotes"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(read_limit(&dir), Allowed::Apps(set(&["fakeedit"])));
+    let lines = limit_lines(&audit_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["found"], json!(["fakeedit", "fakenotes"]));
+    // A file that names other apps narrows to what both allow.
+    write_limit(
+        &dir,
+        Some(&set(&["fakeedit", "notepad"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    write_limit(&dir, Some(&set(&["notepad"])), SystemTime::now()).unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&[])));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&audit_dir);
+}
+
+#[test]
+fn a_narrowed_limit_file_narrows_and_holds() {
+    let (store, dir, audit_dir) = held_store("held-narrowed", &["fakeedit", "fakenotes"]);
+    write_limit(&dir, Some(&set(&["fakeedit"])), SystemTime::now()).unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    // Narrowing is logged nowhere as a restore.
+    assert!(limit_lines(&audit_dir).is_empty());
+    // Widened back: the narrower one holds.
+    write_limit(
+        &dir,
+        Some(&set(&["fakeedit", "fakenotes"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(read_limit(&dir), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(limit_lines(&audit_dir).len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&audit_dir);
+}
+
+#[test]
+fn an_unreadable_limit_file_allows_nothing_until_it_is_restored() {
+    let (store, dir, audit_dir) = held_store("held-unreadable", &["fakeedit"]);
+    fs::write(dir.join(LIMIT_FILE), "broken").unwrap();
+    assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+    // An unreadable file is left as it is.
+    assert_eq!(fs::read_to_string(dir.join(LIMIT_FILE)).unwrap(), "broken");
+    // Restored to exactly the limit held: it works again.
+    write_limit(&dir, Some(&set(&["fakeedit"])), SystemTime::now()).unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    assert!(limit_lines(&audit_dir).is_empty());
+    // Broken, then wider: the limit held, not the wider file.
+    fs::write(dir.join(LIMIT_FILE), "broken").unwrap();
+    assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+    write_limit(
+        &dir,
+        Some(&set(&["fakeedit", "fakenotes"])),
+        SystemTime::now(),
+    )
+    .unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(read_limit(&dir), Allowed::Apps(set(&["fakeedit"])));
+    assert_eq!(limit_lines(&audit_dir).len(), 1);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&audit_dir);
+}
+
+#[test]
+fn a_host_started_on_an_unreadable_file_widens_only_through_the_box() {
+    let dir = scratch("held-unreadable-start");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(LIMIT_FILE), "broken").unwrap();
+    let store = LimitStore::new(Some(dir.clone()), None);
+    assert!(matches!(store.allowed(), Allowed::Unreadable(_)));
+    write_limit(&dir, Some(&set(&["fakeedit"])), SystemTime::now()).unwrap();
+    assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+    fs::remove_file(dir.join(LIMIT_FILE)).unwrap();
+    assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+    // The person's Yes, through `save`.
+    store.save(Some(&set(&["fakeedit"]))).unwrap();
+    assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_approved_wider_limit_is_held() {
+    let (store, dir, audit_dir) = held_store("held-approved", &["fakeedit"]);
+    store.save(Some(&set(&["fakeedit", "fakenotes"]))).unwrap();
+    assert_eq!(
+        store.reload(),
+        Allowed::Apps(set(&["fakeedit", "fakenotes"]))
+    );
+    store.save(None).unwrap();
+    assert_eq!(store.reload(), Allowed::Every);
+    assert!(limit_lines(&audit_dir).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&audit_dir);
+}
+
+#[test]
+fn a_host_started_after_the_file_was_deleted_has_no_limit() {
+    let (store, dir, audit_dir) = held_store("held-restart", &["fakeedit"]);
+    drop(store);
+    fs::remove_file(dir.join(LIMIT_FILE)).unwrap();
+    // The engine cannot tell a deleted file from no limit.
+    let store = LimitStore::new(Some(dir.clone()), None);
+    assert_eq!(store.allowed(), Allowed::Every);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&audit_dir);
+}
+
 #[test]
 fn with_no_state_folder_a_limit_cannot_be_kept() {
     let store = LimitStore::new(None, None);
@@ -1006,20 +1177,213 @@ fn rule_5_changes_outside_the_limit_are_left_out() {
 }
 
 #[test]
-fn rule_6_pixels_and_colours_are_refused_under_a_limit() {
-    let (_, lim, dir) = limited("look", Some(&["fakeedit"]));
+fn with_no_limit_pictures_are_the_engines_own() {
+    let (desktop, lim, dir) = limited("look-none", None);
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
     for target in [
         LookTarget::Screen,
         LookTarget::Region(Rect::new(0, 0, 10, 10)),
+        LookTarget::Region(Rect::new(960, 130, 20, 20)),
         LookTarget::Window(WindowSel::Focused),
-        LookTarget::Window(WindowSel::Id(EDITOR_ID)),
+        LookTarget::Window(WindowSel::Id(NOTES_ID)),
         LookTarget::Element("e1".into()),
+        LookTarget::Element("e12".into()),
+    ] {
+        assert_eq!(
+            lim.look(&target, 64),
+            desktop.look(&target, 64),
+            "{target:?}"
+        );
+        assert_eq!(
+            lim.look_marked(&target, 64),
+            desktop.look_marked(&target, 64)
+        );
+    }
+    let refs = ["e1".to_string(), "e12".to_string()];
+    assert_eq!(
+        lim.colors(&WindowSel::Focused, &refs),
+        desktop.colors(&WindowSel::Focused, &refs)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_6_a_picture_under_a_limit_is_of_one_allowed_window_alone() {
+    let (desktop, lim, dir) = limited("look", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    lim.see(&WindowSel::Id(NOTES_ID), &see_all()).ok();
+    // The window, an element of it, a region inside it: each from the
+    // capture of that window, never from the screen.
+    for (target, part) in [
+        (
+            LookTarget::Window(WindowSel::Focused),
+            LookTarget::Window(WindowSel::Id(EDITOR_ID)),
+        ),
+        (
+            LookTarget::Window(WindowSel::Title("editor".into())),
+            LookTarget::Window(WindowSel::Id(EDITOR_ID)),
+        ),
+        (
+            LookTarget::Element("e1".into()),
+            LookTarget::Element("e1".into()),
+        ),
+        (
+            LookTarget::Region(Rect::new(200, 200, 50, 50)),
+            LookTarget::Region(Rect::new(200, 200, 50, 50)),
+        ),
+    ] {
+        let look = lim.look(&target, 64).unwrap();
+        let alone = desktop.look_window_only(EDITOR_ID, &part, 64).unwrap();
+        assert_eq!(look, alone, "{target:?}");
+        assert_ne!(look.png, desktop.look(&target, 64).unwrap().png);
+    }
+    assert_eq!(
+        lim.look(&LookTarget::Element("e1".into()), 64)
+            .unwrap()
+            .rect,
+        Rect::new(120, 150, 80, 30)
+    );
+    assert_eq!(
+        lim.look(&LookTarget::Window(WindowSel::Focused), 64)
+            .unwrap()
+            .rect,
+        Rect::new(100, 100, 800, 600)
+    );
+    // The screen, every window, another app's window or element, and a
+    // region that is not wholly inside an allowed window.
+    for target in [
+        LookTarget::Screen,
+        LookTarget::Window(WindowSel::All),
+        LookTarget::Window(WindowSel::Id(NOTES_ID)),
+        LookTarget::Window(WindowSel::Title("Notes".into())),
+        LookTarget::Element("e12".into()),
+        LookTarget::Element("e999".into()),
+        LookTarget::Region(Rect::new(0, 0, 10, 10)),
+        LookTarget::Region(Rect::new(850, 150, 120, 10)),
+        LookTarget::Region(Rect::new(960, 130, 20, 20)),
+        LookTarget::Region(Rect::new(90, 90, 900, 700)),
+    ] {
+        let message = out_of_scope(lim.look(&target, 64));
+        assert!(message.contains("deskhawk limit"), "{message}");
+        no_notes(&message);
+        out_of_scope(lim.look_marked(&target, 64));
+    }
+    // The fake desktop draws no marks: refused, as on a system without
+    // window capture.
+    let message = out_of_scope(lim.look_marked(&LookTarget::Window(WindowSel::Focused), 64));
+    assert!(
+        message.contains("not available on this system"),
+        "{message}"
+    );
+    // Colours: of the allowed window only, read from its capture; refs of
+    // another window get no entry.
+    let refs = ["e1".to_string(), "e12".to_string(), "e2".to_string()];
+    let colors = lim.colors(&WindowSel::Focused, &refs).unwrap();
+    assert_eq!(
+        colors.iter().map(|c| c.r.as_str()).collect::<Vec<_>>(),
+        ["e1", "e2"]
+    );
+    assert_eq!(
+        colors,
+        desktop
+            .colors_window_only(EDITOR_ID, &["e1".to_string(), "e2".to_string()])
+            .unwrap()
+    );
+    out_of_scope(lim.colors(&WindowSel::Id(NOTES_ID), &refs));
+    // With the focus outside the limit, `focused` is refused.
+    focus_notes(&desktop);
+    out_of_scope(lim.look(&LookTarget::Window(WindowSel::Focused), 64));
+    out_of_scope(lim.colors(&WindowSel::Focused, &refs));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_6_a_region_inside_two_allowed_windows_is_refused() {
+    let (desktop, lim, dir) = limited("look-two", Some(&["fakeedit"]));
+    // A second editor window at 300,200 640x400, over the first.
+    desktop.act(
+        &[Step::Open {
+            target: "fakeedit".into(),
+        }],
+        true,
+    );
+    out_of_scope(lim.look(&LookTarget::Region(Rect::new(350, 250, 20, 20)), 64));
+    // A region in the first editor alone is fine.
+    let look = lim
+        .look(&LookTarget::Region(Rect::new(120, 120, 20, 20)), 64)
+        .unwrap();
+    assert_eq!(look.rect, Rect::new(120, 120, 20, 20));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The fake desktop without a capture of one window alone, as on a system
+/// that has none.
+struct NoWindowCapture(Arc<FakeDesktop>);
+
+impl Desktop for NoWindowCapture {
+    fn status(&self) -> Status {
+        self.0.status()
+    }
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        self.0.windows()
+    }
+    fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        self.0.see(window, opts)
+    }
+    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.0.find(query, max)
+    }
+    fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.0.act(steps, stop_on_error)
+    }
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+        self.0.changes_since(since)
+    }
+    fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        self.0.wait(since, until, timeout_ms)
+    }
+    fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
+        self.0.look(target, max_px)
+    }
+    fn colors(&self, window: &WindowSel, refs: &[String]) -> Result<Vec<ElementColors>> {
+        self.0.colors(window, refs)
+    }
+    fn stop(&self, reason: &str) {
+        self.0.stop(reason)
+    }
+}
+
+#[test]
+fn rule_6_without_window_capture_pictures_are_refused_under_a_limit() {
+    let dir = scratch("look-none-capture");
+    write_limit(&dir, Some(&set(&["fakeedit"])), SystemTime::now()).unwrap();
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let lim = Limited::new(
+        Arc::new(NoWindowCapture(Arc::new(FakeDesktop::new()))),
+        store,
+        false,
+    );
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    for target in [
+        LookTarget::Window(WindowSel::Focused),
+        LookTarget::Element("e1".into()),
+        LookTarget::Region(Rect::new(200, 200, 50, 50)),
+        LookTarget::Screen,
     ] {
         let message = out_of_scope(lim.look(&target, 64));
         assert!(message.contains("look"), "{message}");
         out_of_scope(lim.look_marked(&target, 64));
     }
-    out_of_scope(lim.colors(&WindowSel::Focused, &["e1".to_string()]));
+    let message = out_of_scope(lim.look(&LookTarget::Window(WindowSel::Focused), 64));
+    assert!(
+        message.contains("not available on this system"),
+        "{message}"
+    );
+    let message = out_of_scope(lim.colors(&WindowSel::Focused, &["e1".to_string()]));
+    assert!(
+        message.contains("not available on this system"),
+        "{message}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

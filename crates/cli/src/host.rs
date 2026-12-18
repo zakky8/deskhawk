@@ -129,8 +129,10 @@ impl Host {
         self
     }
 
-    /// Write every change of the limit, and every question, to this log.
+    /// Write every change of the limit, every question, and every limit
+    /// record written back, to this log.
     fn with_audit(mut self, audit: Arc<Mutex<Audit>>) -> Self {
+        self.limits.log_to(audit.clone());
         self.audit = Some(audit);
         self
     }

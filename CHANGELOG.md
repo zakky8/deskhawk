@@ -4,6 +4,17 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Under an app limit on Windows, `look` (also with marks) and `see --colors` work again for a window inside the limit, an element of one, or a region wholly inside one. The picture comes from a capture of that one window alone, so no other window is in it. The screen and other regions stay refused, and so does every picture on macOS and Linux.
+- A running engine host no longer widens its limit when the `limit` file is deleted or edited to allow more: it keeps the limit it holds, writes it back to the file and logs a `restored` line. Only a Yes in the question box widens it.
+
+### Fixed
+
+- `deskhawk-pilot --version` (and `-V`) prints `deskhawk-pilot <version>` instead of "unknown argument".
+
 ## [0.1.3] - 2026-12-18
 
 ### Added

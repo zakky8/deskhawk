@@ -50,6 +50,7 @@ usage: deskhawk-pilot --backend google|openai|mock [--text] [--goal \"...\"] [--
                 program; no real window is read or touched.
   --client      the name the engine keeps this session's changes under (default pilot).
   --no-overlay  do not show the pilot's pointer and status pill.
+  --version     print the version and exit (also -V).
 
 In a session without --goal, type a line to send it and `quit` to end.
 
@@ -158,6 +159,34 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         client,
         overlay,
     })
+}
+
+/// Is `--version` or `-V` among the arguments, as an option and not as the
+/// value of one?
+fn asks_version(args: &[String]) -> bool {
+    const TAKES_VALUE: [&str; 6] = [
+        "--backend",
+        "--goal",
+        "--timeout-s",
+        "--model",
+        "--desktop",
+        "--client",
+    ];
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--version" || arg == "-V" {
+            return true;
+        }
+        if TAKES_VALUE.contains(&arg.as_str()) {
+            it.next();
+        }
+    }
+    false
+}
+
+/// What `--version` prints, as `deskhawk --version` does.
+fn version_line() -> String {
+    format!("deskhawk-pilot {}", env!("CARGO_PKG_VERSION"))
 }
 
 fn out(line: &str) {
@@ -333,6 +362,10 @@ fn desktop_line(desktop: &PointerDesktop, fake: Option<&FakeDesktop>) -> String 
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if asks_version(&raw) {
+        out(&version_line());
+        return ExitCode::SUCCESS;
+    }
     if raw.is_empty() || raw.iter().any(|a| a == "--help" || a == "-h") {
         out(USAGE);
         return if raw.is_empty() {
@@ -604,6 +637,21 @@ mod tests {
         assert_eq!(a.desktop, DesktopKind::Fake);
         assert_eq!(a.client, "pilot.test-1");
         assert!(!a.overlay);
+    }
+
+    #[test]
+    fn the_version_is_asked_for_and_printed() {
+        let asked =
+            |list: &[&str]| asks_version(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(asked(&["--version"]));
+        assert!(asked(&["-V"]));
+        assert!(asked(&["--backend", "mock", "--version"]));
+        assert!(!asked(&["--backend", "mock"]));
+        assert!(!asked(&["--goal", "--version"]));
+        assert_eq!(
+            version_line(),
+            format!("deskhawk-pilot {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]
