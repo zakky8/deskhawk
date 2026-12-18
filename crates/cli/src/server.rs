@@ -395,6 +395,16 @@ pub trait HostLink: Send + Sync {
     fn call_handled(&self);
     /// The reply to a call has been written.
     fn call_ended(&self);
+    /// `deskhawk/limit`: show, set or remove the app limit. The host asks
+    /// the person itself before the limit becomes wider. The answer is
+    /// shaped like a tool result.
+    fn limit(&self, _params: &Value) -> Value {
+        json!({
+            "content": [{ "type": "text", "text": "this engine host keeps no app limit" }],
+            "structuredContent": {},
+            "isError": true,
+        })
+    }
 }
 
 /// Notification a pipe client sends when it has no more to say: a pipe has
@@ -468,6 +478,7 @@ impl Core {
                 Ok(()) => result(id, json!({})),
                 Err(why) => error(id, SHUTDOWN_REFUSED, why, None),
             }),
+            "deskhawk/limit" => Some(result(id, host.limit(params))),
             _ => None,
         }
     }

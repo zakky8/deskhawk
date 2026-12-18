@@ -1,0 +1,1356 @@
+//! The app limit: a set of apps outside of which the engine host shows and
+//! touches nothing.
+//!
+//! The person sets it with `deskhawk limit`. It is kept in the file `limit`
+//! in the state folder, next to the stop record, so it outlasts the engine
+//! host. A host with a real engine also obeys a limit recorded in the default
+//! state folder, so a host started with a state folder of its own is no way
+//! around it; when both folders hold one, only what both allow is allowed. A
+//! limit file that cannot be read or understood allows nothing.
+//!
+//! [`Limited`] stands between the engine and every door of the host (the
+//! tools, and the engine's own door), so no option a client sends can widen
+//! what it reaches. A narrower limit needs nobody's approval. Any other
+//! change is made only after the person answers Yes in a native box, which
+//! the engine host shows itself (see [`answer`]).
+//!
+//! Like the stop record, the file is a signal and not a lock: a program with
+//! the same user's rights can change it.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use std::time::{Duration, Instant, SystemTime};
+
+use deskhawk_core::{
+    Change, ChangeKind, Desktop, Effect, ElementColors, Error, ErrorCode, FindHit, Look,
+    LookTarget, MarkedLook, MouseButton, Query, Result, RunState, Scope, SeeOptions, Snapshot,
+    Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo, WindowSel, MAX_STEPS,
+    MAX_WAIT_MS,
+};
+use serde_json::{json, Map, Value};
+
+use crate::audit::{Audit, Utc};
+use crate::format::{hex_id, plain, quote};
+
+/// The file in the state folder that holds the limit.
+pub const LIMIT_FILE: &str = "limit";
+/// The title of the box that asks the person about a wider limit.
+pub const QUESTION_TITLE: &str = "DeskHawk: let agents use more apps?";
+/// The record on disk is read again when it is older than this.
+const RELOAD: Duration = Duration::from_millis(250);
+/// How often a wait under a limit looks again.
+const POLL: Duration = Duration::from_millis(50);
+/// Longest app name taken, in characters.
+const MAX_APP_CHARS: usize = 64;
+/// Refs remembered before those of closed windows are dropped.
+const MAX_REFS: usize = 200_000;
+/// Why no step runs while the question box is open.
+const QUESTION_OPEN: &str =
+    "a question about the app limit is open at the PC; no step runs until the person answers it";
+/// The programs whose windows ask the person a question: the resume box and
+/// this one. None of them can be in a limit, so no agent can answer one
+/// through DeskHawk.
+const QUESTION_APPS: &[&str] = &[
+    "deskhawk",
+    "deskhawk-pilot",
+    "zenity",
+    "kdialog",
+    "osascript",
+];
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What the limit allows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Allowed {
+    /// No limit: every window, as without this feature.
+    Every,
+    /// Only the windows of these apps.
+    Apps(BTreeSet<String>),
+    /// A limit is on record but cannot be read: nothing is allowed. The text
+    /// says why.
+    Unreadable(String),
+}
+
+/// The apps as one line: `calculatorapp, notepad`.
+fn names<'a>(apps: impl IntoIterator<Item = &'a String>) -> String {
+    apps.into_iter()
+        .map(|a| plain(a, 40))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Allowed {
+    /// Is there a limit at all?
+    pub fn is_limited(&self) -> bool {
+        !matches!(self, Self::Every)
+    }
+
+    /// May a window of this app be seen and used? A window with no app name
+    /// is allowed only when there is no limit.
+    pub fn allows(&self, app: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Apps(set) => !app.is_empty() && set.contains(app),
+            Self::Unreadable(_) => false,
+        }
+    }
+
+    /// What both allow.
+    fn and(self, other: Allowed) -> Allowed {
+        match (self, other) {
+            (Self::Every, x) | (x, Self::Every) => x,
+            (Self::Unreadable(why), _) | (_, Self::Unreadable(why)) => Self::Unreadable(why),
+            (Self::Apps(a), Self::Apps(b)) => Self::Apps(a.intersection(&b).cloned().collect()),
+        }
+    }
+
+    /// One line for `status` and `deskhawk limit`.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Every => "no limit".to_string(),
+            Self::Apps(set) if set.is_empty() => "limit: no app".to_string(),
+            Self::Apps(set) => format!("limit: {}", names(set)),
+            Self::Unreadable(why) => format!(
+                "limit: the limit file cannot be read ({}); nothing is allowed until the person sets the limit again",
+                plain(why, 200)
+            ),
+        }
+    }
+
+    /// The message of every refusal: what is allowed, and who can change it.
+    /// It never names what was refused.
+    pub fn refusal(&self) -> String {
+        let what = match self {
+            Self::Every => "every app can be seen and used".to_string(),
+            Self::Apps(set) if set.is_empty() => "no app can be seen or used".to_string(),
+            Self::Apps(set) => format!("only {} can be seen and used", names(set)),
+            Self::Unreadable(why) => format!(
+                "the limit file cannot be read ({}), so no app can be seen or used",
+                plain(why, 200)
+            ),
+        };
+        format!(
+            "outside the app limit: {what}; only the person at the PC can change the limit, with `deskhawk limit`"
+        )
+    }
+
+    /// The limit in JSON: `null`, the list of apps, or an empty list and the
+    /// reason it cannot be read.
+    pub fn json(&self) -> Value {
+        match self {
+            Self::Every => Value::Null,
+            Self::Apps(set) => json!(set),
+            Self::Unreadable(_) => json!([]),
+        }
+    }
+
+    fn error(&self) -> Error {
+        Error::new(ErrorCode::OutOfScope, self.refusal())
+    }
+}
+
+/// An app name as a limit holds it: trimmed and lower case, as the engine
+/// reports apps (`notepad`, `calculatorapp`). A name with a folder in it is
+/// refused, and so are the programs that show the person's questions.
+pub fn app_name(text: &str) -> std::result::Result<String, String> {
+    let name = text.trim().to_lowercase();
+    if name.is_empty() {
+        return Err("an app name must not be empty".into());
+    }
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    if name.chars().count() > MAX_APP_CHARS || name.chars().any(bad) {
+        return Err(format!(
+            "{} is not an app name: give the program's name without a folder, such as notepad",
+            quote(&name)
+        ));
+    }
+    if QUESTION_APPS.contains(&name.as_str()) {
+        return Err(format!(
+            "{name} cannot be in a limit: its windows ask the person questions that only the person may answer"
+        ));
+    }
+    Ok(name)
+}
+
+/// The limit on record in one folder. No file is no limit; a file that
+/// cannot be read or understood allows nothing.
+pub fn read_limit(dir: &Path) -> Allowed {
+    let path = dir.join(LIMIT_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Allowed::Every,
+        Err(e) => return Allowed::Unreadable(format!("{}: {e}", path.display())),
+    };
+    let apps = serde_json::from_str::<Value>(text.trim())
+        .ok()
+        .and_then(|v| {
+            v.get("apps")?
+                .as_array()?
+                .iter()
+                .map(|a| app_name(a.as_str()?).ok())
+                .collect::<Option<BTreeSet<String>>>()
+        });
+    match apps {
+        Some(apps) => Allowed::Apps(apps),
+        None => Allowed::Unreadable(format!(
+            "{} does not hold a limit DeskHawk wrote",
+            path.display()
+        )),
+    }
+}
+
+/// Record a limit in one folder, or remove it (`None`). The new file takes
+/// the old one's place in one step, so a reader never sees half of it.
+pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime) -> io::Result<()> {
+    let path = dir.join(LIMIT_FILE);
+    let Some(apps) = apps else {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    fs::create_dir_all(dir)?;
+    let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
+    let fresh = dir.join(format!("{LIMIT_FILE}.new"));
+    fs::write(&fresh, format!("{line}\n"))?;
+    fs::rename(&fresh, &path)
+}
+
+/// The limit of one engine host: its own state folder and, for a host with
+/// a real engine, the default one. The records are read again at most four
+/// times a second, so a change made elsewhere soon holds here too.
+pub struct LimitStore {
+    own: Option<PathBuf>,
+    default: Option<PathBuf>,
+    current: Mutex<(Allowed, Instant)>,
+    /// Shared by every step while it runs and held alone while the question
+    /// box is open, so no step's input can land on the box.
+    gate: RwLock<()>,
+}
+
+impl LimitStore {
+    pub fn new(own: Option<PathBuf>, default: Option<PathBuf>) -> Self {
+        let default = default.filter(|d| own.as_ref() != Some(d));
+        let store = Self {
+            own,
+            default,
+            current: Mutex::new((Allowed::Every, Instant::now())),
+            gate: RwLock::new(()),
+        };
+        store.reload();
+        store
+    }
+
+    fn folders(&self) -> impl Iterator<Item = &PathBuf> {
+        self.own.iter().chain(self.default.iter())
+    }
+
+    /// What is allowed now.
+    pub fn allowed(&self) -> Allowed {
+        {
+            let current = locked(&self.current);
+            if current.1.elapsed() < RELOAD {
+                return current.0.clone();
+            }
+        }
+        self.reload()
+    }
+
+    /// Read the records again.
+    pub fn reload(&self) -> Allowed {
+        let allowed = self
+            .folders()
+            .map(|dir| read_limit(dir))
+            .fold(Allowed::Every, Allowed::and);
+        *locked(&self.current) = (allowed.clone(), Instant::now());
+        allowed
+    }
+
+    /// Taken by a step for as long as it runs. `None` while the question box
+    /// is open: the step must not run.
+    pub fn acting(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        match self.gate.try_read() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// Taken for as long as the question box is open. It waits for the steps
+    /// that are running to end, and no step starts until it is dropped.
+    pub fn asking(&self) -> RwLockWriteGuard<'_, ()> {
+        self.gate
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Record a new limit, or none, in every folder, and read it back. Both
+    /// folders are tried; the first error is returned.
+    pub fn save(&self, apps: Option<&BTreeSet<String>>) -> std::result::Result<Allowed, String> {
+        if self.own.is_none() {
+            return Err(
+                "there is no state folder to keep the limit in; set DESKHAWK_STATE_DIR".into(),
+            );
+        }
+        let now = SystemTime::now();
+        let mut first_error = None;
+        for dir in self.folders() {
+            if let Err(e) = write_limit(dir, apps, now) {
+                first_error.get_or_insert_with(|| {
+                    format!("cannot write the limit in {}: {e}", dir.display())
+                });
+            }
+        }
+        let allowed = self.reload();
+        match first_error {
+            Some(why) => Err(why),
+            None => Ok(allowed),
+        }
+    }
+}
+
+/// What a `deskhawk limit` command asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// No limit.
+    Off,
+    /// Only these apps.
+    Apps(BTreeSet<String>),
+}
+
+/// What a change of the limit needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing changes.
+    Same,
+    /// As narrow as the limit now, or narrower: nobody is asked.
+    Narrower,
+    /// The person must agree. `added` names the apps that would become
+    /// allowed; empty means every app.
+    Wider { added: Vec<String> },
+}
+
+/// Does `wanted` narrow the limit, or widen it?
+pub fn decide(current: &Allowed, wanted: &Wanted) -> Verdict {
+    let now = match current {
+        Allowed::Every => {
+            return match wanted {
+                Wanted::Off => Verdict::Same,
+                Wanted::Apps(_) => Verdict::Narrower,
+            }
+        }
+        Allowed::Apps(set) => set.clone(),
+        Allowed::Unreadable(_) => BTreeSet::new(),
+    };
+    match wanted {
+        Wanted::Off => Verdict::Wider { added: Vec::new() },
+        Wanted::Apps(new) if new.is_subset(&now) => Verdict::Narrower,
+        Wanted::Apps(new) => Verdict::Wider {
+            added: new.difference(&now).cloned().collect(),
+        },
+    }
+}
+
+/// The text of the box that asks about a wider limit. The app names come
+/// from the engine's window list and are shown as plain words.
+pub fn widen_question(current: &Allowed, added: &[String]) -> String {
+    let now = match current {
+        Allowed::Every => "every app".to_string(),
+        Allowed::Apps(set) if !set.is_empty() => names(set),
+        Allowed::Apps(_) => "no app".to_string(),
+        Allowed::Unreadable(_) => "no app (the limit file cannot be read)".to_string(),
+    };
+    let would = if added.is_empty() {
+        "every app: the limit would be removed".to_string()
+    } else {
+        format!("{} as well", names(added))
+    };
+    format!(
+        "A deskhawk limit command asks to let AI agents see and use more apps through DeskHawk.\n\n\
+         Allowed now: {now}\nWould be allowed: {would}\n\n\
+         Choose Yes only if you are the person at this PC and you want that."
+    )
+}
+
+/// May `open` start this target under a limit of `apps`? Only a program:
+/// a bare name or a path whose file name, without `.exe` (or `.app`), is an
+/// allowed app. Documents, folders, shortcuts and URLs are refused.
+pub fn opens(target: &str, apps: &BTreeSet<String>) -> bool {
+    let mut t = target.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t = t[1..t.len() - 1].trim();
+    }
+    // A scheme (two characters or more before a colon) is a URL; one
+    // letter is a drive.
+    let scheme = t.find(':').is_some_and(|colon| {
+        let s = &t[..colon];
+        s.len() >= 2
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    if t.is_empty() || scheme || t.starts_with("\\\\") || t.starts_with("//") {
+        return false;
+    }
+    let name = t.rsplit(['\\', '/']).next().unwrap_or(t);
+    let name = name.trim_end_matches(['.', ' ']);
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot + 1..]),
+        _ => (name, ""),
+    };
+    let program =
+        ext.is_empty() || ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("app");
+    if !program || stem.is_empty() {
+        return false;
+    }
+    // A folder of that name is not a program, except an app bundle.
+    if !ext.eq_ignore_ascii_case("app") && Path::new(t).is_dir() {
+        return false;
+    }
+    apps.contains(&stem.to_lowercase())
+}
+
+// ------------------------------------------------------------ the request
+
+/// A reply of `deskhawk/limit`, shaped like a tool result.
+fn reply(text: String, data: Map<String, Value>, is_error: bool) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": Value::Object(data),
+        "isError": is_error,
+    })
+}
+
+fn refused(text: impl Into<String>) -> Value {
+    let text = text.into();
+    let mut data = Map::new();
+    data.insert(
+        "error".into(),
+        json!({ "code": "invalid", "message": text.clone() }),
+    );
+    reply(text, data, true)
+}
+
+/// A list of strings in the request, or none.
+fn strings(params: &Value, key: &str) -> std::result::Result<Vec<String>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect::<Option<Vec<String>>>()
+            .ok_or_else(|| format!("limit: \"{key}\" must be a list of strings")),
+        Some(_) => Err(format!("limit: \"{key}\" must be a list of strings")),
+    }
+}
+
+/// One window a selector picked, for the reply.
+struct Picked {
+    sel: String,
+    window: WindowInfo,
+}
+
+fn note(audit: Option<&Mutex<Audit>>, fields: Value) {
+    if let Some(audit) = audit {
+        locked(audit).note(fields);
+    }
+}
+
+/// Answer `deskhawk/limit`: show the limit (no fields), set it to the apps
+/// of the windows `windows` picks now and the names in `apps`, or remove it
+/// (`off`). A wider limit is set only when `ask` returns true, which in the
+/// engine host means the person answered Yes in a native box. `desktop` is
+/// the engine itself, not limited: a selector may pick any window.
+pub fn answer(
+    store: &LimitStore,
+    desktop: &dyn Desktop,
+    params: &Value,
+    ask: &dyn Fn(&str, &str) -> bool,
+    audit: Option<&Mutex<Audit>>,
+) -> Value {
+    let off = match params.get("off") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return refused("limit: \"off\" must be true or false"),
+    };
+    let (sels, given) = match (strings(params, "windows"), strings(params, "apps")) {
+        (Ok(sels), Ok(apps)) => (sels, apps),
+        (Err(why), _) | (_, Err(why)) => return refused(why),
+    };
+    let current = store.reload();
+    if !off && sels.is_empty() && given.is_empty() {
+        let mut data = Map::new();
+        data.insert("limit".into(), current.json());
+        if let Allowed::Unreadable(why) = &current {
+            data.insert("error".into(), json!(plain(why, 300)));
+        }
+        return reply(current.line(), data, false);
+    }
+    if off && !(sels.is_empty() && given.is_empty()) {
+        return refused("limit: --off takes no window and no --app");
+    }
+
+    let mut picked = Vec::new();
+    let mut named = Vec::new();
+    let wanted = if off {
+        Wanted::Off
+    } else {
+        let list = if sels.is_empty() {
+            Vec::new()
+        } else {
+            match desktop.windows() {
+                Ok(list) => list,
+                Err(e) => return refused(format!("limit: cannot list the windows: {}", e.message)),
+            }
+        };
+        let mut apps = BTreeSet::new();
+        for sel in &sels {
+            let parsed = match crate::steps::window_sel(&json!(sel), "limit", false, "") {
+                Ok(parsed) => parsed,
+                Err(e) => return refused(format!("limit: {}: {}", quote(sel), e.problem)),
+            };
+            let Some(window) = list.iter().find(|w| crate::steps::picks(&parsed, w)) else {
+                return refused(format!(
+                    "limit: {} picks no window now; open the app first, or name it with --app NAME",
+                    quote(sel)
+                ));
+            };
+            if window.app.is_empty() {
+                return refused(format!(
+                    "limit: the window {} picks has no app name; name the app with --app NAME",
+                    quote(sel)
+                ));
+            }
+            match app_name(&window.app) {
+                Ok(app) => apps.insert(app),
+                Err(why) => return refused(format!("limit: {why}")),
+            };
+            picked.push(Picked {
+                sel: sel.clone(),
+                window: window.clone(),
+            });
+        }
+        for given in &given {
+            match app_name(given) {
+                Ok(app) => {
+                    apps.insert(app.clone());
+                    named.push(app);
+                }
+                Err(why) => return refused(format!("limit: {why}")),
+            }
+        }
+        Wanted::Apps(apps)
+    };
+
+    let verdict = decide(&current, &wanted);
+    if verdict == Verdict::Same {
+        let mut data = Map::new();
+        data.insert("limit".into(), Value::Null);
+        data.insert("changed".into(), json!(false));
+        return reply("no limit: there was none to remove".into(), data, false);
+    }
+    let asked = matches!(verdict, Verdict::Wider { .. });
+    if let Verdict::Wider { added } = &verdict {
+        let yes = {
+            let _no_step_runs = store.asking();
+            ask(QUESTION_TITLE, &widen_question(&current, added))
+        };
+        note(
+            audit,
+            json!({
+                "limit": "ask",
+                "added": if added.is_empty() { json!("every app") } else { json!(added) },
+                "was": current.json(),
+                "answer": if yes { "yes" } else { "no" },
+            }),
+        );
+        if !yes {
+            let mut data = Map::new();
+            data.insert("limit".into(), current.json());
+            data.insert("changed".into(), json!(false));
+            data.insert("asked".into(), json!(true));
+            data.insert(
+                "error".into(),
+                json!({ "code": "refused", "message": "the person did not allow more apps" }),
+            );
+            return reply(
+                format!(
+                    "the limit is unchanged: the person did not allow more apps\n{}",
+                    current.line()
+                ),
+                data,
+                true,
+            );
+        }
+    }
+
+    let apps = match &wanted {
+        Wanted::Off => None,
+        Wanted::Apps(apps) => Some(apps),
+    };
+    let now = match store.save(apps) {
+        Ok(now) => now,
+        Err(why) => return refused(format!("limit: {why}\n{}", store.reload().line())),
+    };
+    note(
+        audit,
+        json!({
+            "limit": if apps.is_some() { "set" } else { "off" },
+            "apps": now.json(),
+            "was": current.json(),
+            "asked": asked,
+        }),
+    );
+
+    let mut data = Map::new();
+    data.insert("limit".into(), now.json());
+    data.insert("changed".into(), json!(true));
+    data.insert("asked".into(), json!(asked));
+    if apps.is_none() {
+        return reply(
+            "no limit: every app can be seen and used again".into(),
+            data,
+            false,
+        );
+    }
+    let mut text = now.line();
+    for p in &picked {
+        text.push_str(&format!(
+            "\n  {}: window {} {} ({})",
+            plain(&p.sel, 80),
+            hex_id(p.window.id),
+            quote(&p.window.title),
+            plain(&p.window.app, 40)
+        ));
+    }
+    for app in &named {
+        text.push_str(&format!("\n  --app {}", plain(app, 40)));
+    }
+    if asked {
+        text.push_str("\n  the person allowed this in the question box");
+    }
+    data.insert(
+        "picked".into(),
+        picked
+            .iter()
+            .map(|p| {
+                json!({
+                    "window": p.sel,
+                    "id": hex_id(p.window.id),
+                    "title": plain(&p.window.title, 80),
+                    "app": p.window.app,
+                })
+            })
+            .collect(),
+    );
+    data.insert("apps".into(), json!(named));
+    reply(text, data, false)
+}
+
+// ---------------------------------------------------------- enforcement
+
+/// What the engine has handed out, whatever the limit was at the time.
+#[derive(Default)]
+struct Seen {
+    /// The window of every ref. A ref names one control of one window for
+    /// the life of the engine and is never handed out again.
+    refs: HashMap<String, u64>,
+    /// The app of every window.
+    apps: HashMap<u64, String>,
+}
+
+/// The engine as every door of the host sees it: within the limit.
+///
+/// With no limit, every call goes to the engine unchanged. With a limit,
+/// windows of other apps are left out of every list and refused as targets
+/// with `out_of_scope`, and the steps of an `act` are checked one at a time
+/// as each is about to run. The methods of [`Desktop`] leave the changes of
+/// other windows out too; the `_raw` methods keep them for a caller that
+/// counts what it leaves out.
+pub struct Limited {
+    inner: Arc<dyn Desktop>,
+    store: Arc<LimitStore>,
+    /// Ask the system which window is at a point, instead of reading it off
+    /// the window list. Off for the fake desktop.
+    system_points: bool,
+    seen: Mutex<Seen>,
+}
+
+impl Limited {
+    pub fn new(inner: Arc<dyn Desktop>, store: Arc<LimitStore>, system_points: bool) -> Self {
+        Self {
+            inner,
+            store,
+            system_points,
+            seen: Mutex::new(Seen::default()),
+        }
+    }
+
+    pub fn allowed(&self) -> Allowed {
+        self.store.allowed()
+    }
+
+    /// The engine's window list, every window, noting each one's app.
+    fn list(&self) -> Result<Vec<WindowInfo>> {
+        let list = self.inner.windows()?;
+        let mut seen = locked(&self.seen);
+        for w in &list {
+            seen.apps.insert(w.id, w.app.clone());
+        }
+        if seen.refs.len() > MAX_REFS {
+            let open: std::collections::HashSet<u64> = list.iter().map(|w| w.id).collect();
+            seen.refs.retain(|_, window| open.contains(window));
+        }
+        Ok(list)
+    }
+
+    /// Note the apps of the windows open now, for the changes about to be
+    /// listed.
+    pub fn note_windows(&self) {
+        let _ = self.list();
+    }
+
+    fn note_refs<'a>(&self, window: u64, refs: impl IntoIterator<Item = &'a String>) {
+        let mut seen = locked(&self.seen);
+        for r in refs {
+            seen.refs.insert(r.clone(), window);
+        }
+    }
+
+    fn note_changes(&self, changes: &[Change]) {
+        let mut seen = locked(&self.seen);
+        for c in changes {
+            match &c.kind {
+                ChangeKind::WindowOpened { app, .. }
+                | ChangeKind::WindowClosed { app, .. }
+                | ChangeKind::WindowFocused { app, .. } => {
+                    seen.apps.insert(c.window, app.clone());
+                }
+                ChangeKind::ElementAdded { element } => {
+                    seen.refs.insert(element.r.clone(), c.window);
+                }
+                ChangeKind::ElementRemoved { r, .. }
+                | ChangeKind::ElementChanged { r, .. }
+                | ChangeKind::FocusMoved { r, .. } => {
+                    seen.refs.insert(r.clone(), c.window);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn note_results(&self, results: &[StepResult]) {
+        for r in results {
+            self.note_changes(&r.changes);
+        }
+    }
+
+    fn app_of(&self, window: u64) -> Option<String> {
+        locked(&self.seen).apps.get(&window).cloned()
+    }
+
+    fn window_allowed(&self, allowed: &Allowed, window: u64) -> bool {
+        self.app_of(window).is_some_and(|app| allowed.allows(&app))
+    }
+
+    /// Is this change listed under the limit? A change of no window is; a
+    /// window opening, closing or coming to the front goes by the app it
+    /// carries; any other by the app of its window. A window never seen is
+    /// outside.
+    pub fn keeps(&self, allowed: &Allowed, c: &Change) -> bool {
+        if !allowed.is_limited() || c.window == 0 {
+            return true;
+        }
+        match &c.kind {
+            ChangeKind::WindowOpened { app, .. }
+            | ChangeKind::WindowClosed { app, .. }
+            | ChangeKind::WindowFocused { app, .. } => allowed.allows(app),
+            _ => self.window_allowed(allowed, c.window),
+        }
+    }
+
+    fn keep(&self, allowed: &Allowed, changes: Vec<Change>) -> Vec<Change> {
+        changes
+            .into_iter()
+            .filter(|c| self.keeps(allowed, c))
+            .collect()
+    }
+
+    /// The windows inside the limit, and how many others there are.
+    pub fn windows_counted(&self) -> Result<(Vec<WindowInfo>, usize)> {
+        let allowed = self.allowed();
+        let list = self.list()?;
+        let total = list.len();
+        let inside: Vec<WindowInfo> = list
+            .into_iter()
+            .filter(|w| allowed.allows(&w.app))
+            .collect();
+        let outside = total - inside.len();
+        Ok((inside, outside))
+    }
+
+    /// The one window inside the limit that a selector picks. Windows of
+    /// other apps count as absent, so whether one of them would have matched
+    /// is never told.
+    fn pick(&self, allowed: &Allowed, sel: &WindowSel) -> Result<WindowInfo> {
+        if *sel == WindowSel::All {
+            return Err(Error::invalid("one window is needed here, not all"));
+        }
+        self.list()?
+            .into_iter()
+            .filter(|w| allowed.allows(&w.app))
+            .find(|w| crate::steps::picks(sel, w))
+            .ok_or_else(|| allowed.error())
+    }
+
+    /// The listed window at a screen point: the one the system reports
+    /// there, or, for the fake desktop, the front-most one whose rectangle
+    /// holds the point.
+    fn window_at(&self, list: &[WindowInfo], x: i32, y: i32) -> Option<WindowInfo> {
+        #[cfg(windows)]
+        if self.system_points {
+            let (root, owner) = crate::pipe::window_at(x, y);
+            return [root, owner]
+                .into_iter()
+                .filter(|id| *id != 0)
+                .find_map(|id| list.iter().find(|w| w.id == id))
+                .cloned();
+        }
+        #[cfg(not(windows))]
+        let _ = self.system_points;
+        list.iter()
+            .find(|w| !w.minimized && w.rect.contains(x, y))
+            .cloned()
+    }
+
+    /// The step to run when it is inside the limit; selectors are replaced by
+    /// the id of the window checked, so the engine acts on that window.
+    fn check_step(&self, allowed: &Allowed, step: &Step) -> Result<Step> {
+        let ref_ok = |r: &str| {
+            let window = locked(&self.seen).refs.get(r).copied();
+            window.is_some_and(|w| self.window_allowed(allowed, w))
+        };
+        let inside = |ok: bool| {
+            if ok {
+                Ok(step.clone())
+            } else {
+                Err(allowed.error())
+            }
+        };
+        match step {
+            Step::Click {
+                target: Target::Ref(r),
+                ..
+            }
+            | Step::Scroll {
+                target: Target::Ref(r),
+                ..
+            }
+            | Step::Invoke { target: r }
+            | Step::Set { target: r, .. }
+            | Step::Toggle { target: r, .. }
+            | Step::Select { target: r }
+            | Step::Expand { target: r, .. }
+            | Step::Type { into: Some(r), .. } => inside(ref_ok(r)),
+            Step::Click {
+                target: Target::Point { x, y },
+                ..
+            }
+            | Step::Scroll {
+                target: Target::Point { x, y },
+                ..
+            } => {
+                let list = self.list()?;
+                inside(
+                    self.window_at(&list, *x, *y)
+                        .is_some_and(|w| allowed.allows(&w.app)),
+                )
+            }
+            Step::Type { into: None, .. } | Step::Key { .. } => {
+                let list = self.list()?;
+                inside(list.iter().any(|w| w.focused && allowed.allows(&w.app)))
+            }
+            Step::Focus { window } => self.pick(allowed, window).map(|w| Step::Focus {
+                window: WindowSel::Id(w.id),
+            }),
+            Step::Open { target } => match allowed {
+                Allowed::Apps(apps) => inside(opens(target, apps)),
+                _ => inside(false),
+            },
+            Step::Wait { .. } | Step::WaitFor { .. } => Ok(step.clone()),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.inner.status().state == RunState::Stopped
+    }
+
+    /// `wait_for` under a limit, as the engine runs it.
+    fn wait_for(&self, until: &WaitUntil, timeout_ms: u64) -> StepResult {
+        let total = timeout_ms.min(MAX_WAIT_MS);
+        let since = self.inner.status().seq;
+        let mut result = StepResult {
+            index: 0,
+            step: echo(&Step::WaitFor {
+                until: until.clone(),
+                timeout_ms,
+            }),
+            effect: Effect::Confirmed,
+            route: "wait".into(),
+            detail: String::new(),
+            error: None,
+            changes: Vec::new(),
+            ms: 0.0,
+        };
+        match self.wait_limited(since, until, total) {
+            Ok(r) if r.met => {}
+            Ok(_) => {
+                result.effect = Effect::Failed;
+                result.error = Some(ErrorCode::Timeout);
+                result.detail = format!("the condition was not met within {total} ms");
+            }
+            Err(e) => {
+                result.effect = if e.code == ErrorCode::Stopped {
+                    Effect::Refused
+                } else {
+                    Effect::Failed
+                };
+                result.error = Some(e.code);
+                result.detail = e.message;
+            }
+        }
+        result.changes = self.inner.changes_since(since).0;
+        result
+    }
+
+    /// Run steps, each checked within the limit just before it runs. The
+    /// changes of every window stay in the results.
+    pub fn act_raw(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        let none_runs = |code: ErrorCode, detail: String| -> Vec<StepResult> {
+            steps
+                .iter()
+                .enumerate()
+                .map(|(index, step)| not_run(index, step, code, detail.clone()))
+                .collect()
+        };
+        if !self.allowed().is_limited() {
+            let Some(_running) = self.store.acting() else {
+                return none_runs(ErrorCode::Refused, QUESTION_OPEN.into());
+            };
+            let results = self.inner.act(steps, stop_on_error);
+            self.note_results(&results);
+            return results;
+        }
+        // Never handed to the engine unchecked, whatever the engine would do
+        // with it.
+        if steps.len() > MAX_STEPS {
+            return none_runs(
+                ErrorCode::Invalid,
+                format!("{} steps in one call; the most is {MAX_STEPS}", steps.len()),
+            );
+        }
+        let mut out = Vec::with_capacity(steps.len());
+        let mut failed = false;
+        for (index, step) in steps.iter().enumerate() {
+            let begun = Instant::now();
+            let allowed = self.allowed();
+            // A step that can send input holds the gate while it is checked
+            // and run; a wait sends nothing and does not hold up the question.
+            let waits = matches!(step, Step::Wait { .. } | Step::WaitFor { .. });
+            let running = if waits { None } else { self.store.acting() };
+            let mut result = if failed && stop_on_error {
+                StepResult {
+                    index,
+                    step: echo(step),
+                    effect: Effect::Skipped,
+                    route: "none".into(),
+                    detail: "an earlier step did not succeed".into(),
+                    error: None,
+                    changes: Vec::new(),
+                    ms: 0.0,
+                }
+            } else if !waits && running.is_none() {
+                not_run(index, step, ErrorCode::Refused, QUESTION_OPEN.into())
+            } else if !allowed.is_limited() || self.stopped() {
+                // A stop comes first: the engine refuses the step itself.
+                self.run_one(step)
+            } else {
+                match self.check_step(&allowed, step) {
+                    Ok(Step::WaitFor { until, timeout_ms }) => self.wait_for(&until, timeout_ms),
+                    Ok(checked) => self.run_one(&checked),
+                    Err(e) => StepResult {
+                        index,
+                        step: echo(step),
+                        effect: Effect::Refused,
+                        route: "none".into(),
+                        detail: e.message,
+                        error: Some(e.code),
+                        changes: Vec::new(),
+                        ms: 0.0,
+                    },
+                }
+            };
+            result.index = index;
+            if result.effect != Effect::Skipped {
+                result.ms = begun.elapsed().as_secs_f64() * 1000.0;
+            }
+            if matches!(result.effect, Effect::Refused | Effect::Failed) {
+                failed = true;
+            }
+            drop(running);
+            self.note_changes(&result.changes);
+            out.push(result);
+        }
+        out
+    }
+
+    /// One step through the engine.
+    fn run_one(&self, step: &Step) -> StepResult {
+        let mut results = self.inner.act(std::slice::from_ref(step), true);
+        self.note_results(&results);
+        match results.pop() {
+            Some(result) if results.is_empty() => result,
+            _ => StepResult {
+                index: 0,
+                step: echo(step),
+                effect: Effect::Failed,
+                route: "none".into(),
+                detail: "the engine answered a different number of steps".into(),
+                error: Some(ErrorCode::Os),
+                changes: Vec::new(),
+                ms: 0.0,
+            },
+        }
+    }
+
+    /// The changes since `since`, of every window.
+    pub fn changes_raw(&self, since: u64) -> (Vec<Change>, u64) {
+        let (changes, seq) = self.inner.changes_since(since);
+        self.note_changes(&changes);
+        (changes, seq)
+    }
+
+    /// A wait, with the changes of every window in its result.
+    pub fn wait_raw(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        if !self.allowed().is_limited() {
+            let result = self.inner.wait(since, until, timeout_ms)?;
+            self.note_changes(&result.changes);
+            return Ok(result);
+        }
+        self.wait_limited(since, until, timeout_ms)
+    }
+
+    /// A wait whose condition sees only the windows inside the limit. It looks
+    /// again every 50 ms. `change` and `quiet` count only the changes the
+    /// limit lets through; `quiet` counts from the start of the wait.
+    fn wait_limited(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        let begun = Instant::now();
+        let deadline = begun + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
+        let mut last_seen = match until {
+            WaitUntil::Quiet { .. } => self.inner.status().seq,
+            _ => since,
+        };
+        let mut quiet_since = begun;
+        loop {
+            let allowed = self.allowed();
+            let (changes, seq) = self.changes_raw(since);
+            if changes
+                .iter()
+                .any(|c| c.seq > last_seen && self.keeps(&allowed, c))
+            {
+                quiet_since = Instant::now();
+            }
+            last_seen = last_seen.max(seq);
+            let met = match until {
+                WaitUntil::AnyChange => changes.iter().any(|c| self.keeps(&allowed, c)),
+                WaitUntil::Quiet { ms } => quiet_since.elapsed() >= Duration::from_millis(*ms),
+                WaitUntil::Element { query, present } => {
+                    let found = self
+                        .find_within(&allowed, query, 1)
+                        .is_ok_and(|hits| !hits.is_empty());
+                    found == *present
+                }
+                WaitUntil::Text { contains, window } => {
+                    self.text_within(&allowed, contains, window)?
+                }
+                WaitUntil::Window {
+                    title_contains,
+                    present,
+                } => {
+                    let found = self.list()?.iter().any(|w| {
+                        allowed.allows(&w.app) && crate::steps::title_has(&w.title, title_contains)
+                    });
+                    found == *present
+                }
+            };
+            let now = Instant::now();
+            if met || now >= deadline {
+                return Ok(WaitResult {
+                    met,
+                    changes,
+                    seq,
+                    waited_ms: begun.elapsed().as_millis() as u64,
+                });
+            }
+            std::thread::sleep((deadline - now).min(POLL));
+        }
+    }
+
+    /// Does an element of a window inside the limit hold this text in its
+    /// name or value?
+    fn text_within(&self, allowed: &Allowed, contains: &str, sel: &WindowSel) -> Result<bool> {
+        let windows: Vec<WindowInfo> = match sel {
+            WindowSel::All => self
+                .list()?
+                .into_iter()
+                .filter(|w| allowed.allows(&w.app))
+                .collect(),
+            one => self.pick(allowed, one).into_iter().collect(),
+        };
+        let needle = contains.to_lowercase();
+        let opts = SeeOptions {
+            scope: Scope::All,
+            max: crate::tools::SEE_MAX_CAP as usize,
+            offscreen: true,
+        };
+        Ok(windows.iter().any(|w| {
+            self.inner
+                .see(&WindowSel::Id(w.id), &opts)
+                .is_ok_and(|snap| {
+                    snap.elements.iter().any(|e| {
+                        e.name.to_lowercase().contains(&needle)
+                            || (!e.password
+                                && e.value
+                                    .as_deref()
+                                    .is_some_and(|v| v.to_lowercase().contains(&needle)))
+                    })
+                })
+        }))
+    }
+
+    /// `find` within the limit: one window, or every window inside it, front
+    /// to back.
+    fn find_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        let windows = match &query.window {
+            WindowSel::All => self
+                .list()?
+                .into_iter()
+                .filter(|w| allowed.allows(&w.app))
+                .collect(),
+            one => vec![self.pick(allowed, one)?],
+        };
+        let mut hits = Vec::new();
+        for w in windows {
+            if hits.len() >= max {
+                break;
+            }
+            let one = Query {
+                window: WindowSel::Id(w.id),
+                ..query.clone()
+            };
+            let found = match self.inner.find(&one, max - hits.len()) {
+                Ok(found) => found,
+                Err(e) if query.window != WindowSel::All => return Err(e),
+                Err(_) => continue,
+            };
+            for hit in found {
+                self.note_refs(hit.window.id, [&hit.element.r]);
+                if hit.window.id == w.id && allowed.allows(&hit.window.app) {
+                    hits.push(hit);
+                }
+            }
+        }
+        hits.truncate(max);
+        Ok(hits)
+    }
+
+    fn no_pixels(&self, allowed: &Allowed) -> Error {
+        Error::new(
+            ErrorCode::OutOfScope,
+            format!(
+                "{} (look and colours are off while a limit is set: a picture of the screen can show other windows)",
+                allowed.refusal()
+            ),
+        )
+    }
+}
+
+impl Desktop for Limited {
+    fn status(&self) -> Status {
+        self.inner.status()
+    }
+
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        let allowed = self.allowed();
+        let list = self.list()?;
+        Ok(list
+            .into_iter()
+            .filter(|w| allowed.allows(&w.app))
+            .collect())
+    }
+
+    fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        let allowed = self.allowed();
+        let snap = if allowed.is_limited() {
+            let w = self.pick(&allowed, window)?;
+            let snap = self.inner.see(&WindowSel::Id(w.id), opts)?;
+            if snap.window.id != w.id || !allowed.allows(&snap.window.app) {
+                return Err(allowed.error());
+            }
+            snap
+        } else {
+            self.inner.see(window, opts)?
+        };
+        locked(&self.seen)
+            .apps
+            .insert(snap.window.id, snap.window.app.clone());
+        self.note_refs(snap.window.id, snap.elements.iter().map(|e| &e.r));
+        Ok(snap)
+    }
+
+    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        let allowed = self.allowed();
+        if allowed.is_limited() {
+            return self.find_within(&allowed, query, max);
+        }
+        let hits = self.inner.find(query, max)?;
+        for hit in &hits {
+            self.note_refs(hit.window.id, [&hit.element.r]);
+        }
+        Ok(hits)
+    }
+
+    fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        let mut results = self.act_raw(steps, stop_on_error);
+        let allowed = self.allowed();
+        for r in &mut results {
+            r.changes = self.keep(&allowed, std::mem::take(&mut r.changes));
+        }
+        results
+    }
+
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+        let (changes, seq) = self.changes_raw(since);
+        (self.keep(&self.allowed(), changes), seq)
+    }
+
+    fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        let mut result = self.wait_raw(since, until, timeout_ms)?;
+        result.changes = self.keep(&self.allowed(), result.changes);
+        Ok(result)
+    }
+
+    fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
+        let allowed = self.allowed();
+        if allowed.is_limited() {
+            return Err(self.no_pixels(&allowed));
+        }
+        self.inner.look(target, max_px)
+    }
+
+    fn colors(&self, window: &WindowSel, refs: &[String]) -> Result<Vec<ElementColors>> {
+        let allowed = self.allowed();
+        if allowed.is_limited() {
+            return Err(self.no_pixels(&allowed));
+        }
+        self.inner.colors(window, refs)
+    }
+
+    fn look_marked(&self, target: &LookTarget, max_px: u32) -> Result<MarkedLook> {
+        let allowed = self.allowed();
+        if allowed.is_limited() {
+            return Err(self.no_pixels(&allowed));
+        }
+        self.inner.look_marked(target, max_px)
+    }
+
+    fn stop(&self, reason: &str) {
+        self.inner.stop(reason)
+    }
+}
+
+/// The result of a step that was refused before the engine saw it.
+fn not_run(index: usize, step: &Step, code: ErrorCode, detail: String) -> StepResult {
+    StepResult {
+        index,
+        step: echo(step),
+        effect: Effect::Refused,
+        route: "none".into(),
+        detail,
+        error: Some(code),
+        changes: Vec::new(),
+        ms: 0.0,
+    }
+}
+
+/// A short echo of a step that is safe to log, for a step the engine did not
+/// see. Text to type or set appears as its length only.
+fn echo(step: &Step) -> String {
+    let clip = |s: &str| plain(s, 60);
+    let at = |t: &Target| match t {
+        Target::Ref(r) => clip(r),
+        Target::Point { x, y } => format!("{x},{y}"),
+    };
+    let hidden = |text: &str| format!("<{} chars>", text.chars().count());
+    match step {
+        Step::Click {
+            target,
+            button,
+            count,
+        } => {
+            let mut s = format!("click {}", at(target));
+            match button {
+                MouseButton::Left => {}
+                MouseButton::Right => s.push_str(" right"),
+                MouseButton::Middle => s.push_str(" middle"),
+            }
+            if *count != 1 {
+                s.push_str(&format!(" x{count}"));
+            }
+            s
+        }
+        Step::Invoke { target } => format!("invoke {}", clip(target)),
+        Step::Set { target, text } => format!("set {} {}", clip(target), hidden(text)),
+        Step::Type { text, into } => match into {
+            Some(r) => format!("type {} into {}", hidden(text), clip(r)),
+            None => format!("type {}", hidden(text)),
+        },
+        Step::Key { chord } => format!("key {}", clip(chord)),
+        Step::Scroll { target, dx, dy } => {
+            let mut s = format!("scroll {} dy={dy}", at(target));
+            if *dx != 0 {
+                s.push_str(&format!(" dx={dx}"));
+            }
+            s
+        }
+        Step::Toggle { target, to } => match to {
+            Some(true) => format!("toggle {} to on", clip(target)),
+            Some(false) => format!("toggle {} to off", clip(target)),
+            None => format!("toggle {}", clip(target)),
+        },
+        Step::Select { target } => format!("select {}", clip(target)),
+        Step::Expand { target, open } => format!(
+            "{} {}",
+            if *open { "expand" } else { "collapse" },
+            clip(target)
+        ),
+        Step::Focus { window } => match window {
+            WindowSel::Focused => "focus focused".to_string(),
+            WindowSel::Id(id) => format!("focus {}", hex_id(*id)),
+            WindowSel::Title(t) => format!("focus {}", quote(t)),
+            WindowSel::All => "focus *".to_string(),
+        },
+        Step::Open { target } => format!("open {}", clip(target)),
+        Step::Wait { ms } => format!("wait {ms}ms"),
+        Step::WaitFor { timeout_ms, .. } => format!("wait_for (up to {timeout_ms} ms)"),
+    }
+}
+
+#[cfg(test)]
+#[path = "limit_tests.rs"]
+mod tests;

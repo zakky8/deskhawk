@@ -85,6 +85,7 @@ pub fn code_word(code: ErrorCode) -> &'static str {
         ErrorCode::Stopped => "stopped",
         ErrorCode::Paused => "paused",
         ErrorCode::NoAccess => "no_access",
+        ErrorCode::OutOfScope => "out_of_scope",
         ErrorCode::Unsupported => "unsupported",
         ErrorCode::Invalid => "invalid",
         ErrorCode::Os => "os",
@@ -118,6 +119,9 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
         }
         ErrorCode::NoAccess => Some(
             "hint: this window belongs to a more privileged process and cannot be read or driven",
+        ),
+        ErrorCode::OutOfScope => Some(
+            "hint: this is outside the apps the person allowed; ask the person, who alone can change the limit",
         ),
         ErrorCode::Refused | ErrorCode::Unsupported | ErrorCode::Invalid | ErrorCode::Os => None,
     }

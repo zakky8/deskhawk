@@ -495,6 +495,14 @@ mod tests {
     }
 
     #[test]
+    fn the_limit_cannot_be_changed_through_the_mcp_door() {
+        match line(r#"{"jsonrpc":"2.0","id":1,"method":"deskhawk/limit","params":{"off":true}}"#) {
+            Passage::Answer(reply) => assert_eq!(reply["error"]["code"], -32601),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn broken_lines_are_answered_here_and_the_rest_dropped() {
         match line("this is not json") {
             Passage::Answer(reply) => assert_eq!(reply["error"]["code"], -32700),

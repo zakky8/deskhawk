@@ -18,6 +18,33 @@ DeskHawk gives an AI agent the same reach on your desktop that you have with a m
 
 **Audit log.** Every step an agent runs is written as one line of JSON to `%LOCALAPPDATA%\DeskHawk\audit\YYYY-MM-DD.jsonl`: time, step, effect, route and duration. Set `DESKHAWK_AUDIT_DIR` to move it, or to `off` to disable it.
 
+**The app limit is yours to widen.** `deskhawk limit` lets agents see and use only the apps you name. See [the app limit](#the-app-limit) below.
+
+## The app limit
+
+`deskhawk limit SEL... [--app NAME]...` sets a list of apps; `deskhawk limit --off` removes it. The [command reference](commands.md#limit) shows the forms and the replies.
+
+**What it guarantees.** While a limit is set, the engine host shows and touches nothing outside it, for every client: the commands, the pilot, the MCP door and the engine's own door. No option a client sends widens it, `--changes all` included. Windows of other apps are left out of the window list, out of `find` and out of the change lists; reading them, acting on them and waiting on them is refused with `out_of_scope`, or treated as if they were not there. No reply, error, hint or status line names the title, app, text or rectangle of a window outside the limit. Every change of the limit, every question about one and its answer, and every refused step go to the audit log; a refused step is logged with its own echo, never with the title of a window.
+
+**How it is enforced.** The engine host puts the limit between the engine and every connection. A window is inside it when its app (the program's file name, in lower case) is in the list. The steps of an `act` are checked one at a time, each just before it runs: a ref must belong to a window inside the limit (a ref the host has never shown is refused), a point must lie on a window inside it (on Windows the system's own hit test names the window there), keys and typing need the focused window inside it, and `open` starts only a program whose name is in the list. `look` and `see --colors` are refused for every target, because on Windows a picture is taken from the screen and could show a window that lies over the one asked for. Picture items are still read: they come from the picture of that one window, which holds nothing of the windows over it.
+
+**Narrowing is free; widening needs you.** A first limit, or one that allows no app the current one does not, is set at once. Anything wider, `--off` included, is set only after a Yes in a box that the engine host shows itself, from its own process, with No as the default button. A client cannot skip the box: the host decides whether a change is wider, so there is no request a client could send that widens the limit without it. With the fake desktop, and where no box can be shown (no desktop, no `zenity` or `kdialog` on Linux), the answer is No. The box's own program cannot be in a limit, so no agent can press its Yes button through DeskHawk: a click on it, or a key while it has the focus, is outside the limit. While the box is open the host runs no step at all, for any client, and the box does not open until a step that is already running has ended, so a key sent just before the box appears cannot land on it.
+
+**The limit outlasts the host.** It is written to the file `limit` in the state folder, next to the stop record, and a new host starts with it. A host with a real engine also obeys a limit in the default state folder, and a change is written to both, so a host started with `DESKHAWK_STATE_DIR` pointing elsewhere is limited too; when both folders hold a limit, only what both allow is allowed. A file that cannot be read or understood allows nothing: `deskhawk status` and every refusal say so, until you set the limit again.
+
+**What it does not cover.**
+
+- **Files in the state folder.** A program running as you can edit or delete the `limit` file, and the host follows the change within a quarter of a second. The engine cannot prevent that. The skill tells agents never to touch those files.
+- **An agent with a shell.** It can start an engine host of its own with other environment variables: another state folder, another default folder (`LOCALAPPDATA`), another pipe name. That host reads no limit. This is the same boundary as for the stop: DeskHawk limits what goes through the host you run.
+- **Input from outside DeskHawk.** The box is an ordinary window. A program running as you that sends mouse or keyboard input by other means can press Yes, as it can in the resume box.
+- **What an allowed app can reach.** The limit knows app names only. Any program whose file is called `notepad.exe` counts as `notepad`, wherever it lies. An allowed terminal, file manager, browser or remote-desktop window reaches everything that app can reach, so allowing one of them gives most of the reach back.
+- **Races.** A step is checked just before it runs, and the engine then acts. Real keys go to whatever has the focus at the instant of each keystroke, and a click goes to whatever window is at the point at that instant, so a window that comes to the front in between can receive them. The Windows engine checks again just before a click on a ref or a point that the window there has not changed, which narrows this for clicks; it does not for keys.
+- **What counts and timing show.** `+N windows outside the limit`, the `+N in other windows` line, the timeline numbers (`#412`) and the number of tracked windows in `status` show that other windows exist and change, though not what they are.
+- **Probing with `deskhawk limit`.** A selector that matches no window ends with an error at once; one that matches a window outside the limit opens your question box instead. So the command tells whether some window title contains a text, one answer at a time, and each such answer puts a box in front of you.
+- **A batch begun with no limit** runs as one batch: a limit set while it runs holds from the next command. Once a limit is set, each step is checked as it runs, so a narrower limit set during a batch holds for its next step.
+- **macOS and Linux** check a point against the window list, which leaves out some windows such as menus and panels. This has not been run on a real Mac or Linux desktop.
+- **The pilot** works from pictures of the screen, which the limit refuses, so it cannot see while a limit is set.
+
 ## Limits on what an agent can ask for
 
 - **Typing is bounded.** One `type` step holds at most 10000 characters. A longer text is refused before anything is typed; the agent must split it. This holds for every way a step reaches the engine host.
@@ -73,6 +100,9 @@ The pilot is a separate program. It is the only part that connects to the networ
 | A stop survives an engine restart | Automated test |
 | A stop key stop is written to the default folder, and a stop there stops other engines | Automated test with a pretend engine and test folders |
 | A host whose stop is not on record does not exit | Automated test |
+| The app limit hides and refuses windows of other apps in every command, and survives a host restart | Automated tests with the fake desktop. Run once on Windows 11 on 2026-12-18 with Windows Calculator as the only allowed app: the window list, reading, button presses, a click at a point inside Calculator, a refused click and scroll at a point outside it, a refused `open`, and a second host with its own state folder obeying the limit. Not run on macOS or Linux |
+| A wider limit needs a Yes; No and no answer change nothing | Automated tests with a stand-in for the box. The real box has not been shown in a test |
+| A limit file that cannot be read allows nothing | Automated test |
 | Password values are never read | Automated test |
 | `type` over 10000 characters is refused | Automated test |
 | `open` refuses network paths, other schemes and scripts | Automated tests of the check for Windows, macOS and Linux. Not run against the shell |

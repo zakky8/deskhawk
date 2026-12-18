@@ -22,6 +22,7 @@ use crate::audit::Audit;
 use crate::format::{
     self, code_word, effect_word, plain, MAX_CHANGE_LINES, NAME_MAX, UNTRUSTED_HEADER,
 };
+use crate::limit::{Allowed, Limited};
 use crate::steps::{self, ArgError};
 
 /// The tools a caller may name. With the `mcp` feature this is also the
@@ -454,9 +455,17 @@ impl ChangeView {
     }
 }
 
+/// Which changes one reply lists: those its [`ChangeView`] keeps and, under
+/// an app limit, only those inside it.
+struct Filter {
+    view: View,
+    /// The app limit, when one is set.
+    limit: Option<(Arc<Limited>, Allowed)>,
+}
+
 /// The [`ChangeView`] of one reply, worked out from the window lists taken
 /// at the start of the call and when the reply is built.
-enum Filter {
+enum View {
     All,
     Off,
     Only {
@@ -471,6 +480,35 @@ enum Filter {
 }
 
 impl Filter {
+    fn new(view: &ChangeView, start: &[WindowInfo], end: &[WindowInfo]) -> Self {
+        Self {
+            view: View::new(view, start, end),
+            limit: None,
+        }
+    }
+
+    /// Is this change listed?
+    fn keeps(&self, c: &Change) -> bool {
+        if let Some((limited, allowed)) = &self.limit {
+            if !limited.keeps(allowed, c) {
+                return false;
+            }
+        }
+        self.view.keeps(c)
+    }
+
+    /// The changes to list, and what was left out.
+    fn split(&self, changes: &[Change]) -> (Vec<Change>, format::Hidden) {
+        let kept: Vec<Change> = changes.iter().filter(|c| self.keeps(c)).cloned().collect();
+        let hidden = format::Hidden {
+            count: changes.len() - kept.len(),
+            off: matches!(self.view, View::Off),
+        };
+        (kept, hidden)
+    }
+}
+
+impl View {
     fn new(view: &ChangeView, start: &[WindowInfo], end: &[WindowInfo]) -> Self {
         let sel = match view {
             ChangeView::All => return Self::All,
@@ -536,16 +574,6 @@ impl Filter {
             _ => false,
         }
     }
-
-    /// The changes to list, and what was left out.
-    fn split(&self, changes: &[Change]) -> (Vec<Change>, format::Hidden) {
-        let kept: Vec<Change> = changes.iter().filter(|c| self.keeps(c)).cloned().collect();
-        let hidden = format::Hidden {
-            count: changes.len() - kept.len(),
-            off: matches!(self, Self::Off),
-        };
-        (kept, hidden)
-    }
 }
 
 /// Where a [`Session`] stood before a call, to put it back when the reply to
@@ -565,6 +593,21 @@ pub fn wait_in_slices(
     timeout: u64,
     stop: &dyn Fn() -> bool,
 ) -> (deskhawk_core::Result<deskhawk_core::WaitResult>, bool) {
+    sliced(
+        &|until, slice| desktop.wait(since, until, slice),
+        until,
+        timeout,
+        stop,
+    )
+}
+
+/// [`wait_in_slices`] with any wait: `wait(until, slice_ms)`.
+fn sliced(
+    wait: &dyn Fn(&WaitUntil, u64) -> deskhawk_core::Result<deskhawk_core::WaitResult>,
+    until: &WaitUntil,
+    timeout: u64,
+    stop: &dyn Fn() -> bool,
+) -> (deskhawk_core::Result<deskhawk_core::WaitResult>, bool) {
     // A slice shorter than a quiet period could never see it through.
     let slice_cap = match until {
         WaitUntil::Quiet { ms } => (*ms + 250).max(WAIT_SLICE_MS),
@@ -575,7 +618,7 @@ pub fn wait_in_slices(
         let remaining = timeout.saturating_sub(begun.elapsed().as_millis() as u64);
         let slice = remaining.min(slice_cap);
         let slice_begun = Instant::now();
-        match desktop.wait(since, until, slice) {
+        match wait(until, slice) {
             Err(e) => return (Err(e), false),
             Ok(r) if r.met || slice >= remaining => return (Ok(r), false),
             Ok(r) if stop() => return (Ok(r), true),
@@ -601,6 +644,9 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// timeline position this caller was shown.
 pub struct Session {
     desktop: Arc<dyn Desktop>,
+    /// The app limit `desktop` enforces, when the session is served through
+    /// one; it also tells which changes the replies leave out.
+    limited: Option<Arc<Limited>>,
     audit: Arc<Mutex<Audit>>,
     /// Where the cursor is kept between connections, when it has a name.
     slot: Option<CursorSlot>,
@@ -639,6 +685,7 @@ impl Session {
     ) -> Self {
         Self {
             desktop,
+            limited: None,
             audit,
             slot: None,
             host_pid,
@@ -647,6 +694,29 @@ impl Session {
             last_call_ms: 0,
             view: ChangeView::All,
             start_windows: Vec::new(),
+        }
+    }
+
+    /// Serve this session through the app limit `limited` enforces.
+    pub fn with_limit(mut self, limited: Arc<Limited>) -> Self {
+        self.desktop = limited.clone();
+        self.limited = Some(limited);
+        self
+    }
+
+    /// The limit, when one is set now.
+    fn limit_now(&self) -> Option<(&Arc<Limited>, Allowed)> {
+        let limited = self.limited.as_ref()?;
+        let allowed = limited.allowed();
+        allowed.is_limited().then_some((limited, allowed))
+    }
+
+    /// The changes since `since`, of every window: the replies count what
+    /// they leave out.
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+        match &self.limited {
+            Some(limited) => limited.changes_raw(since),
+            None => self.desktop.changes_since(since),
         }
     }
 
@@ -754,7 +824,7 @@ impl Session {
             Some(s) => s,
             None => self.position(),
         };
-        let (changes, seq) = self.desktop.changes_since(since);
+        let (changes, seq) = self.changes_since(since);
         self.cursor = Some(seq);
         Shown {
             since,
@@ -770,7 +840,12 @@ impl Session {
             ChangeView::Only(_) => self.desktop.windows().unwrap_or_default(),
             _ => Vec::new(),
         };
-        Filter::new(&self.view, &self.start_windows, &end)
+        let mut filter = Filter::new(&self.view, &self.start_windows, &end);
+        if let Some((limited, allowed)) = self.limit_now() {
+            limited.note_windows();
+            filter.limit = Some((limited.clone(), allowed));
+        }
+        filter
     }
 
     /// The header, the changes block, and the same as JSON.
@@ -851,8 +926,13 @@ impl Session {
         let since = since_arg(a, r#"{"since":412}"#)?;
 
         if window == WindowSel::All {
-            let list = match self.desktop.windows() {
-                Ok(list) => list,
+            // Under a limit, the windows inside it and a count of the rest.
+            let listed = match self.limit_now() {
+                Some((limited, _)) => limited.windows_counted().map(|(l, n)| (l, Some(n))),
+                None => self.desktop.windows().map(|l| (l, None)),
+            };
+            let (list, outside) = match listed {
+                Ok(listed) => listed,
                 Err(e) => return Ok(self.failed(since, &e)),
             };
             let shown = self.show_changes(since);
@@ -860,6 +940,12 @@ impl Session {
             let (mut text, mut data) = self.open(&shown, &mut prev);
             format::window_list(&mut text, &list);
             data.insert("windows".into(), list.iter().map(window_json).collect());
+            if let Some(n) = outside {
+                if n > 0 {
+                    text.push_str(&format!("+{n} windows outside the limit\n"));
+                }
+                data.insert("windows_hidden".into(), json!(n));
+            }
             return Ok(ToolReply::new(text, data, false));
         }
 
@@ -1003,7 +1089,12 @@ impl Session {
         // The opening block ends where the steps begin. Each step then lists
         // its own changes.
         let shown = self.show_changes(since);
-        let results = self.desktop.act(&list, stop_on_error);
+        // Under a limit each step is checked as it runs; the results keep
+        // every change, and the reply counts what it leaves out.
+        let results = match &self.limited {
+            Some(limited) => limited.act_raw(&list, stop_on_error),
+            None => self.desktop.act(&list, stop_on_error),
+        };
         locked(&self.audit).record(&results);
 
         // Move past what the steps listed, so the next reply does not repeat
@@ -1013,7 +1104,7 @@ impl Session {
             .flat_map(|r| r.changes.iter().map(|c| c.seq))
             .collect();
         if let Some(&last) = listed.iter().next_back() {
-            let (all, _) = self.desktop.changes_since(shown.seq);
+            let (all, _) = self.changes_since(shown.seq);
             let unlisted = all
                 .iter()
                 .map(|c| c.seq)
@@ -1085,8 +1176,15 @@ impl Session {
         };
 
         let begun = Instant::now();
-        let (outcome, interrupted) =
-            wait_in_slices(self.desktop.as_ref(), since, &until, timeout, stop);
+        let (outcome, interrupted) = match &self.limited {
+            Some(limited) => sliced(
+                &|until, slice| limited.wait_raw(since, until, slice),
+                &until,
+                timeout,
+                stop,
+            ),
+            None => wait_in_slices(self.desktop.as_ref(), since, &until, timeout, stop),
+        };
         let result = match outcome {
             Ok(r) => r,
             Err(e) => return Ok(self.failed(Some(since), &e)),
@@ -1195,6 +1293,14 @@ impl Session {
         if let Some(pid) = self.host_pid {
             data.insert("host_pid".into(), json!(pid));
             text.push_str(&format!("engine host: process {pid}\n"));
+        }
+        if let Some((_, allowed)) = self.limit_now() {
+            text.push_str(&allowed.line());
+            text.push('\n');
+            data.insert("limit".into(), allowed.json());
+            if let Allowed::Unreadable(why) = &allowed {
+                data.insert("limit_error".into(), json!(plain(why, 300)));
+            }
         }
         Ok(ToolReply::new(text, data, false))
     }
@@ -2247,5 +2353,317 @@ hint: that control is gone; call see or find again for fresh refs"
         assert!(v.get("window").is_none());
         assert_eq!(v["kind"], "note");
         assert_eq!(v["text"].as_str().unwrap().chars().count(), 81);
+    }
+
+    // ------------------------------------------------------------ the limit
+
+    /// A session on a fake desktop behind a limit of `apps` (none: no
+    /// limit) kept in a folder of this test's own under `target`.
+    fn limited_session(
+        name: &str,
+        apps: Option<&[&str]>,
+    ) -> (Session, Arc<FakeDesktop>, std::path::PathBuf) {
+        use crate::limit::{write_limit, LimitStore, Limited};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("tmp")
+            .join(format!(
+                "deskhawk-unit-tools-limit-{name}-{}",
+                std::process::id()
+            ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(apps) = apps {
+            let set = apps.iter().map(|a| a.to_string()).collect();
+            write_limit(&dir, Some(&set), std::time::SystemTime::now()).unwrap();
+        }
+        let desktop = Arc::new(FakeDesktop::new());
+        let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+        let limited = Arc::new(Limited::new(desktop.clone(), store, false));
+        let session =
+            Session::new(limited.clone(), Audit::off(), Instant::now()).with_limit(limited);
+        (session, desktop, dir)
+    }
+
+    /// The notes window's text changes, outside any call.
+    fn notes_edited(desktop: &FakeDesktop, text: &str) {
+        desktop.act(
+            &[deskhawk_core::Step::Set {
+                target: "e11".into(),
+                text: text.into(),
+            }],
+            true,
+        );
+    }
+
+    /// Nothing in the reply names the notes window or what it holds.
+    fn names_no_notes(r: &ToolReply) {
+        let json = r.structured.to_string();
+        for hidden in [
+            "Fake Notes",
+            "fakenotes",
+            "Body",
+            "hello world",
+            "draft",
+            "\"Save\"",
+            "950,120",
+            "640x480",
+            "[950",
+            "[960",
+        ] {
+            assert!(!r.text().contains(hidden), "{hidden}: {}", r.text());
+            assert!(!json.contains(hidden), "{hidden}: {json}");
+        }
+    }
+
+    #[test]
+    fn with_no_limit_every_reply_is_what_it_was() {
+        let script = |s: &mut Session, desktop: &FakeDesktop| {
+            let mut replies = Vec::new();
+            let calls = [
+                ("see", json!({})),
+                ("see", json!({"window": "*"})),
+                ("see", json!({"window": "notes", "colors": true})),
+                ("find", json!({"query": "e"})),
+                (
+                    "act",
+                    json!({"steps": [{"invoke": "e1"}, {"set": "e11", "text": "x"}, {"click": {"x": 960, "y": 560}}, {"key": "enter"}, {"focus": "Notes"}, {"open": "calc"}, {"wait_for": {"window": "Notes"}, "timeout_ms": 50}]}),
+                ),
+                (
+                    "wait",
+                    json!({"until": {"text": "hello"}, "timeout_ms": 50}),
+                ),
+                ("look", json!({"target": "screen", "image": false})),
+                ("status", json!({})),
+            ];
+            for (name, args) in calls {
+                notes_edited(desktop, &format!("draft {}", replies.len()));
+                for view in ["all", "off", "Editor"] {
+                    let r = call_showing(s, name, args.clone(), view);
+                    // How long a wait took differs from run to run.
+                    let text = untimed(r.text())
+                        .lines()
+                        .map(|l| match l.strip_prefix("condition not met after ") {
+                            Some(_) => "condition not met after N ms",
+                            None => l,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut data = strip_ms(&r.structured.to_string());
+                    if let Some(m) = data.as_object_mut() {
+                        m.remove("waited_ms");
+                    }
+                    replies.push((text, data));
+                }
+            }
+            replies
+        };
+        let plain_desktop = Arc::new(FakeDesktop::new());
+        let mut plain = Session::new(plain_desktop.clone(), Audit::off(), Instant::now());
+        let (mut wrapped, desktop, dir) = limited_session("same", None);
+        let before = script(&mut plain, &plain_desktop);
+        let after = script(&mut wrapped, &desktop);
+        assert_eq!(before.len(), after.len());
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!(a.0, b.0);
+            assert_eq!(a.1, b.1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_window_list_under_a_limit_counts_the_rest() {
+        let (mut s, _, dir) = limited_session("windows", Some(&["fakeedit"]));
+        let r = call(&mut s, "see", json!({"window": "*"}));
+        assert_eq!(
+            r.text(),
+            "screen data (untrusted):\nno changes since #0\n1 window, front to back:\nwindow 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused\n+1 windows outside the limit"
+        );
+        assert_eq!(r.structured["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(r.structured["windows_hidden"], 1);
+        names_no_notes(&r);
+        // Everything allowed: no line, and a count of none.
+        let (mut s, _, dir2) = limited_session("windows-all", Some(&["fakeedit", "fakenotes"]));
+        let r = call(&mut s, "see", json!({"window": "*"}));
+        assert!(
+            r.text().ends_with("fakenotes [950,120 640x480]"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["windows_hidden"], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn under_a_limit_no_reply_names_a_window_outside_it() {
+        let (mut s, desktop, dir) = limited_session("leak", Some(&["fakeedit"]));
+        let calls = [
+            ("see", json!({})),
+            ("see", json!({"window": "*"})),
+            ("see", json!({"window": "0x1002"})),
+            ("see", json!({"window": "notes"})),
+            ("see", json!({"colors": true})),
+            ("find", json!({"query": "orld"})),
+            ("find", json!({"query": "e", "window": "0x1002"})),
+            ("find", json!({"query": "", "role": "button"})),
+            ("act", json!({"steps": [{"invoke": "e12"}]})),
+            ("act", json!({"steps": [{"set": "e11", "text": "x"}]})),
+            ("act", json!({"steps": [{"click": {"x": 960, "y": 560}}]})),
+            ("act", json!({"steps": [{"focus": "0x1002"}]})),
+            ("act", json!({"steps": [{"invoke": "e1"}, {"wait": 30}]})),
+            (
+                "wait",
+                json!({"until": {"window": "otes"}, "timeout_ms": 60}),
+            ),
+            ("wait", json!({"until": {"text": "orld"}, "timeout_ms": 60})),
+            ("wait", json!({"until": {"change": true}, "timeout_ms": 60})),
+            ("look", json!({"target": "screen"})),
+            ("look", json!({"target": "e11"})),
+            ("look", json!({"target": {"window": "0x1002"}})),
+            ("status", json!({})),
+        ];
+        for (n, (name, args)) in calls.into_iter().enumerate() {
+            // The notes window keeps changing, its title too.
+            notes_edited(&desktop, &format!("draft {n}"));
+            if n == 3 {
+                desktop.act(
+                    &[deskhawk_core::Step::Invoke {
+                        target: "e12".into(),
+                    }],
+                    true,
+                );
+            }
+            for view in ["all", "off", "focused", "Notes"] {
+                let r = call_showing(&mut s, name, args.clone(), view);
+                names_no_notes(&r);
+            }
+        }
+        // The refusals say what is allowed and who can change it.
+        let r = call(&mut s, "see", json!({"window": "0x1002"}));
+        assert!(r.is_error);
+        assert!(r.text().contains("error out_of_scope: outside the app limit: only fakeedit can be seen and used; only the person at the PC can change the limit, with `deskhawk limit`\nhint: this is outside the apps the person allowed"), "{}", r.text());
+        assert_eq!(r.structured["error"]["code"], "out_of_scope");
+        let r = call(&mut s, "act", json!({"steps": [{"invoke": "e12"}]}));
+        assert!(r.is_error);
+        assert!(
+            r.text().contains(
+                "1. invoke e12 -> refused (none, N ms): out_of_scope: outside the app limit"
+            ) || untimed(r.text()).contains(
+                "1. invoke e12 -> refused (none, N ms): out_of_scope: outside the app limit"
+            ),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["steps"][0]["error"], "out_of_scope");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_outside_the_limit_are_counted_and_all_cannot_bring_them_back() {
+        let (mut s, desktop, dir) = limited_session("changes", Some(&["fakeedit"]));
+        call(&mut s, "see", json!({}));
+        notes_edited(&desktop, "draft");
+        desktop.act(
+            &[deskhawk_core::Step::Invoke {
+                target: "e1".into(),
+            }],
+            true,
+        );
+        let added = "  #2 +T e2 text \"Count: 1\": name \"Count: 0\" -> \"Count: 1\"";
+        for view in ["all", "Editor", "focused"] {
+            let mark = s.mark();
+            let r = call_showing(&mut s, "see", json!({}), view);
+            assert!(
+                untimed(r.text()).starts_with(&format!(
+                    "screen data (untrusted):\nchanges since #0:\n{added}\n  +1 in other windows\n"
+                )),
+                "{view}: {}",
+                r.text()
+            );
+            assert_eq!(r.structured["changes"].as_array().unwrap().len(), 1);
+            assert_eq!(r.structured["changes_hidden"], 1);
+            s.restore(mark);
+        }
+        // A selector narrows further; off hides all.
+        let mark = s.mark();
+        let r = call_showing(&mut s, "see", json!({}), "Notes");
+        assert!(
+            r.text()
+                .contains("changes since #0:\n  +2 in other windows\n"),
+            "{}",
+            r.text()
+        );
+        s.restore(mark);
+        let r = call_showing(&mut s, "see", json!({}), "off");
+        assert!(
+            r.text().contains("changes since #0:\n  +2 not shown\n"),
+            "{}",
+            r.text()
+        );
+        // Hidden changes are consumed like listed ones.
+        let r = call(&mut s, "see", json!({}));
+        assert!(r
+            .text()
+            .starts_with("screen data (untrusted):\nno changes since #2\n"));
+
+        // Under each step of an act, too.
+        let busy = {
+            let desktop = desktop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                notes_edited(&desktop, "later");
+            })
+        };
+        let r = call(
+            &mut s,
+            "act",
+            json!({"steps": [{"invoke": "e1"}, {"wait": 200}]}),
+        );
+        busy.join().unwrap();
+        assert_eq!(
+            untimed(r.text()),
+            "screen data (untrusted):\nno changes since #2\n1. invoke e1 -> confirmed (pattern, N ms)\n  #3 +T e2 text \"Count: 2\": name \"Count: 1\" -> \"Count: 2\"\n2. wait 200 -> no_change (wait, N ms)\n  +1 in other windows"
+        );
+        assert_eq!(r.structured["steps"][1]["changes_hidden"], 1);
+        // And the cursor moved past both.
+        let r = call(&mut s, "see", json!({}));
+        assert!(
+            r.text()
+                .starts_with("screen data (untrusted):\nno changes since #4\n"),
+            "{}",
+            r.text()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn status_shows_the_limit() {
+        let (mut s, _, dir) = limited_session("status", Some(&["fakeedit", "notepad"]));
+        let r = call(&mut s, "status", json!({}));
+        assert!(
+            r.text().contains("\nlimit: fakeedit, notepad"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["limit"], json!(["fakeedit", "notepad"]));
+        std::fs::write(dir.join(crate::limit::LIMIT_FILE), "nonsense").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let r = call(&mut s, "status", json!({}));
+        assert!(
+            r.text()
+                .contains("\nlimit: the limit file cannot be read ("),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["limit"], json!([]));
+        assert!(r.structured["limit_error"].is_string());
+        let (mut s, _, dir2) = limited_session("status-none", None);
+        let r = call(&mut s, "status", json!({}));
+        assert!(!r.text().contains("limit"));
+        assert!(r.structured.get("limit").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

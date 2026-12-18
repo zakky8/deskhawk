@@ -64,6 +64,9 @@ pub enum ErrorCode {
     Paused,
     /// The window belongs to a more privileged process.
     NoAccess,
+    /// The target lies outside the apps the person allowed with
+    /// `deskhawk limit`. Only the person can change that.
+    OutOfScope,
     /// Not available on this platform or in this build.
     Unsupported,
     /// The request itself is malformed.
@@ -610,6 +613,16 @@ mod tests {
         assert_eq!(v["title"], "Save As");
         let back: Change = serde_json::from_value(v).unwrap();
         assert_eq!(back, c);
+    }
+
+    #[test]
+    fn the_out_of_scope_code_has_its_own_name() {
+        let v = serde_json::to_value(ErrorCode::OutOfScope).unwrap();
+        assert_eq!(v, "out_of_scope");
+        let back: ErrorCode = serde_json::from_value(v).unwrap();
+        assert_eq!(back, ErrorCode::OutOfScope);
+        let e = Error::new(ErrorCode::OutOfScope, "outside the app limit");
+        assert_eq!(serde_json::to_value(&e).unwrap()["code"], "out_of_scope");
     }
 
     #[test]
