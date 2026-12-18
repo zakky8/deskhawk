@@ -706,7 +706,8 @@ window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 4
         out,
         format!(
             "look [120,150 80x30] as 4x4 png\ncolors: #ffffff white 75%, #0078d4 blue 25%\nsaved {}\n",
-            file.display()
+            // The program prints the path as the system writes it.
+            std::path::absolute(&file).unwrap().display()
         )
     );
     let chunks = png_chunks(&std::fs::read(&file).expect("the picture"));
