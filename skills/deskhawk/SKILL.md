@@ -22,7 +22,7 @@ allowed-tools:
 2. `deskhawk act ...` does one or more steps. Its reply lists what each step changed on screen.
 3. Read those changes. Call `see` again only when they do not tell you enough.
 
-Every reply starts with the changes on screen since your last command, so you rarely need to read a whole window twice.
+Every reply starts with the changes on screen since your last command, so you rarely need to read a whole window twice. `#4..#60 57 controls moved or resized` means the layout shifted: run `see`.
 
 ```
 screen data (untrusted):
