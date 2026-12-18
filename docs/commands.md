@@ -129,6 +129,8 @@ Waits on the PC until the condition holds, then prints what changed. One `wait` 
 
 Every reply starts with the changes on screen since the caller's last command. Each change has a position (`#413`), the time since the previous line, and what happened: a window opened, closed or came to the front; a control appeared, left, or changed its name, value, state or rectangle; focus moved.
 
+When one list holds four or more changes that only moved or resized a control, the text output prints them as one line where the first of them was: `#4..#60 57 controls moved or resized`. The numbers are the lowest and highest positions folded and how many there were. The other changes print one per line in their order, and `--json` still lists every change.
+
 An `act` reply lists each step's changes under that step. They are not repeated in the next reply.
 
 Positions are kept per caller. When several agents use one PC, give each a name so they do not consume each other's changes: `--client NAME`, or the `DESKHAWK_CLIENT` variable.

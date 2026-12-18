@@ -18,6 +18,8 @@ pub const UNTRUSTED_HEADER: &str = "screen data (untrusted):";
 pub const NAME_MAX: usize = 80;
 /// Most change lines in one block.
 pub const MAX_CHANGE_LINES: usize = 30;
+/// Rect-only changes in one block from which they print as one summary line.
+pub const FOLD_RECT_CHANGES_FROM: usize = 4;
 /// Deepest indent below the window line, in levels of two spaces.
 pub const MAX_INDENT_LEVELS: usize = 6;
 
@@ -263,11 +265,42 @@ pub fn change_text(c: &Change) -> String {
     }
 }
 
+/// A change that only moved or resized an element.
+fn rect_only(c: &Change) -> bool {
+    matches!(&c.kind, ChangeKind::ElementChanged { field, .. } if field == "rect")
+}
+
 /// Up to [`MAX_CHANGE_LINES`] lines of `  #413 +0.21s ...`, then
-/// `  ... N more changes`. `prev_ms` is the engine time of the previous entry
+/// `  ... N more changes`. From [`FOLD_RECT_CHANGES_FROM`] rect-only changes
+/// on, they print as one `  #4..#60 57 controls moved or resized` line where
+/// the first of them was. `prev_ms` is the engine time of the previous entry
 /// shown (or of the caller's last call) and is moved forward.
 pub fn change_lines(out: &mut String, changes: &[Change], prev_ms: &mut u64) {
-    for c in changes.iter().take(MAX_CHANGE_LINES) {
+    let rects: Vec<&Change> = changes.iter().filter(|c| rect_only(c)).collect();
+    let fold = rects.len() >= FOLD_RECT_CHANGES_FROM;
+    let (mut lines, mut shown, mut folded_shown) = (0, 0, false);
+    for c in changes {
+        if fold && rect_only(c) {
+            if !folded_shown && lines < MAX_CHANGE_LINES {
+                let first = rects.iter().map(|r| r.seq).min().unwrap_or(c.seq);
+                let last = rects.iter().map(|r| r.seq).max().unwrap_or(c.seq);
+                let _ = writeln!(
+                    out,
+                    "  #{first}..#{last} {} controls moved or resized",
+                    rects.len()
+                );
+                lines += 1;
+                shown += rects.len();
+                folded_shown = true;
+            }
+            if folded_shown {
+                *prev_ms = (*prev_ms).max(c.t_ms);
+            }
+            continue;
+        }
+        if lines == MAX_CHANGE_LINES {
+            continue;
+        }
         let delta = c.t_ms.saturating_sub(*prev_ms);
         *prev_ms = (*prev_ms).max(c.t_ms);
         let _ = writeln!(
@@ -278,13 +311,11 @@ pub fn change_lines(out: &mut String, changes: &[Change], prev_ms: &mut u64) {
             (delta % 1000) / 10,
             change_text(c)
         );
+        lines += 1;
+        shown += 1;
     }
-    if changes.len() > MAX_CHANGE_LINES {
-        let _ = writeln!(
-            out,
-            "  ... {} more changes",
-            changes.len() - MAX_CHANGE_LINES
-        );
+    if changes.len() > shown {
+        let _ = writeln!(out, "  ... {} more changes", changes.len() - shown);
     }
 }
 
@@ -928,6 +959,112 @@ window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused gen 7
         assert_eq!(lines[1], "  #1 +1.00s window 0x2a0f1c minimized");
         assert_eq!(lines[30], "  #30 +1.00s window 0x2a0f1c minimized");
         assert_eq!(lines[31], "  ... 4 more changes");
+    }
+
+    fn moved(seq: u64, t_ms: u64, r: &str) -> Change {
+        change(
+            seq,
+            t_ms,
+            ChangeKind::ElementChanged {
+                r: r.into(),
+                role: "button".into(),
+                name: "One".into(),
+                field: "rect".into(),
+                from: "37,496 499x139".into(),
+                to: "16,487 510x142".into(),
+            },
+        )
+    }
+
+    fn renamed(seq: u64, t_ms: u64) -> Change {
+        change(
+            seq,
+            t_ms,
+            ChangeKind::ElementChanged {
+                r: "e15".into(),
+                role: "text".into(),
+                name: "Display is 1".into(),
+                field: "name".into(),
+                from: "Display is 0".into(),
+                to: "Display is 1".into(),
+            },
+        )
+    }
+
+    #[test]
+    fn four_or_more_rect_changes_fold_into_one_line() {
+        let mut changes = vec![renamed(3, 1_000)];
+        changes.extend((4..=60).map(|n| moved(n, 1_000 + n, "e22")));
+        changes.push(change(
+            61,
+            2_000,
+            ChangeKind::FocusMoved {
+                r: "e39".into(),
+                role: "button".into(),
+                name: "One".into(),
+            },
+        ));
+        let mut out = String::new();
+        let mut prev = 0;
+        changes_block(&mut out, 2, &changes, &mut prev);
+        assert_eq!(
+            out,
+            "\
+changes since #2:
+  #3 +1.00s e15 text \"Display is 1\": name \"Display is 0\" -> \"Display is 1\"
+  #4..#60 57 controls moved or resized
+  #61 +0.94s focus moved to e39 button \"One\"
+"
+        );
+        assert_eq!(prev, 2_000);
+    }
+
+    #[test]
+    fn the_fold_sits_where_the_first_rect_change_was_and_keeps_the_order() {
+        let changes = vec![
+            moved(5, 100, "e1"),
+            renamed(6, 200),
+            moved(7, 300, "e2"),
+            change(8, 400, ChangeKind::WindowMinimized),
+            moved(9, 500, "e3"),
+            moved(10, 600, "e4"),
+        ];
+        let mut out = String::new();
+        let mut prev = 0;
+        change_lines(&mut out, &changes, &mut prev);
+        assert_eq!(
+            out,
+            "  #5..#10 4 controls moved or resized\n  #6 +0.10s e15 text \"Display is 1\": name \"Display is 0\" -> \"Display is 1\"\n  #8 +0.10s window 0x2a0f1c minimized\n"
+        );
+        assert_eq!(prev, 600);
+    }
+
+    #[test]
+    fn three_rect_changes_print_as_they_are() {
+        let changes = vec![moved(1, 0, "e1"), moved(2, 0, "e2"), moved(3, 0, "e3")];
+        let mut out = String::new();
+        let mut prev = 0;
+        change_lines(&mut out, &changes, &mut prev);
+        assert_eq!(out.lines().count(), 3);
+        assert_eq!(
+            out.lines().next(),
+            Some("  #1 +0.00s e1 button \"One\": rect 37,496 499x139 -> 16,487 510x142")
+        );
+        assert_eq!(FOLD_RECT_CHANGES_FROM, 4);
+    }
+
+    #[test]
+    fn folded_changes_count_as_shown_under_the_line_limit() {
+        let mut changes: Vec<Change> = (1..=40).map(|n| moved(n, 0, "e1")).collect();
+        changes.extend((41..=75).map(|n| change(n, 0, ChangeKind::WindowMinimized)));
+        let mut out = String::new();
+        let mut prev = 0;
+        change_lines(&mut out, &changes, &mut prev);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 30 + 1);
+        assert_eq!(lines[0], "  #1..#40 40 controls moved or resized");
+        assert_eq!(lines[29], "  #69 +0.00s window 0x2a0f1c minimized");
+        assert_eq!(lines[30], "  ... 6 more changes");
     }
 
     #[test]
