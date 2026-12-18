@@ -114,10 +114,13 @@ For any other agent, print the skill with `deskhawk skill` and put the text wher
 | `deskhawk wait` | Waits on the PC until something changes or a condition holds, then prints what changed. |
 | `deskhawk look` | Prints the rectangle and main colours of a control, a window or a region, and saves a PNG only when asked with `--out`. |
 | `deskhawk status`, `stop`, `resume` | Show the engine's state, stop every action, and ask the person at the PC to lift a stop. |
+| `deskhawk limit` | Run by the person: lets agents see and use only the apps named. The engine refuses everything else. |
 
 Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `type`, `key` and `scroll` send real input.
 
 Every reply starts with what changed on screen since the agent's last command, in every window. Add `--changes <window>` to a command to list only the changes of that window's app: changes in other windows are then reported as a count, such as `+3 in other windows`, without their titles or text.
+
+To keep an agent inside some apps, run `deskhawk limit <window>` yourself, for example `deskhawk limit Calculator`. From then on the engine shows and touches only those apps, for every agent: other windows are left out of every list, and reading or acting on them is refused with `out_of_scope`. An agent can narrow the limit but not widen it; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
 
 All commands, options, exit codes and environment variables: [docs/commands.md](docs/commands.md).
 
@@ -154,6 +157,7 @@ The first read of a window took 21 to 57 ms for two of the windows measured and 
 
 - `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. A stop is written to disk and survives a restart of the engine host. A stop made with the stop key reaches every engine host of your account. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it.
 - Steps that send real input are refused while you use the mouse or keyboard. Your input or a stop cuts typing and scrolling short, and the step reports how far it got.
+- `deskhawk limit` keeps agents inside the apps you name. On 2026-12-18 it was run on Windows 11 with Windows Calculator as the only allowed app: the window list showed Calculator and a count of the others, a click and a scroll at a point outside Calculator were refused, opening another app was refused, and a second engine host started with its own state folder obeyed the same limit. The Yes/No box has not been shown in a test. The limit is a file that a program running as you can delete, so it does not hold against an agent that has an unrestricted shell: [docs/safety.md](docs/safety.md#the-app-limit).
 - The engine host refuses to run as administrator (Windows) or as root (macOS, Linux) and exits with code 3. This refusal has not been tried with a real elevated process.
 - `open` refuses network and device paths, most URL schemes and script files.
 - Password fields are listed without their values.

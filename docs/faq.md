@@ -53,7 +53,11 @@ No. Windows does not let a program with normal rights read or drive the User Acc
 
 ## Can I stop the agent from seeing my other windows?
 
-Partly. Add `--changes <window>` to a command and its reply lists only the changes of that window's app; changes in other windows become a count, without their titles or text. This limits what a reply lists. It is not a permission: an agent can still ask for any window with `see`, `find` or `windows`.
+Yes, with `deskhawk limit`. Run `deskhawk limit Calculator` yourself and the engine shows and touches only that app, for every agent: other windows are left out of every list and change list, and reading them, clicking them or typing into them is refused with `out_of_scope`. An agent can make the limit narrower but not wider; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
+
+Two things to know. The limit is a file in DeskHawk's state folder, so it holds for agents that reach the desktop through DeskHawk's commands, and not against an agent with an unrestricted shell, which could delete the file. And an allowed terminal, file manager or browser gives an agent whatever that app can reach. The [safety page](safety.md#the-app-limit) lists every limit of the limit.
+
+Separately, `--changes <window>` on a command only shortens what that reply lists. It is a convenience, not a permission.
 
 ## Does DeskHawk work on macOS or Linux?
 
