@@ -1,6 +1,8 @@
 # DeskHawk
 
-DeskHawk is an open-source tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real buttons, fields and text of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. An agent uses it by running shell commands, so it is built for Claude Code, Codex and any other agent that has a shell. It is tested on Windows 11. macOS and Linux backends are included and have never been run.
+[![CI](https://github.com/zakky8/deskhawk/actions/workflows/ci.yml/badge.svg)](https://github.com/zakky8/deskhawk/actions/workflows/ci.yml)
+
+DeskHawk is an open-source tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real buttons, fields and text of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. An agent uses it by running shell commands, so it is built for Claude Code, Codex and any other agent that has a shell. It is tested on Windows 11. macOS and Linux backends are included and have never been run on a real desktop.
 
 ```
 > deskhawk see
@@ -14,6 +16,10 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 > deskhawk act set e31 "report.txt" then invoke e32
 ```
 
+![A terminal session in which an agent opens Windows Calculator with deskhawk, presses 127 × 46 =, and reads back the result 5,842](docs/assets/demo.gif)
+
+The recording shows the real output of a run on Windows 11 on 2026-12-18: an agent opens Calculator, presses 127 × 46 = through the buttons' own actions, and reads back `Display is 5,842`. Each step reports what it changed.
+
 ## Status
 
 Read this before you install anything.
@@ -21,12 +27,12 @@ Read this before you install anything.
 | Part | State |
 |---|---|
 | Windows 11 (x64) | Built and tested on one PC. Automatic tests cover the engine, the command line, the host and its pipe, and picture items. A small set of tests that send real mouse and keyboard input to a test window was also run. |
-| macOS | Backend built into `deskhawk` and compile-checked for `aarch64-apple-darwin` and `x86_64-apple-darwin`. Never run on a Mac. `see --colors` and picture items are not implemented. |
-| Linux | Backend built into `deskhawk` and compile-checked for `x86_64-unknown-linux-gnu`. Never run on a Linux desktop. |
-| Engine host transport | Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (compile-checked only, never run). |
+| macOS | Built in CI on a macOS runner, where the unit tests and the engine host with the built-in fake desktop pass. The backend that reads a real desktop has never been run on a Mac. `see --colors` and picture items are not implemented. |
+| Linux | Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. The backend that reads a real desktop has never been run on a Linux desktop. |
+| Engine host transport | Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop). |
 | Voice pilot | Tested only against local stand-ins that speak the providers' message formats. Never connected to a live provider (Google Live, OpenAI Realtime). Needs your own API key. |
-| Claude Code, Codex, Cursor | The command line was exercised by hand and by tests. Use inside these agents has not been verified end to end by a person. |
-| Releases | Windows x64 programs are attached to each release, with SHA-256 checksums. They are not code-signed. macOS and Linux: build from source. |
+| Claude Code, Codex, Cursor | A Claude Code session ran a full task on Windows Calculator with these commands (the recording above). Loading the commands through the installed skill file has not been verified by a person. Codex and Cursor are untested. |
+| Releases | Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, built in CI, with SHA-256 checksums. None is code-signed or notarised. The macOS and Linux programs have never been run on a real desktop. |
 
 ## Install
 
@@ -38,9 +44,30 @@ Read this before you install anything.
 
 The programs are not code-signed, so Windows may show a warning the first time you run one.
 
-### Any system, from source
+### Windows, with Scoop
+
+```
+scoop bucket add deskhawk https://github.com/zakky8/deskhawk
+scoop install deskhawk
+```
+
+The Scoop manifest installs the same release archive and checks its SHA-256. Nobody has yet tested it on a second PC.
+
+### macOS and Linux, from a release
+
+The [latest release](https://github.com/zakky8/deskhawk/releases/latest) has `deskhawk-<version>-macos-arm64.tar.gz`, `deskhawk-<version>-macos-x64.tar.gz` and `deskhawk-<version>-linux-x64.tar.gz`. Check the download against `SHA256SUMS.txt` with `shasum -a 256` or `sha256sum`, unpack it, and put the folder on your `PATH`.
+
+These programs are built in CI and have never been run on a real desktop. They are not signed or notarised, so macOS blocks a downloaded copy until you allow it; building from source avoids that. The Linux programs are built on Ubuntu 22.04, and `deskhawk-pilot` needs the ALSA library (`libasound2`) at run time. On macOS, grant your terminal the Accessibility permission. See the [platforms page](docs/platforms.md) before you try them.
+
+### Any system, with cargo
 
 You need Rust 1.95 or newer. On Windows you also need the MSVC build tools.
+
+```
+cargo install --git https://github.com/zakky8/deskhawk --locked deskhawk
+```
+
+### Any system, from source
 
 ```
 git clone https://github.com/zakky8/deskhawk
@@ -58,7 +85,7 @@ deskhawk skill --install claude
 
 This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the eight commands that read and act; `resume`, `serve`, `skill`, `bench` and `pilot` still ask you.
 
-Nobody has yet verified a full task inside Claude Code by hand. If you try it, please open a "Tested on my system" issue.
+A Claude Code session has run a full task with these commands on Windows Calculator. Nobody has yet checked the path through the installed skill file by hand. If you try it, please open a "Tested on my system" issue.
 
 ## Use it from Codex
 
@@ -97,7 +124,7 @@ On Windows, a window that exposes no controls, such as a game or a canvas, is re
 | What the agent reads | Size |
 |---|---|
 | Skill description, loaded in every session | 275 characters |
-| Skill file, loaded only when the skill is used | 6,423 bytes |
+| Skill file, loaded only when the skill is used | 6,499 bytes |
 | `see` reply for the repository's test window, as text | 1,099 bytes |
 
 A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The released program has no MCP server, so no tool list is loaded into a session that does not use it.

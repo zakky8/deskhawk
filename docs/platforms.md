@@ -3,10 +3,10 @@
 | System | Backend | How it was checked |
 |---|---|---|
 | Windows 11 (x64) | `crates/win` | Built and tested on one PC |
-| macOS | `crates/mac` | Compile-checked for `aarch64-apple-darwin` and `x86_64-apple-darwin`; pure parts unit-tested on Windows. Never run on a Mac |
-| Linux | `crates/linux` | Compile-checked for `x86_64-unknown-linux-gnu`; pure parts unit-tested on Windows. Never run on a Linux desktop |
+| macOS | `crates/mac` | Built and unit-tested in CI on a macOS runner; release programs built for `aarch64-apple-darwin` and `x86_64-apple-darwin`. The backend has never been run against a real Mac desktop |
+| Linux | `crates/linux` | Built and unit-tested in CI on an Ubuntu runner; release programs built for `x86_64-unknown-linux-gnu`. The backend has never been run against a real Linux desktop |
 
-The `deskhawk` program holds the engine for the system it is built for. The cargo feature `engine`, on by default, builds the Windows, macOS or Linux backend into it; `--no-default-features` gives a program with the fake desktop only. It is built for all three systems and tested on Windows only. On macOS and Linux the engine host and its Unix domain socket compile but have never run. Each of those backends also has its own test driver, `cargo run --example probe`, inside its folder.
+The `deskhawk` program holds the engine for the system it is built for. The cargo feature `engine`, on by default, builds the Windows, macOS or Linux backend into it; `--no-default-features` gives a program with the fake desktop only. It is built for all three systems. On macOS and Linux, CI runs the engine host over its Unix domain socket with the fake desktop; the backends that read a real desktop have only been run on Windows. Each of those backends also has its own test driver, `cargo run --example probe`, inside its folder.
 
 On every system the engine host refuses to run with raised rights: as administrator on Windows (an elevated User Account Control token), as root on macOS and Linux. It exits with code 3. This refusal has not been tried with a real elevated process.
 

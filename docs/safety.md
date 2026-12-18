@@ -80,7 +80,7 @@ The pilot is a separate program. It is the only part that connects to the networ
 | The host refuses to run elevated | The decision is unit-tested. Not yet run from an administrator terminal |
 | Pause on physical input | Automated test with simulated input. Not yet confirmed by a person at the keyboard |
 | No network connection from the engine or command | Source review: neither depends on a network library |
-| macOS and Linux | Not run by anyone yet |
+| macOS and Linux | The checks that need no desktop run in CI on both. Nothing has been run on a real Mac or Linux desktop by anyone yet |
 
 ## Reporting a problem
 
