@@ -77,8 +77,8 @@ Which permission covers which call is itself one of the things to confirm on a M
 
 Running a backend on a real desktop for the first time is the most useful thing anyone can do for this project.
 
-- macOS: follow [crates/mac/TESTING.md](../crates/mac/TESTING.md). Use a test app with nothing private in it.
-- Linux: follow [crates/linux/TESTING.md](../crates/linux/TESTING.md), in an X11 session and in a Wayland session if you can.
-- Voice pilot: follow [crates/pilot/TESTING.md](../crates/pilot/TESTING.md) with your own provider key.
+- macOS: follow [crates/mac/TESTING.md](https://github.com/zakky8/deskhawk/blob/main/crates/mac/TESTING.md). Use a test app with nothing private in it.
+- Linux: follow [crates/linux/TESTING.md](https://github.com/zakky8/deskhawk/blob/main/crates/linux/TESTING.md), in an X11 session and in a Wayland session if you can.
+- Voice pilot: follow [crates/pilot/TESTING.md](https://github.com/zakky8/deskhawk/blob/main/crates/pilot/TESTING.md) with your own provider key.
 
-Then open a "Tested on my system" issue with what worked and what did not. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+Then open a "Tested on my system" issue with what worked and what did not. See [CONTRIBUTING.md](https://github.com/zakky8/deskhawk/blob/main/CONTRIBUTING.md).

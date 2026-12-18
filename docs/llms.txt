@@ -1,0 +1,25 @@
+# DeskHawk
+
+> DeskHawk is an open-source command-line tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included and have never been run. Licence: MIT OR Apache-2.0.
+
+An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`, `deskhawk wait`). A skill file teaches the agent the commands. There is no MCP server in the released program. The engine and the command line open no network connection.
+
+## Start here
+
+- [README](https://github.com/zakky8/deskhawk#readme): what it is, current status, install, use from Claude Code and Codex
+- [Questions and answers](https://zakky8.github.io/deskhawk/faq.html): short answers to common questions
+
+## Reference
+
+- [Command reference](https://zakky8.github.io/deskhawk/commands.html): every command, option, exit code and environment variable
+- [Skill file](https://github.com/zakky8/deskhawk/blob/main/skills/deskhawk/SKILL.md): the instructions an agent loads
+- [Architecture](https://zakky8.github.io/deskhawk/architecture.html): engine host, timeline, refs, effect verdicts
+- [Safety model](https://zakky8.github.io/deskhawk/safety.html): stop key, limits, what is and is not protected
+- [Benchmarks](https://zakky8.github.io/deskhawk/benchmarks.html): measured times and sizes, with the test machine and date
+- [Platforms](https://zakky8.github.io/deskhawk/platforms.html): Windows, macOS and Linux state
+
+## Optional
+
+- [The voice pilot](https://zakky8.github.io/deskhawk/pilot.html): a separate program, never connected to a live provider
+- [Changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md)
+- [Security policy](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md)

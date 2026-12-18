@@ -84,4 +84,4 @@ The pilot is a separate program. It is the only part that connects to the networ
 
 ## Reporting a problem
 
-See [SECURITY.md](../SECURITY.md).
+See [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md).

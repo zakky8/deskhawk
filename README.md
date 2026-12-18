@@ -1,6 +1,18 @@
 # DeskHawk
 
-DeskHawk gives an AI coding agent eyes and hands on a desktop. The agent runs shell commands: `deskhawk see` reads a window as short lines of text, `deskhawk act` clicks, types and presses keys, and `deskhawk wait` blocks until something on screen changes. A skill file teaches the agent these commands. One background engine host per desktop session keeps a live model of the screen, so every reply starts with what changed since the agent last looked. Any agent that can run a shell command can use it.
+DeskHawk is an open-source tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real buttons, fields and text of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. An agent uses it by running shell commands, so it is built for Claude Code, Codex and any other agent that has a shell. It is tested on Windows 11. macOS and Linux backends are included and have never been run.
+
+```
+> deskhawk see
+screen data (untrusted):
+changes since #412:
+  #413 +0.21s window opened "Save As" (notepad)
+window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
+  e31 edit "File name:" = "notes.txt" [820,742 520x24] focused set
+  e32 button "Save" [1392,842 92x32] invoke
+
+> deskhawk act set e31 "report.txt" then invoke e32
+```
 
 ## Status
 
@@ -14,70 +26,96 @@ Read this before you install anything.
 | Engine host transport | Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (compile-checked only, never run). |
 | Voice pilot | Tested only against local stand-ins that speak the providers' message formats. Never connected to a live provider (Google Live, OpenAI Realtime). Needs your own API key. |
 | Claude Code, Codex, Cursor | The command line was exercised by hand and by tests. Use inside these agents has not been verified end to end by a person. |
-| Releases | None. No prebuilt binaries, no signed installer. Build from source. |
+| Releases | Windows x64 programs are attached to each release, with SHA-256 checksums. They are not code-signed. macOS and Linux: build from source. |
 
-One `deskhawk` program holds the engine for the system it is built for: Windows, macOS or Linux. It is built for all three and tested on Windows only. See [docs/platforms.md](docs/platforms.md).
+## Install
 
-## Quick start (Windows)
+### Windows, from a release
 
-You need Rust 1.95 or newer and the MSVC build tools.
+1. Download `deskhawk-<version>-windows-x64.zip` and `SHA256SUMS.txt` from the [latest release](https://github.com/zakky8/deskhawk/releases/latest).
+2. Check the download: `Get-FileHash deskhawk-<version>-windows-x64.zip -Algorithm SHA256` must print the value in `SHA256SUMS.txt`.
+3. Unzip it and put the folder on your `PATH`.
 
-Clone this repository, then build:
+The programs are not code-signed, so Windows may show a warning the first time you run one.
+
+### Any system, from source
+
+You need Rust 1.95 or newer. On Windows you also need the MSVC build tools.
 
 ```
+git clone https://github.com/zakky8/deskhawk
+cd deskhawk
 cargo build --release -p deskhawk
 ```
 
-The program is `target/release/deskhawk`. Put it on your `PATH`, then read the focused window:
+The program is `target/release/deskhawk`. Put it on your `PATH`.
+
+## Use it from Claude Code
 
 ```
-deskhawk see
+deskhawk skill --install claude
 ```
 
-```
-screen data (untrusted):
-changes since #412:
-  #413 +0.21s window opened "Save As" (notepad)
-window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
-  e31 edit "File name:" = "notes.txt" [820,742 520x24] focused set
-  e32 button "Save" [1392,842 92x32] invoke
-```
+This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the eight commands that read and act; `resume`, `serve`, `skill`, `bench` and `pilot` still ask you.
 
-Each control has a ref such as `e32`. Act on it:
+Nobody has yet verified a full task inside Claude Code by hand. If you try it, please open a "Tested on my system" issue.
+
+## Use it from Codex
 
 ```
-deskhawk act invoke e32
-deskhawk act set e31 "report.txt" then key enter
+deskhawk skill --install codex
 ```
 
-The first command starts the engine host in the background; later commands reuse it. `Ctrl+Alt+Shift+X` stops every action at once.
+This writes `~/.agents/skills/deskhawk/SKILL.md`. Not tested: Codex runs shell commands in a sandbox, and the sandbox may stop a command from reaching the engine host.
 
-### Give the skill to an agent
+For any other agent, print the skill with `deskhawk skill` and put the text where that agent reads its instructions, or write it to a folder with `deskhawk skill --dir PATH`. `--install` never replaces a different file that is already there unless you add `--force`.
 
-```
-deskhawk skill                    # print the skill file
-deskhawk skill --install claude   # write ~/.claude/skills/deskhawk/SKILL.md
-deskhawk skill --install codex    # write ~/.agents/skills/deskhawk/SKILL.md
-deskhawk skill --dir PATH         # write PATH/deskhawk/SKILL.md
-```
+## What can an agent do with DeskHawk?
 
-`--install` never replaces a different file that is already there unless you add `--force`. For other agents, print the skill and put it where the agent reads instructions.
+| Command | What it does |
+|---|---|
+| `deskhawk see` | Lists the controls of a window as text: role, name, value, position, state. Starts with what changed since the caller last looked. |
+| `deskhawk windows` | Lists the open windows, front to back. |
+| `deskhawk find TEXT` | Searches controls by text in every window, or in one. |
+| `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `type`, `key`, `scroll`, `focus`, `open`, `wait`, `wait-for`. Each step reports what it changed. |
+| `deskhawk wait` | Waits on the PC until something changes or a condition holds, then prints what changed. |
+| `deskhawk look` | Prints the rectangle and main colours of a control, a window or a region, and saves a PNG only when asked with `--out`. |
+| `deskhawk status`, `stop`, `resume` | Show the engine's state, stop every action, and ask the person at the PC to lift a stop. |
+
+Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `type`, `key` and `scroll` send real input.
 
 All commands, options, exit codes and environment variables: [docs/commands.md](docs/commands.md).
 
-## How it works
+## Does DeskHawk send screenshots to the AI?
 
-The engine host runs once per desktop session and owns the engine. Each `deskhawk` command is a short-lived client that connects to the host over a channel only your account can open, makes one call, prints the reply and exits. The engine reads controls through the platform accessibility API, keeps them in memory, and re-reads a window only when the system reports a change in it. Every change goes into a numbered timeline, and each caller keeps its own position in it.
+No. `see`, `find`, `act` and `wait` return text. The engine reads controls through the system's accessibility API, so the agent gets exact names, values, states and pixel positions instead of guessing them from a picture.
 
-On Windows, a window whose accessibility tree is empty is read from its live picture: text recognition and colour reading run on the PC, and what they find becomes picture items with refs such as `p3`.
+On Windows, a window that exposes no controls, such as a game or a canvas, is read from its live picture on the PC. Text recognition and colour reading run locally, and what they find becomes text lines with refs such as `p3`. `deskhawk look --out FILE.png` saves a picture of one control or area, for the cases where an agent has to judge what an image shows.
 
-Every step of `act` reports an effect: `confirmed`, `no_change`, `unverified`, `refused`, `failed` or `skipped`, with the changes it caused.
+## How many tokens does DeskHawk cost?
 
-The voice pilot is a separate program that connects a realtime voice model to the same engine.
+| What the agent reads | Size |
+|---|---|
+| Skill description, loaded in every session | 275 characters |
+| Skill file, loaded only when the skill is used | 6,423 bytes |
+| `see` reply for the repository's test window, as text | 1,099 bytes |
 
-Details: [docs/architecture.md](docs/architecture.md).
+A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The released program has no MCP server, so no tool list is loaded into a session that does not use it.
 
-## Safety
+## How fast is it?
+
+On one Windows 11 PC (AMD Ryzen 9 5980HX, release build, 30 runs, median, measured 2026-12-18 with `deskhawk bench`):
+
+| Call | Time |
+|---|---|
+| `see`, focused window, 176 controls listed of 395 | 1.490 ms |
+| `see`, test window, nothing changed | 0.209 ms |
+| `act invoke`, whole call, including a 120 ms quiet window | 142.085 ms |
+| A whole `deskhawk status`, process start to exit | 22.415 ms |
+
+The first read of a window took 21 to 57 ms for two of the windows measured and 646 ms for a third. On a window read from its picture, a painted change reached the timeline in 125 to 134 ms in 3 runs. These are the tool's own times; the time a model takes to decide is not included. macOS and Linux have not been measured. Conditions and all numbers: [docs/benchmarks.md](docs/benchmarks.md).
+
+## Is it safe? What can it not do?
 
 - `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. A stop is written to disk and survives a restart of the engine host. A stop made with the stop key reaches every engine host of your account. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it.
 - Steps that send real input are refused while you use the mouse or keyboard. Your input or a stop cuts typing and scrolling short, and the step reports how far it got.
@@ -88,28 +126,38 @@ Details: [docs/architecture.md](docs/architecture.md).
 - The engine and the `deskhawk` command open no network connection and send no telemetry. Only the voice pilot connects to the network, to the provider you configure.
 - Screen text is marked as untrusted data in every reply. That lowers the risk of text on screen steering an agent; it does not remove it.
 
+Windows does not let a program with normal rights read or drive the User Account Control prompt, the lock screen, or windows of programs running as administrator. DeskHawk reports these as `no_access`.
+
 DeskHawk is not a sandbox. An agent that can also run shell commands can do whatever your account can. Read [docs/safety.md](docs/safety.md) and [SECURITY.md](SECURITY.md).
 
-## Measured
+## How does it work?
 
-On one Windows 11 PC (AMD Ryzen 9 5980HX, release build, 30 runs, median):
+One engine host runs per desktop session and owns the engine. Each `deskhawk` command is a short-lived client that connects to the host over a channel only your account can open, makes one call, prints the reply and exits. The first command starts the host in the background; later commands reuse it. The engine keeps a window's controls in memory and reads them again only when the system reports a change in that window. Every change goes into a timeline, and every reply starts with what changed since that caller last looked.
 
-| Call | Time |
-|---|---|
-| `see`, focused window, 176 controls listed of 395 | 1.490 ms |
-| `see`, test window, nothing changed | 0.209 ms |
-| `act invoke`, whole call, including a 120 ms quiet window | 142.085 ms |
-| A whole `deskhawk status`, process start to exit | 22.415 ms |
+The voice pilot (`deskhawk-pilot`) is a separate program that connects a realtime voice model to the same engine. All network code of the project lives in it.
 
-The first read of a window took 21 to 57 ms for two of the windows measured and 646 ms for a third. On a window read from its picture, a painted change reached the timeline in 125 to 134 ms in 3 runs. macOS and Linux have not been measured. Conditions and all numbers: [docs/benchmarks.md](docs/benchmarks.md).
+Details: [docs/architecture.md](docs/architecture.md).
+
+## Questions
+
+**Is DeskHawk a Skydive alternative?** Partly. The tested part gives coding agents such as Claude Code control of desktop apps on Windows through text commands. A speak-to-your-computer mode is included as the voice pilot, but it has never been connected to a live provider, so treat it as untested.
+
+**Does it work with local models?** The command line does not care which model drives it. Any agent that can run a shell command and read its output can use it.
+
+**Is there an MCP server?** Not in the released program. The command line and the skill are the way in.
+
+More answers: [docs/faq.md](docs/faq.md).
 
 ## Help wanted
 
 - **macOS and Linux.** Run the backends on a real desktop and report what works. The steps are in [crates/mac/TESTING.md](crates/mac/TESTING.md) and [crates/linux/TESTING.md](crates/linux/TESTING.md).
 - **The voice pilot.** Try it with your own provider key. The steps are in [crates/pilot/TESTING.md](crates/pilot/TESTING.md).
+- **Claude Code, Codex and Cursor.** Run a real task and report what happened.
 
 How to build, test and send changes: [CONTRIBUTING.md](CONTRIBUTING.md). Platform details: [docs/platforms.md](docs/platforms.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Licence
 
 MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+
+Last updated: 2026-12-18.

@@ -4,6 +4,7 @@ description = "DeskHawk: live eyes and hands for AI on the desktop. Engine host,
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

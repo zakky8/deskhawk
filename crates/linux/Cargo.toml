@@ -4,6 +4,7 @@ description = "The Linux Desktop: AT-SPI over D-Bus, X11 input, guard and look. 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

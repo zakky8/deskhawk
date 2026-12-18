@@ -1,0 +1,76 @@
+---
+title: DeskHawk questions and answers
+description: Short answers about what DeskHawk is, how to use it from Claude Code and Codex, what it sends, how fast it is and what it cannot do.
+---
+
+# Questions and answers
+
+Last updated: 2026-12-18.
+
+## What is DeskHawk?
+
+DeskHawk is an open-source command-line tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. It is tested on Windows 11.
+
+## How do I give Claude Code control of my Windows PC?
+
+Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. A full task inside Claude Code has not yet been verified by a person.
+
+## Can Codex use desktop apps on Windows with DeskHawk?
+
+Not tested. `deskhawk skill --install codex` writes the skill to `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox, and that sandbox may stop a command from reaching the engine host.
+
+## Does it work with Cursor, Grok or other agents?
+
+Any agent that can run a shell command and read its output can use DeskHawk. Print the skill with `deskhawk skill` and put the text where the agent reads its instructions. None of these has been tested.
+
+## Does DeskHawk send screenshots to the AI?
+
+No. `see`, `find`, `act` and `wait` return text. `deskhawk look --out FILE.png` saves a picture of one control or area to a file, and only when the agent asks for it.
+
+## How is this different from computer use that works from screenshots?
+
+A screenshot tool sends the model a picture and the model guesses where to click. DeskHawk reads the controls the app itself exposes, so the agent gets exact names, values, states and positions as text, and every action reports what it changed. Several steps can go in one call. Judging what a photo or a chart shows still needs a picture.
+
+## What happens with apps that expose no controls, such as games?
+
+On Windows, DeskHawk reads such a window from its live picture on the PC. Text recognition and colour reading run locally, and what they find becomes text lines the agent can click, scroll and type into. This is not implemented on macOS or Linux.
+
+## Why a command line and a skill instead of an MCP server?
+
+It costs the agent less context. A skill adds one short description to a session, 275 characters here, and the rest loads only when the skill is used. Claude Code's documentation on costs says command-line tools use less context than MCP servers ([code.claude.com/docs/en/costs](https://code.claude.com/docs/en/costs), read 2026-12-18).
+
+## Is DeskHawk safe? Does it send my screen anywhere?
+
+The engine and the `deskhawk` command open no network connection and send no telemetry. `Ctrl+Alt+Shift+X` stops every action, and only the person at the PC can lift a stop. DeskHawk is not a sandbox: an agent that can also run shell commands can do whatever your account can. See the [safety model](safety.md).
+
+## How do I stop it?
+
+Press `Ctrl+Alt+Shift+X`, or run `deskhawk stop`. The stop is written to disk and survives a restart of the engine host. `deskhawk resume` shows a Yes/No box to the person at the PC; nothing else lifts a stop.
+
+## Can it click the Windows admin prompt?
+
+No. Windows does not let a program with normal rights read or drive the User Account Control prompt, the lock screen, or windows of programs running as administrator. DeskHawk reports these as `no_access`, and the engine host refuses to run as administrator.
+
+## Does DeskHawk work on macOS or Linux?
+
+Backends for both are in the source and compile, but nobody has run them on a real desktop. If you have a Mac or a Linux desktop, the [platforms page](platforms.md) says how to try them and report back.
+
+## Is DeskHawk a Skydive alternative? Does it have voice control?
+
+Partly. The tested part gives coding agents control of desktop apps on Windows through text commands. A speak-to-your-computer mode is included as the [voice pilot](pilot.md), a separate program for Google Live and OpenAI Realtime, but it has never been connected to a live provider, so treat it as untested.
+
+## Does it work with local models?
+
+The command line does not care which model drives it. If your agent runs on a local model and can run shell commands, it can use DeskHawk.
+
+## How fast is it?
+
+On one Windows 11 PC, a `see` of the focused window took 1.490 ms at the median, and an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, release build, 2026-12-18). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
+
+## What does it cost?
+
+DeskHawk is free and open source under MIT OR Apache-2.0. The voice pilot needs your own key from a model provider, and that provider charges for its use.
+
+## Is the Windows program signed?
+
+No. Each release lists SHA-256 checksums so you can check the download, and you can build the same programs from source.
