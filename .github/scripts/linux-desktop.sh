@@ -35,5 +35,61 @@ else
 fi
 step act key 1 | tee key.txt
 step look window galculator | tee look.txt
+
+# ---- the app limit, with a second app outside it ----
+refused() { # refused WORD args...: the command must fail and its output hold WORD
+  word="$1"; shift
+  echo; echo "\$ deskhawk $*   (must be refused: $word)"
+  out=$("$D" "$@" 2>&1); code=$?; echo "$out"; echo "[exit $code]"
+  echo "$out" >> refused.txt
+  if [ $code -eq 0 ] || ! echo "$out" | grep -q "$word"; then echo "NOT refused as expected"; fail=1; fi
+}
+box() { timeout 30 xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1; }
+
+mousepad >/dev/null 2>&1 &
+sleep 6
+step windows | tee w2.txt
+other=$(grep -iE '^window .*mousepad' w2.txt | head -1)
+[ -n "$other" ] || { echo "the second app's window is not listed"; fail=1; }
+rect=$(echo "$other" | grep -oE '\[-?[0-9]+,-?[0-9]+ [0-9]+x[0-9]+\]' | head -1)
+read -r ox oy ow oh <<<"$(echo "$rect" | sed -E 's/\[(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\]/\1 \2 \3 \4/')"
+px=$((ox + ow / 2)); py=$((oy + oh / 2))
+echo "a point in the second app: $px,$py"
+
+step limit galculator | tee limit.txt
+grep -q '^limit: galculator' limit.txt || { echo "the limit was not set"; fail=1; }
+step windows | tee w3.txt
+grep -q 'outside the limit' w3.txt || { echo "no count of windows outside the limit"; fail=1; }
+refused out_of_scope see --window Mousepad
+refused out_of_scope act click "$px,$py"
+refused out_of_scope act key a
+refused out_of_scope look screen
+step act invoke "$seven" | tee in.txt
+grep -q 'confirmed' in.txt || { echo "a step inside the limit did not run"; fail=1; }
+if grep -qi mousepad w3.txt refused.txt in.txt; then echo "a reply named the app outside the limit"; fail=1; fi
+
+# The question box: DeskHawk cannot answer it, No keeps the limit, Yes removes it.
+"$D" limit --off > off1.txt 2>&1 & pid=$!
+win=$(box)
+if [ -n "$win" ]; then
+  refused question act key y
+  xdotool windowactivate --sync "$win" key Escape
+  wait $pid; code=$?; cat off1.txt; echo "[exit $code]"
+  { [ $code -eq 1 ] && grep -q 'the limit is unchanged' off1.txt; } || { echo "No did not keep the limit"; fail=1; }
+  step limit | tee l2.txt; grep -q '^limit: galculator' l2.txt || { echo "the limit changed after No"; fail=1; }
+
+  "$D" limit --off > off2.txt 2>&1 & pid=$!
+  win=$(box)
+  [ -n "$win" ] && xdotool windowactivate --sync "$win" key alt+y
+  sleep 3
+  if kill -0 $pid 2>/dev/null; then win=$(box); [ -n "$win" ] && xdotool windowactivate --sync "$win" key Tab Return; sleep 3; fi
+  if kill -0 $pid 2>/dev/null; then echo "Yes could not be pressed"; pkill zenity; fail=1; fi
+  wait $pid; code=$?; cat off2.txt; echo "[exit $code]"
+  { [ $code -eq 0 ] && grep -q '^no limit' off2.txt; } || { echo "Yes did not remove the limit"; fail=1; }
+  step windows | tee w4.txt; grep -qi mousepad w4.txt || { echo "the second app is still hidden"; fail=1; }
+else
+  echo "the question box did not appear"; fail=1; kill $pid 2>/dev/null
+fi
+
 "$D" serve --shutdown
 exit $fail

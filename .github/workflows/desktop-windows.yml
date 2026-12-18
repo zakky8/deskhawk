@@ -1,0 +1,38 @@
+name: Windows desktop
+
+# Runs the Windows backend against Notepad on a hosted runner's desktop,
+# sets an app limit, and answers the question box that widens it. It is
+# separate from CI because it needs an interactive desktop.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "crates/win/**"
+      - "crates/capture/**"
+      - "crates/input/**"
+      - "crates/cli/src/limit.rs"
+      - "crates/cli/src/pipe.rs"
+      - ".github/workflows/desktop-windows.yml"
+      - ".github/scripts/windows-desktop.ps1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  notepad:
+    name: Notepad and the app limit
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked -p deskhawk
+      - name: Drive Notepad
+        shell: powershell
+        run: .\.github\scripts\windows-desktop.ps1 "$PWD\target\debug\deskhawk.exe"
