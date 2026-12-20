@@ -92,6 +92,8 @@ else
 fi
 
 # ---- a real click that lands, and the stop key ----
+# The second app lies over the calculator: bring the calculator to the front.
+step act focus galculator
 step see --window galculator --max 120 | tee see.txt
 centre() { # centre REF: the middle of that control's rectangle in see.txt, as X,Y
   grep -E "^\s+$1 " see.txt | head -1 | sed -E 's/.*\[(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\].*/\1 \2 \3 \4/' | awk '{print int($1+$3/2) "," int($2+$4/2)}'

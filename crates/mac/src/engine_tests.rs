@@ -1272,6 +1272,186 @@ fn look_needs_screen_recording_and_returns_a_png() {
         .contains("Privacy & Security > Screen Recording"));
 }
 
+/// A second window, in front of Notes and over part of it, with one button.
+fn other_window(sys: &FakeSys) {
+    let mut win = node(200, 50032, "Other", 0);
+    win.rect = Rect::new(400, 0, 400, 300);
+    let mut go = node(201, 50000, "Go", 1);
+    go.rect = Rect::new(420, 20, 80, 20);
+    go.can_invoke = true;
+    sys.add_window(
+        window(2, 9, "Other", Rect::new(400, 0, 400, 300), true),
+        vec![win, go],
+    );
+}
+
+/// The ref `see` handed out for the element named `name` of a window.
+fn ref_of(desk: &MacDesktop, window: u64, name: &str) -> String {
+    let snap = desk
+        .see(
+            &WindowSel::Id(window),
+            &SeeOptions {
+                scope: Scope::All,
+                max: 0,
+                offscreen: true,
+            },
+        )
+        .unwrap();
+    snap.elements
+        .iter()
+        .find(|e| e.name == name)
+        .map(|e| e.r.clone())
+        .unwrap()
+}
+
+#[test]
+fn look_window_only_takes_the_window_an_element_of_it_or_a_cut_region() {
+    let (sys, desk) = desktop();
+    other_window(&sys);
+    let canvas = ref_of(&desk, 1, "Canvas");
+
+    // The whole window, from its own capture: two pixels per point, left
+    // half red and right half green in the pretend capture, though another
+    // window lies over its right half.
+    let whole = desk
+        .look_window_only(1, &LookTarget::Window(WindowSel::Id(1)), 0)
+        .unwrap();
+    assert_eq!(&whole.png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(whole.rect, Rect::new(0, 0, 800, 600));
+    assert_eq!((whole.width, whole.height), (1024, 768));
+    assert_eq!(whole.colors.len(), 2);
+
+    // An element of the window: its rectangle, cut from the window picture.
+    let element = desk
+        .look_window_only(1, &LookTarget::Element(canvas), 0)
+        .unwrap();
+    assert_eq!(element.rect, Rect::new(100, 100, 200, 200));
+    assert_eq!((element.width, element.height), (400, 400));
+    assert_eq!(element.colors.len(), 1);
+    assert_eq!(element.colors[0].hex, "#FF0000");
+
+    // A region: only its part inside the window, here in the green half.
+    let region = desk
+        .look_window_only(1, &LookTarget::Region(Rect::new(500, 550, 1000, 1000)), 0)
+        .unwrap();
+    assert_eq!(region.rect, Rect::new(500, 550, 300, 50));
+    assert_eq!((region.width, region.height), (600, 100));
+    assert_eq!(region.colors.len(), 1);
+    assert_eq!(region.colors[0].hex, "#00FF00");
+
+    // Every picture came from a capture of window 1 alone, none from the screen.
+    let s = sys.lock();
+    assert_eq!(s.window_captures, vec![1, 1, 1]);
+    assert_eq!(s.screen_captures, 0);
+}
+
+#[test]
+fn look_window_only_refuses_what_is_not_that_window() {
+    let (sys, desk) = desktop();
+    other_window(&sys);
+    let go = ref_of(&desk, 2, "Go");
+    ref_of(&desk, 1, "Canvas");
+
+    let err = desk
+        .look_window_only(1, &LookTarget::Element(go.clone()), 0)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused);
+    assert!(
+        err.message.contains("not in that window"),
+        "{}",
+        err.message
+    );
+    // The same element is fine for its own window.
+    assert!(desk
+        .look_window_only(2, &LookTarget::Element(go), 0)
+        .is_ok());
+
+    for target in [
+        LookTarget::Window(WindowSel::Id(2)),
+        LookTarget::Window(WindowSel::Focused),
+        LookTarget::Window(WindowSel::All),
+        LookTarget::Screen,
+    ] {
+        assert_eq!(
+            desk.look_window_only(1, &target, 0).unwrap_err().code,
+            ErrorCode::Invalid,
+            "{target:?}"
+        );
+    }
+    assert_eq!(
+        desk.look_window_only(1, &LookTarget::Region(Rect::new(900, 700, 50, 50)), 0)
+            .unwrap_err()
+            .code,
+        ErrorCode::Invalid
+    );
+    assert_eq!(
+        desk.look_window_only(77, &LookTarget::Window(WindowSel::Id(77)), 0)
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(sys.lock().window_captures, vec![2]);
+}
+
+#[test]
+fn look_window_only_refuses_a_minimized_or_off_screen_window() {
+    let (sys, desk) = desktop();
+    let target = LookTarget::Window(WindowSel::Id(1));
+    sys.lock().windows[0].minimized = true;
+    let err = desk.look_window_only(1, &target, 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused);
+    assert!(err.message.contains("minimized"), "{}", err.message);
+
+    {
+        let mut s = sys.lock();
+        s.windows[0].minimized = false;
+        s.windows[0].rect = Rect::new(5000, 5000, 100, 100);
+    }
+    let err = desk.look_window_only(1, &target, 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Invalid);
+    assert!(err.message.contains("not on any screen"), "{}", err.message);
+    assert!(sys.lock().window_captures.is_empty());
+}
+
+#[test]
+fn look_window_only_needs_screen_recording() {
+    let (sys, desk) = desktop();
+    sys.lock().perms.screen_recording = false;
+    let err = desk
+        .look_window_only(1, &LookTarget::Window(WindowSel::Id(1)), 0)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NoAccess);
+    assert!(err
+        .message
+        .contains("Privacy & Security > Screen Recording"));
+    assert!(sys.lock().window_captures.is_empty());
+}
+
+#[test]
+fn look_window_only_gives_an_error_and_not_a_blank_picture_for_no_pixels() {
+    let (sys, desk) = desktop();
+    let target = LookTarget::Window(WindowSel::Id(1));
+    sys.lock().window_null = true;
+    assert_eq!(
+        desk.look_window_only(1, &target, 0).unwrap_err().code,
+        ErrorCode::Os
+    );
+    {
+        let mut s = sys.lock();
+        s.window_null = false;
+        s.window_empty = true;
+    }
+    let err = desk.look_window_only(1, &target, 0).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Os);
+    assert!(err.message.contains("empty"), "{}", err.message);
+    // Without the limit, `look` still captures the screen as before.
+    let shot = desk.look(&target, 0).unwrap();
+    assert_eq!(shot.rect, Rect::new(0, 0, 800, 600));
+    assert_eq!(shot.colors[0].hex, "#0000FF");
+    assert_eq!(sys.lock().screen_captures, 1);
+    assert_eq!(sys.lock().window_captures, vec![1, 1]);
+}
+
 #[test]
 fn status_names_what_works_and_what_is_missing() {
     let (sys, desk) = desktop();

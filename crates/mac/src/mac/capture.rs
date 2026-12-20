@@ -266,13 +266,102 @@ fn capture_display(rect: Rect) -> Result<Shot> {
     wait(done)
 }
 
+/// The screenshot class, which came with macOS 14. Asking the runtime for it
+/// by name does not fail on an older system the way using it would.
+fn screenshot_class() -> Result<&'static AnyClass> {
+    AnyClass::get(c"SCScreenshotManager").ok_or_else(|| {
+        Error::unsupported("look needs macOS 14 or later: this system has no screenshot API that is still supported")
+    })
+}
+
+/// One window alone, through a content filter made for that window only.
+/// The filter takes the window's own content, so what lies over it is not
+/// in the picture. Its shadow is left out, so the picture is the frame.
+fn capture_one_window(id: u32) -> Result<Shot> {
+    let (tx, done) = mpsc::channel::<Result<Shot>>();
+    let block = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            // SAFETY: the system passes live shareable content or null, valid for the length of the call.
+            let Some(content) = (unsafe { content.as_ref() }) else {
+                // SAFETY: the system passes a live error or null, valid for the length of the call.
+                let code = unsafe { error.as_ref() }.map(|e| e.code()).unwrap_or(0);
+                let _ = tx.send(Err(Error::os(format!(
+                    "the windows could not be listed (ScreenCaptureKit error {code})"
+                ))));
+                return;
+            };
+            // SAFETY: a call on the live object the system handed to the completion block.
+            let windows = unsafe { content.windows() };
+            // SAFETY: a call on a live window object; the id is the window's CGWindowID.
+            let Some(window) = windows
+                .to_vec()
+                .into_iter()
+                .find(|w| unsafe { w.windowID() } == id)
+            else {
+                let _ = tx.send(Err(Error::not_found(format!(
+                    "no window with id 0x{id:x} can be captured"
+                ))));
+                return;
+            };
+            // SAFETY: a call on a live window object.
+            let frame = from_cg(unsafe { window.frame() });
+            if frame.is_empty() {
+                let _ = tx.send(Err(Error::os("the window has no size to capture")));
+                return;
+            }
+            // SAFETY: the argument is a live window object of the class the initialiser takes.
+            let filter = unsafe {
+                SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
+            };
+            // SAFETY: a call on the filter just made.
+            let scale = match unsafe { filter.pointPixelScale() } as f64 {
+                s if s.is_finite() && s > 0.0 => s,
+                _ => 1.0,
+            };
+            // SAFETY: a new configuration object and plain values for its properties.
+            let config = unsafe {
+                let config = SCStreamConfiguration::new();
+                config.setWidth((frame.w as f64 * scale).round().max(1.0) as usize);
+                config.setHeight((frame.h as f64 * scale).round().max(1.0) as usize);
+                config.setIgnoreShadowsSingleWindow(true);
+                config.setShowsCursor(false);
+                config
+            };
+            let tx = tx.clone();
+            let inner = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
+                let _ = tx.send(shot_from(image, error, frame));
+            });
+            // SAFETY: the filter and the configuration are live, and the system copies the block before it returns.
+            unsafe {
+                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                    &filter,
+                    &config,
+                    Some(&inner),
+                )
+            };
+        },
+    );
+    // Not only the windows on screen: one covered by another window is
+    // still listed, and so is one on another display.
+    // SAFETY: plain flags, and the system copies the block before it returns.
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, false, &block)
+    };
+    wait(done)
+}
+
+/// Capture one window alone. `window` is a `CGWindowID`: the window list
+/// takes its ids from `kCGWindowNumber`.
+pub(crate) fn capture_window(window: u64) -> Result<Shot> {
+    screenshot_class()?;
+    let id = u32::try_from(window)
+        .map_err(|_| Error::not_found(format!("no window with id 0x{window:x}")))?;
+    capture_one_window(id)
+}
+
 /// Capture a rectangle given in screen points.
 pub(crate) fn capture(rect: Rect) -> Result<Shot> {
-    // The class came with macOS 14. Asking the runtime for it by name does
-    // not fail on an older system the way using it would.
-    let Some(class) = AnyClass::get(c"SCScreenshotManager") else {
-        return Err(Error::unsupported("look needs macOS 14 or later: this system has no screenshot API that is still supported"));
-    };
+    let class = screenshot_class()?;
     if class
         .class_method(sel!(captureImageInRect:completionHandler:))
         .is_some()

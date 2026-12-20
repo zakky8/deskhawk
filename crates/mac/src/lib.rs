@@ -215,6 +215,10 @@ impl Desktop for MacDesktop {
         self.engine.look(target, max_px)
     }
 
+    fn look_window_only(&self, window: u64, target: &LookTarget, max_px: u32) -> Result<Look> {
+        self.engine.look_window_only(window, target, max_px)
+    }
+
     fn stop(&self, reason: &str) {
         self.engine.stop(reason)
     }

@@ -7,7 +7,7 @@ on:
     types: [published]
   push:
     branches: [main]
-    paths: ["bucket/**", ".github/workflows/install.yml"]
+    paths: ["bucket/**", "install.ps1", "install.sh", ".github/workflows/install.yml"]
 
 permissions:
   contents: read
@@ -35,3 +35,60 @@ jobs:
           deskhawk --fake status
           deskhawk --fake act invoke e1
           deskhawk --fake serve --shutdown
+
+  script-windows:
+    name: install.ps1 on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the latest release with the script
+        shell: powershell
+        run: .\install.ps1
+      - name: Run the installed program against the fake desktop
+        shell: powershell
+        run: |
+          $d = Join-Path $env:LOCALAPPDATA 'Programs\DeskHawk\deskhawk.exe'
+          & $d --version
+          & $d --fake status
+          & $d --fake act invoke e1
+          & $d --fake serve --shutdown
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($path -notlike '*Programs\DeskHawk*') { throw 'the install folder is not on the user PATH' }
+      - name: A second run is harmless
+        shell: powershell
+        run: |
+          .\install.ps1
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($path -split ';' | Where-Object { $_ -like '*Programs\DeskHawk' }).Count -ne 1) { throw 'the install folder is on the PATH more than once' }
+
+  script-unix:
+    name: install.sh on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the latest release with the script
+        run: sh install.sh
+      - name: Run the installed program against the fake desktop
+        run: |
+          d="$HOME/.local/bin/deskhawk"
+          "$d" --version
+          "$d" --fake status
+          "$d" --fake act invoke e1
+          "$d" --fake serve --shutdown
+          "$HOME/.local/bin/deskhawk-pilot" --version
+      - name: A wrong checksum installs nothing
+        run: |
+          mkdir fake-bin
+          cat > fake-bin/sha256sum <<'EOF'
+          #!/bin/sh
+          echo "0000000000000000000000000000000000000000000000000000000000000000  $1"
+          EOF
+          chmod +x fake-bin/sha256sum
+          if PATH="$PWD/fake-bin:$PATH" DESKHAWK_INSTALL_DIR="$PWD/out" sh install.sh; then
+            echo "the script installed a download whose checksum did not match"; exit 1
+          fi
+          test ! -e out/deskhawk

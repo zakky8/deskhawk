@@ -46,6 +46,15 @@ pub(crate) struct FakeState {
     pub covered: Option<bool>,
     /// What the app says about every window holding the keys.
     pub key_window: Option<bool>,
+    /// Screen captures so far.
+    pub screen_captures: usize,
+    /// The windows captured alone so far.
+    pub window_captures: Vec<u64>,
+    /// A capture of one window alone gets no picture, as when the system
+    /// hands the completion block a null image.
+    pub window_null: bool,
+    /// A capture of one window alone gets a picture of no pixels.
+    pub window_empty: bool,
     pub shut: bool,
 }
 
@@ -151,6 +160,10 @@ impl FakeSys {
                 stop_after_sends: None,
                 covered: None,
                 key_window: None,
+                screen_captures: 0,
+                window_captures: Vec::new(),
+                window_null: false,
+                window_empty: false,
                 shut: false,
             }),
         })
@@ -370,11 +383,51 @@ impl Sys for FakeSys {
     }
 
     fn capture(&self, rect: Rect) -> Result<Shot> {
+        self.lock().screen_captures += 1;
         // Two pixels per point, as on a Retina display; all one blue.
         let (width, height) = (rect.w as u32 * 2, rect.h as u32 * 2);
         let rgb = [0u8, 0, 255].repeat(width as usize * height as usize);
         Ok(Shot {
             rgb,
+            width,
+            height,
+            rect,
+        })
+    }
+
+    fn capture_window(&self, window: u64) -> Result<Shot> {
+        let mut s = self.lock();
+        s.window_captures.push(window);
+        if s.window_null {
+            return Err(Error::os("the window could not be captured"));
+        }
+        let rect = s
+            .windows
+            .iter()
+            .find(|w| w.id == window)
+            .map(|w| w.rect)
+            .ok_or_else(|| Error::not_found("no window with that id can be captured"))?;
+        if s.window_empty {
+            return Ok(Shot {
+                rgb: Vec::new(),
+                width: 0,
+                height: 0,
+                rect,
+            });
+        }
+        // Two pixels per point; the left half of the window red, the right
+        // half green, so a cut shows which part it kept.
+        let (width, height) = (rect.w as u32 * 2, rect.h as u32 * 2);
+        let mut row = Vec::with_capacity(width as usize * 3);
+        for x in 0..width {
+            row.extend_from_slice(if x < width / 2 {
+                &[255, 0, 0]
+            } else {
+                &[0, 255, 0]
+            });
+        }
+        Ok(Shot {
+            rgb: row.repeat(height as usize),
             width,
             height,
             rect,

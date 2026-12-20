@@ -45,8 +45,30 @@ press_soon() { for _ in $(seq 1 20); do [ "$(press "$1")" = "clicked" ] && retur
 open -a TextEdit
 sleep 6
 step windows | tee w2.txt
+# Put the second app's white window over the calculator. With no limit a
+# picture of the calculator's place shows it; under the limit the picture is
+# of the calculator alone and must not.
+top_colour() { grep -m1 '^colors: ' "$1" | sed -E 's/^colors: (#[0-9A-Fa-f]{6}) ([^,%]*) [0-9]+%.*/\1 \2/'; }
+calc=$(grep -iE '^window .*"Calculator"' w2.txt | head -1 | grep -oE '\[-?[0-9]+,-?[0-9]+ [0-9]+x[0-9]+\]' | head -1)
+read -r cx cy cw ch <<<"$(echo "$calc" | sed -E 's/\[(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\]/\1 \2 \3 \4/')"
+osascript -e 'tell application "TextEdit" to activate' \
+  -e 'tell application "System Events" to tell process "TextEdit"' \
+  -e "set position of window 1 to {$((cx - 20)), $((cy - 20))}" \
+  -e "set size of window 1 to {$((cw + 40)), $((ch + 40))}" -e 'end tell'
+sleep 2
+step windows
+step look window Calculator | tee look-open.txt
+open_top=$(top_colour look-open.txt); echo "with no limit the main colour is: $open_top"
+echo "$open_top" | grep -qi white || { echo "test setup: the second app does not cover the calculator"; fail=1; }
+
 step limit Calculator | tee limit.txt
 grep -q '^limit: calculator' limit.txt || { echo "the limit was not set"; fail=1; }
+step look window Calculator | tee look-alone.txt
+alone_top=$(top_colour look-alone.txt); echo "under the limit the main colour is: $alone_top"
+grep -q '^look ' look-alone.txt || { echo "look of the allowed window failed under the limit"; fail=1; }
+if [ -z "$alone_top" ] || echo "$alone_top" | grep -qi white; then echo "the picture taken under the limit is not of the calculator alone"; fail=1; fi
+step look "$seven" | tee look-ref.txt
+grep -q '^look ' look-ref.txt || { echo "look of a control of the allowed window failed under the limit"; fail=1; }
 step windows | tee w3.txt
 refused out_of_scope see --window TextEdit
 refused out_of_scope look screen
@@ -76,6 +98,8 @@ fi
 step limit
 
 # ---- a real click that lands, the pause on the person's input, the stop key ----
+# The second app lies over the calculator: bring the calculator to the front.
+step act focus Calculator
 step see --window Calculator --max 120 | tee see.txt
 centre() { # centre REF: the middle of that control's rectangle in see.txt, as X,Y
   grep -E "^\s+$1 " see.txt | head -1 | sed -E 's/.*\[(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\].*/\1 \2 \3 \4/' | awk '{print int($1+$3/2) "," int($2+$4/2)}'
@@ -85,12 +109,16 @@ at=$(centre "$nine"); echo "the 9 button is at $at"
 step act click "$at" | tee click.txt
 grep -q 'click .* -> confirmed (input' click.txt || { echo "the real click did not land"; fail=1; }
 
-# A key press posted by another program stands in for the person's.
-osascript -e 'tell application "System Events" to key code 124'
+# Key presses posted by another program stand in for the person's. A step
+# waits up to three seconds for the person to stop, so they go on for longer.
+( for _ in $(seq 1 40); do osascript -e 'tell application "System Events" to key code 124' > /dev/null 2>&1; sleep 0.2; done ) &
+typing=$!
+sleep 1
 refused paused act key 1
+kill $typing 2>/dev/null; wait $typing 2>/dev/null
 sleep 5
 step act key 1 | tee key2.txt
-grep -q 'paused' key2.txt && { echo "still paused five seconds after the input"; fail=1; }
+grep -q 'key 1 -> confirmed' key2.txt || { echo "a key press did not run five seconds after the input ended"; fail=1; }
 
 step status | tee st0.txt
 grep -q 'stop_key' st0.txt || { echo "the stop key is not active"; fail=1; }

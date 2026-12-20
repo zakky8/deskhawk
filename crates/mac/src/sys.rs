@@ -134,6 +134,12 @@ pub(crate) trait Sys: Send + Sync {
     /// Capture a screen rectangle, or as much of it as one capture can hold.
     fn capture(&self, rect: Rect) -> Result<Shot>;
 
+    /// Capture one window alone, from its own content: no pixel of another
+    /// window is in it, even of one lying over it. `window` is the id of a
+    /// [`WindowInfo`], which is the window's `CGWindowID`. The `rect` of the
+    /// shot is the window's frame in screen points.
+    fn capture_window(&self, window: u64) -> Result<Shot>;
+
     /// Start telling `sink` about changes. Returns whether notifications
     /// will arrive (false: the engine relies on its own polling).
     fn start_events(&self, sink: Arc<dyn EventSink>) -> bool;

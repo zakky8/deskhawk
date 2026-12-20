@@ -189,6 +189,10 @@ impl Sys for MacSys {
         capture::capture(rect)
     }
 
+    fn capture_window(&self, window: u64) -> Result<Shot> {
+        capture::capture_window(window)
+    }
+
     fn start_events(&self, sink: Arc<dyn EventSink>) -> bool {
         let mut slot = lock(&self.events);
         if slot.is_none() {
