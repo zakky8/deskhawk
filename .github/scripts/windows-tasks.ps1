@@ -6,6 +6,8 @@ param([Parameter(Mandatory = $true)][string]$D)
 
 $ErrorActionPreference = 'Continue'
 $script:fail = 0
+$script:bytes = 0
+$script:calls = 0
 
 Add-Type -Namespace Native -Name Task -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -23,7 +25,16 @@ function Step {
     $code = $LASTEXITCODE
     Write-Host $out.TrimEnd()
     Write-Host "[exit $code]"
+    $script:bytes += [Text.Encoding]::UTF8.GetByteCount($out.TrimEnd())
+    $script:calls += 1
     return [pscustomobject]@{ Out = $out; Code = $code }
+}
+
+# What the task cost an agent to read: the replies of its commands, in bytes.
+function Cost([string]$task) {
+    Write-Host "cost of ${task}: $($script:calls) commands, $($script:bytes) bytes of replies"
+    $script:bytes = 0
+    $script:calls = 0
 }
 
 function Bad([string]$why) {
@@ -78,6 +89,8 @@ if (Test-Path $saved) {
 else { Bad "no file was saved" }
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 
+Cost 'the Save As task'
+
 # ---- 2. Fill a form on a web page in Edge ----
 Write-Host "`n===== task 2: fill a form on a web page"
 $page = Join-Path $PWD 'deskhawk-task.html'
@@ -119,6 +132,8 @@ else {
     else { Bad "the page's field or button was not found" }
     Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force
 }
+
+Cost 'the web form task'
 
 # ---- 3. The stop key, and the question box that lifts the stop ----
 Write-Host "`n===== task 3: the stop key"
