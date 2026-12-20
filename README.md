@@ -52,6 +52,8 @@ curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | s
 
 Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](install.ps1) or [install.sh](install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners, with a wrong checksum as one of the cases ([workflow](.github/workflows/install.yml)). The notes on signing below apply to these downloads too.
 
+From 0.1.5 on, every release archive has signed build provenance. `gh attestation verify <file> --repo zakky8/deskhawk` shows that a download was built by this repository's release workflow from the tagged source; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. This is not code signing: Windows and macOS still show their warnings.
+
 ### Windows, from a release
 
 1. Download `deskhawk-<version>-windows-x64.zip` and `SHA256SUMS.txt` from the [latest release](https://github.com/zakky8/deskhawk/releases/latest).
