@@ -91,5 +91,47 @@ else
   echo "the question box did not appear"; fail=1; kill $pid 2>/dev/null
 fi
 
+# ---- a real click that lands, and the stop key ----
+step see --window galculator --max 120 | tee see.txt
+centre() { # centre REF: the middle of that control's rectangle in see.txt, as X,Y
+  grep -E "^\s+$1 " see.txt | head -1 | sed -E 's/.*\[(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\].*/\1 \2 \3 \4/' | awk '{print int($1+$3/2) "," int($2+$4/2)}'
+}
+nine=$(ref 9); seven=$(ref 7)
+at=$(centre "$nine"); echo "the 9 button is at $at"
+step act click "$at" | tee click.txt
+grep -q 'click .* -> confirmed (input' click.txt || { echo "the real click did not land"; fail=1; }
+grep -qE -- '-> "[0-9.]*9"' click.txt || { echo "the display did not take the 9"; fail=1; }
+
+step status | tee st0.txt
+grep -q 'stop_key' st0.txt || { echo "the stop key is not active"; fail=1; }
+# Ctrl+Alt+Shift+X, pressed from outside DeskHawk.
+xdotool key ctrl+alt+shift+x
+sleep 2
+step status | tee st1.txt
+grep -q 'stopped' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
+refused stopped act invoke "$seven"
+
+"$D" resume > r1.txt 2>&1 & pid=$!
+win=$(box)
+if [ -n "$win" ]; then
+  xdotool windowactivate --sync "$win" key Escape
+  wait $pid; cat r1.txt
+  grep -q 'still stopped' r1.txt || { echo "No did not keep the stop"; fail=1; }
+  "$D" resume > r2.txt 2>&1 & pid=$!
+  win=$(box)
+  [ -n "$win" ] && xdotool windowactivate --sync "$win" key alt+y
+  sleep 3
+  if kill -0 $pid 2>/dev/null; then win=$(box); [ -n "$win" ] && xdotool windowactivate --sync "$win" key Tab Return; sleep 3; fi
+  if kill -0 $pid 2>/dev/null; then echo "Yes could not be pressed"; pkill zenity; fail=1; fi
+  wait $pid; cat r2.txt
+  grep -q '^resumed' r2.txt || { echo "Yes did not lift the stop"; fail=1; }
+  step see --window galculator --max 120 | tee see.txt
+  seven=$(ref 7)
+  step act invoke "$seven" | tee after-resume.txt
+  grep -q 'confirmed' after-resume.txt || { echo "a step did not run after the resume"; fail=1; }
+else
+  echo "the resume box did not appear"; fail=1; kill $pid 2>/dev/null
+fi
+
 "$D" serve --shutdown
 exit $fail

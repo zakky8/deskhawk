@@ -16,6 +16,7 @@ on:
       - "crates/fixture/**"
       - ".github/workflows/desktop-windows.yml"
       - ".github/scripts/windows-desktop.ps1"
+      - ".github/scripts/windows-tasks.ps1"
 
 permissions:
   contents: read
@@ -37,3 +38,17 @@ jobs:
       - name: Drive Notepad
         shell: powershell
         run: .\.github\scripts\windows-desktop.ps1 "$PWD\target\debug\deskhawk.exe" "$PWD\target\debug\deskhawk-canvas.exe"
+
+  tasks:
+    name: Whole tasks on real apps
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked -p deskhawk
+      - name: Save a file, fill a web form, use the stop key
+        shell: powershell
+        run: .\.github\scripts\windows-tasks.ps1 "$PWD\target\debug\deskhawk.exe"

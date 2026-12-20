@@ -75,5 +75,51 @@ else
 fi
 step limit
 
+# ---- a real click that lands, the pause on the person's input, the stop key ----
+step see --window Calculator --max 120 | tee see.txt
+centre() { # centre REF: the middle of that control's rectangle in see.txt, as X,Y
+  grep -E "^\s+$1 " see.txt | head -1 | sed -E 's/.*\[(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\].*/\1 \2 \3 \4/' | awk '{print int($1+$3/2) "," int($2+$4/2)}'
+}
+nine=$(ref '9|nine'); seven=$(ref '7|seven')
+at=$(centre "$nine"); echo "the 9 button is at $at"
+step act click "$at" | tee click.txt
+grep -q 'click .* -> confirmed (input' click.txt || { echo "the real click did not land"; fail=1; }
+
+# A key press posted by another program stands in for the person's.
+osascript -e 'tell application "System Events" to key code 124'
+refused paused act key 1
+sleep 5
+step act key 1 | tee key2.txt
+grep -q 'paused' key2.txt && { echo "still paused five seconds after the input"; fail=1; }
+
+step status | tee st0.txt
+grep -q 'stop_key' st0.txt || { echo "the stop key is not active"; fail=1; }
+# Ctrl+Option+Shift+X, pressed from outside DeskHawk.
+osascript -e 'tell application "System Events" to keystroke "x" using {control down, option down, shift down}'
+sleep 2
+step status | tee st1.txt
+grep -q 'stopped' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
+refused stopped act invoke "$seven"
+
+"$D" resume > r1.txt 2>&1 & pid=$!
+if press_soon No; then
+  wait $pid; cat r1.txt
+  grep -q 'still stopped' r1.txt || { echo "No did not keep the stop"; fail=1; }
+  "$D" resume > r2.txt 2>&1 & pid=$!
+  if press_soon Yes; then
+    wait $pid; cat r2.txt
+    grep -q '^resumed' r2.txt || { echo "Yes did not lift the stop"; fail=1; }
+    sleep 5
+    step see --window Calculator --max 120 | tee see.txt
+    seven=$(ref '7|seven')
+    step act invoke "$seven" | tee after-resume.txt
+    grep -q 'confirmed' after-resume.txt || { echo "a step did not run after the resume"; fail=1; }
+  else
+    echo "the Yes button of the resume box could not be pressed"; fail=1; pkill -f 'display dialog'; wait $pid
+  fi
+else
+  echo "the resume box could not be answered"; fail=1; pkill -f 'display dialog'; wait $pid
+fi
+
 "$D" serve --shutdown
 exit $fail
