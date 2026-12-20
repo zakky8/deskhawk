@@ -80,8 +80,26 @@ Text in the picture is read with the text recogniser built into Windows. Without
 
 A model pays roughly one token for four bytes of English text.
 
+## What a whole task costs to read
+
+These are the replies of every command in a task, added up. The command lines the agent writes are not counted, and neither is the skill file above, which is read once.
+
+| Task | Where | Commands | Replies in total |
+|---|---|---|---|
+| Save a file through Notepad's Save As dialog | CI, hosted Windows Server 2025 runner, 2026-12-20 | 8 | 3,261 bytes |
+| Fill in a form on a web page in Edge and read the result | The same CI run | 5 | 1,516 bytes |
+| Open Calculator, press 127 × 46 =, read the result | Windows 11, the test machine above, 2026-12-20 | 4 | 4,863 bytes |
+
+The CI job prints the first two lines on every run ([windows-tasks.ps1](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/windows-tasks.ps1)). The third is the run shown in the README's recording. It ran with `deskhawk limit Calculator` set, its first command used `--changes off` and the others `--changes Calculator`, so changes in other windows are not in its replies. The CI tasks ran with no limit and the default `--changes`.
+
+In tokens these are estimates, because no tokenizer was run: at four bytes a token the three tasks come to about 820, 380 and 1,220 tokens, and at three bytes a token to about 1,090, 510 and 1,620. Replies are full of numbers and punctuation, so the higher figure may be the closer one.
+
+For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` visual tokens and lists a 1920×1080 image at 2,691 tokens on Claude 4.7 and later models ([source](https://platform.claude.com/docs/en/build-with-claude/vision), read 2026-12-20). Tools that work from screenshots often send a smaller image: by the same formula 1280×800 is `46 × 29` = 1,334 tokens. So the replies of each whole task above come to about what one screenshot costs: less than a full-HD one, and for the Calculator task about the same as a 1280×800 one. With the skill file counted (6,499 bytes, about 1,600 to 2,200 tokens, read once in a session), a session's first task comes to about as much as one such screenshot, or more. How many screenshots a screenshot-based agent would need for the same tasks was not measured, and no other tool was run, so none of this is a measured saving.
+
 ## What is not measured here
 
+- Any other tool. The token figures above compare DeskHawk's replies with the published cost of one image, not with a run of a screenshot-based agent.
+- Exact token counts. They are estimated from bytes.
 - macOS and Linux. Nobody has run the bench on either.
 - The time a model takes to decide. That depends on the model, not on this tool.
 - The voice pilot against a live provider.

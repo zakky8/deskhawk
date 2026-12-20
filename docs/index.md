@@ -19,14 +19,26 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 > deskhawk act set e31 "report.txt" then invoke e32
 ```
 
-![A terminal session in which an agent opens Windows Calculator with deskhawk, presses 127 × 46 =, and reads back the result 5,842](assets/demo.gif)
+![On the left, deskhawk commands and their text replies: Calculator is opened, 127 × 46 = is pressed, and the reply reads Display is 5,842. On the right, a picture of the Calculator window showing 5,842](assets/demo.gif)
 
-The recording shows the real output of a run on Windows 11 on 2026-12-18.
+The recording is built from a real run on Windows 11 on 2026-12-20: the commands and their unedited replies on the left, and a picture of the Calculator window on the right. The commands were run from a script and return only the text. The whole task was 4 commands and 4,863 bytes of replies.
 
 ## Get it
 
 - [Source code, install steps and current status](https://github.com/zakky8/deskhawk#readme)
-- [Latest release](https://github.com/zakky8/deskhawk/releases/latest): Windows x64 programs with SHA-256 checksums, not code-signed
+- [Latest release](https://github.com/zakky8/deskhawk/releases/latest): four archives, for Windows x64, macOS arm64, macOS x64 and Linux x64, with SHA-256 checksums, not code-signed
+
+Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
+```
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh
+```
 
 ## Documentation
 

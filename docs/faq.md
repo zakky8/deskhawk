@@ -5,7 +5,7 @@ description: Short answers about what DeskHawk is, how to use it from Claude Cod
 
 # Questions and answers
 
-Last updated: 2026-12-18.
+Last updated: 2026-12-20.
 
 ## What is DeskHawk?
 
