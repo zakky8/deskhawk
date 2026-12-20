@@ -79,6 +79,239 @@ pub fn install(path: &Path, force: bool) -> Result<Installed, String> {
     Ok(outcome)
 }
 
+/// The line `--prefer` puts into the agent's standing instructions.
+pub const PREFER_LINE: &str =
+    "For anything in a desktop app or window on this computer, use the deskhawk skill.";
+const PREFER_START: &str = "<!-- deskhawk:prefer -->";
+const PREFER_END: &str = "<!-- /deskhawk:prefer -->";
+
+/// The agent's own standing instructions file, which `--prefer` edits:
+/// Claude Code's `~/.claude/CLAUDE.md`, Codex's `~/.codex/AGENTS.md`.
+/// `codex_home` is the folder `CODEX_HOME` names, which Codex uses in
+/// place of `~/.codex` when it is set.
+pub fn prefer_file(
+    place: &Place,
+    home: Option<&Path>,
+    codex_home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let (folder, file) = match place {
+        Place::Claude => (".claude", "CLAUDE.md"),
+        Place::Codex => match codex_home {
+            Some(folder) => return Ok(folder.join("AGENTS.md")),
+            None => (".codex", "AGENTS.md"),
+        },
+        Place::Dir(_) => {
+            return Err("--prefer goes with --install claude or --install codex".to_string())
+        }
+    };
+    home.map(|h| h.join(folder).join(file))
+        .ok_or_else(|| "cannot find your home folder".to_string())
+}
+
+/// The file Codex reads in place of `AGENTS.md` in the same folder, when
+/// it is there and not empty. A line added to `AGENTS.md` is then unread.
+pub fn codex_override(agents_file: &Path) -> Option<PathBuf> {
+    let file = agents_file.with_file_name("AGENTS.override.md");
+    let text = fs::read_to_string(&file).ok()?;
+    (!text.trim().is_empty()).then_some(file)
+}
+
+/// The line ending of `text`: CRLF when its first line ends so, else LF.
+fn line_ending(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(at) if text[..at].ends_with('\r') => "\r\n",
+        _ => "\n",
+    }
+}
+
+/// `text` without one line ending at its end, if it has one.
+fn strip_line_ending(text: &str) -> Option<&str> {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+}
+
+/// Does `text` end with an empty line after some other line?
+fn ends_with_blank_line(text: &str) -> bool {
+    strip_line_ending(text).is_some_and(|rest| rest.ends_with('\n'))
+}
+
+/// One block in a text: its byte range, from the start of its first line
+/// to the end of its last, line ending included when there is one.
+struct Block {
+    start: usize,
+    end: usize,
+}
+
+/// Every block in `text`. A start without an end, an end without a start,
+/// or a start inside a block is refused.
+fn blocks(text: &str) -> Result<Vec<Block>, String> {
+    let refuse = || {
+        format!(
+            "it has a {PREFER_START} line without its {PREFER_END} line, or the other way round; \
+             nothing was changed. Fix the block by hand"
+        )
+    };
+    let mut found = Vec::new();
+    let mut open = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let words = line.trim();
+        if words == PREFER_START {
+            if open.is_some() {
+                return Err(refuse());
+            }
+            open = Some(at);
+        } else if words == PREFER_END {
+            let start = open.take().ok_or_else(refuse)?;
+            found.push(Block {
+                start,
+                end: at + line.len(),
+            });
+        }
+        at += line.len();
+    }
+    if open.is_some() {
+        return Err(refuse());
+    }
+    Ok(found)
+}
+
+/// What `set_prefer` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preferred {
+    Added,
+    AlreadyThere,
+    Removed,
+    NotThere,
+}
+
+/// `text` with the block added, or `None` when it is already there.
+///
+/// The block goes at the end, after a blank line unless the text is empty
+/// or already ends with one, in the text's own line ending. When the text
+/// has no final line ending, the block has none either, so that taking it
+/// out gives back the same bytes.
+pub fn with_prefer(text: &str) -> Result<Option<String>, String> {
+    if !blocks(text)?.is_empty() {
+        return Ok(None);
+    }
+    let eol = line_ending(text);
+    let block = format!("{PREFER_START}{eol}{PREFER_LINE}{eol}{PREFER_END}");
+    let mut out = text.to_string();
+    if text.is_empty() {
+        out.push_str(&block);
+        out.push_str(eol);
+    } else if !text.ends_with('\n') {
+        out.push_str(eol);
+        out.push_str(eol);
+        out.push_str(&block);
+    } else {
+        if !ends_with_blank_line(text) {
+            out.push_str(eol);
+        }
+        out.push_str(&block);
+        out.push_str(eol);
+    }
+    Ok(Some(out))
+}
+
+/// `text` without the block, or `None` when there is none.
+///
+/// One blank line right before a block goes with it, as `with_prefer` put
+/// it there. A block at the very end without a final line ending takes the
+/// line ending before it too, so the text again ends without one.
+pub fn without_prefer(text: &str) -> Result<Option<String>, String> {
+    let found = blocks(text)?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for block in found {
+        let before = &text[cursor..block.start];
+        match strip_line_ending(before) {
+            Some(rest) if ends_with_blank_line(before) => out.push_str(rest),
+            _ => out.push_str(before),
+        }
+        if block.end == text.len() && !text.ends_with('\n') {
+            if let Some(rest) = strip_line_ending(&out) {
+                out.truncate(rest.len());
+            }
+        }
+        cursor = block.end;
+    }
+    out.push_str(&text[cursor..]);
+    Ok(Some(out))
+}
+
+/// Add (`on`) or remove the block in the file at `path`. The file is read
+/// whole, changed in memory, written to a new file in the same folder and
+/// renamed over the old one. A missing file is made (with its folder) only
+/// to add the block. A file that is not UTF-8 text is refused unchanged.
+/// A link is followed: the file it points to is edited and the link stays.
+pub fn set_prefer(path: &Path, on: bool) -> Result<Preferred, String> {
+    let shown = path.display();
+    let (text, existed) = match fs::read(path) {
+        Ok(bytes) => (
+            String::from_utf8(bytes)
+                .map_err(|_| format!("{shown} is not UTF-8 text; nothing was changed"))?,
+            true,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
+        Err(e) => return Err(format!("cannot read {shown}: {e}; nothing was changed")),
+    };
+    let edited = if on {
+        with_prefer(&text)
+    } else {
+        without_prefer(&text)
+    }
+    .map_err(|why| format!("{shown}: {why}"))?;
+    let Some(edited) = edited else {
+        return Ok(if on {
+            Preferred::AlreadyThere
+        } else {
+            Preferred::NotThere
+        });
+    };
+    let target = if existed {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let path = target.as_path();
+    let folder = path
+        .parent()
+        .ok_or_else(|| format!("{shown} has no folder"))?;
+    if !existed {
+        fs::create_dir_all(folder)
+            .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{shown} has no file name"))?
+        .to_string_lossy();
+    let temporary = folder.join(format!(".{name}.deskhawk-{}.tmp", std::process::id()));
+    let written = fs::write(&temporary, &edited).and_then(|()| {
+        // On Unix the new file keeps the old one's permissions.
+        #[cfg(unix)]
+        {
+            if existed {
+                fs::set_permissions(&temporary, fs::metadata(path)?.permissions())?;
+            }
+        }
+        fs::rename(&temporary, path)
+    });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot write {shown}: {e}; nothing was changed"));
+    }
+    Ok(if on {
+        Preferred::Added
+    } else {
+        Preferred::Removed
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +468,217 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "someone's own notes");
         assert_eq!(install(&path, true), Ok(Installed::Replaced));
         assert_eq!(fs::read_to_string(&path).unwrap(), TEXT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn block(eol: &str) -> String {
+        format!(
+            "<!-- deskhawk:prefer -->{eol}For anything in a desktop app or window on this computer, use the deskhawk skill.{eol}<!-- /deskhawk:prefer -->"
+        )
+    }
+
+    #[test]
+    fn the_prefer_line_goes_into_the_agents_own_instructions() {
+        let home = Path::new("H:/home/someone");
+        assert_eq!(
+            prefer_file(&Place::Claude, Some(home), None).unwrap(),
+            home.join(".claude").join("CLAUDE.md")
+        );
+        assert_eq!(
+            prefer_file(&Place::Codex, Some(home), None).unwrap(),
+            home.join(".codex").join("AGENTS.md")
+        );
+        assert!(prefer_file(&Place::Dir("D:/x".into()), Some(home), None).is_err());
+        // Codex's own folder setting wins over the home folder, for Codex only.
+        let other = Path::new("/somewhere/codex");
+        assert_eq!(
+            prefer_file(&Place::Codex, Some(home), Some(other)).unwrap(),
+            other.join("AGENTS.md")
+        );
+        assert_eq!(
+            prefer_file(&Place::Claude, Some(home), Some(other)).unwrap(),
+            home.join(".claude").join("CLAUDE.md")
+        );
+        assert!(prefer_file(&Place::Claude, None, None)
+            .unwrap_err()
+            .contains("home folder"));
+    }
+
+    #[test]
+    fn the_block_is_added_once_after_a_blank_line() {
+        let lf = block("\n");
+        for (before, after) in [
+            (String::new(), format!("{lf}\n")),
+            ("# Mine\n".into(), format!("# Mine\n\n{lf}\n")),
+            ("\n".into(), format!("\n\n{lf}\n")),
+            // No final newline: the block does not get one either.
+            ("# Mine".into(), format!("# Mine\n\n{lf}")),
+            // The file's own line ending.
+            (
+                "a\r\nb\r\n".into(),
+                format!("a\r\nb\r\n\r\n{}\r\n", block("\r\n")),
+            ),
+            ("a\r\nb".into(), format!("a\r\nb\r\n\r\n{}", block("\r\n"))),
+        ] {
+            let added = with_prefer(&before).unwrap().expect("added");
+            assert_eq!(added, after, "{before:?}");
+            assert_eq!(with_prefer(&added), Ok(None), "only once: {before:?}");
+            // Taking it out gives back every byte.
+            assert_eq!(
+                without_prefer(&added).unwrap().as_deref(),
+                Some(before.as_str()),
+                "{before:?}"
+            );
+        }
+        // A file that already ends with a blank line gets no second one.
+        assert_eq!(
+            with_prefer("# Mine\n\n").unwrap(),
+            Some(format!("# Mine\n\n{lf}\n"))
+        );
+    }
+
+    #[test]
+    fn only_the_block_and_one_blank_line_before_it_are_taken_out() {
+        let lf = block("\n");
+        assert_eq!(without_prefer("# Mine\n"), Ok(None));
+        assert_eq!(without_prefer(""), Ok(None));
+        // A file of the block alone becomes empty.
+        assert_eq!(without_prefer(&format!("{lf}\n")), Ok(Some(String::new())));
+        // The person wrote more after it, and edited the line inside.
+        let edited = "<!-- deskhawk:prefer -->\nmy own words\n<!-- /deskhawk:prefer -->";
+        assert_eq!(
+            without_prefer(&format!("a\n\n{edited}\n\nb\n")).unwrap(),
+            Some("a\n\nb\n".to_string())
+        );
+        // A blank line that was there already goes with it: there is no
+        // telling who put it there.
+        assert_eq!(
+            without_prefer(&format!("a\n\n\n{lf}\n")).unwrap(),
+            Some("a\n\n".to_string())
+        );
+        // A missing final newline elsewhere stays missing.
+        assert_eq!(
+            without_prefer(&format!("a\r\n\r\n{}\r\nb", block("\r\n"))).unwrap(),
+            Some("a\r\nb".to_string())
+        );
+    }
+
+    #[test]
+    fn a_half_block_is_refused() {
+        for text in [
+            "<!-- deskhawk:prefer -->\nwords\n",
+            "words\n<!-- /deskhawk:prefer -->\n",
+            "<!-- deskhawk:prefer -->\n<!-- deskhawk:prefer -->\n<!-- /deskhawk:prefer -->\n",
+        ] {
+            assert!(with_prefer(text).unwrap_err().contains("by hand"), "{text}");
+            assert!(
+                without_prefer(text).unwrap_err().contains("by hand"),
+                "{text}"
+            );
+        }
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn set_prefer_edits_the_file_in_place_and_only_when_needed() {
+        let home = scratch("prefer");
+        let path = prefer_file(&Place::Claude, Some(&home), None).unwrap();
+        // Taking out what is not there creates nothing.
+        assert_eq!(set_prefer(&path, false), Ok(Preferred::NotThere));
+        assert!(!home.exists());
+        // The folder and the file are made when missing.
+        assert_eq!(set_prefer(&path, true), Ok(Preferred::Added));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{}\n", block("\n"))
+        );
+        assert_eq!(set_prefer(&path, true), Ok(Preferred::AlreadyThere));
+        assert_eq!(set_prefer(&path, false), Ok(Preferred::Removed));
+        assert_eq!(fs::read(&path).unwrap(), b"", "emptied, not deleted");
+        assert_eq!(set_prefer(&path, false), Ok(Preferred::NotThere));
+
+        let mine = "# My rules\r\n\r\nBe brief.\r\n";
+        fs::write(&path, mine).unwrap();
+        assert_eq!(set_prefer(&path, true), Ok(Preferred::Added));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{mine}\r\n{}\r\n", block("\r\n"))
+        );
+        assert_eq!(set_prefer(&path, false), Ok(Preferred::Removed));
+        assert_eq!(fs::read_to_string(&path).unwrap(), mine);
+        // No temporary file is left behind.
+        assert_eq!(files_in(path.parent().unwrap()), ["CLAUDE.md"]);
+
+        // Not UTF-8: refused, and nothing changes.
+        let latin1 = b"caf\xe9\n".to_vec();
+        fs::write(&path, &latin1).unwrap();
+        for on in [true, false] {
+            let refused = set_prefer(&path, on).unwrap_err();
+            assert!(refused.contains("not UTF-8"), "{refused}");
+            assert!(refused.contains("nothing was changed"), "{refused}");
+            assert_eq!(fs::read(&path).unwrap(), latin1);
+        }
+        // A half block: refused, and nothing changes.
+        fs::write(&path, "<!-- deskhawk:prefer -->\n").unwrap();
+        assert!(set_prefer(&path, true).is_err());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "<!-- deskhawk:prefer -->\n"
+        );
+        assert_eq!(files_in(path.parent().unwrap()), ["CLAUDE.md"]);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn codex_override_is_named_only_when_it_has_text() {
+        let dir = scratch("override");
+        fs::create_dir_all(&dir).unwrap();
+        let agents = dir.join("AGENTS.md");
+        assert_eq!(codex_override(&agents), None);
+        fs::write(dir.join("AGENTS.override.md"), "  \n").unwrap();
+        assert_eq!(codex_override(&agents), None);
+        fs::write(dir.join("AGENTS.override.md"), "Use tabs.\n").unwrap();
+        assert_eq!(
+            codex_override(&agents),
+            Some(dir.join("AGENTS.override.md"))
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_prefer_edits_the_file_a_link_points_to_and_keeps_the_link() {
+        let dir = scratch("link");
+        fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        fs::create_dir_all(dir.join("home")).unwrap();
+        let real = dir.join("dotfiles").join("CLAUDE.md");
+        let link = dir.join("home").join("CLAUDE.md");
+        fs::write(&real, "Be brief.\n").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert_eq!(set_prefer(&link, true).unwrap(), Preferred::Added);
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::read_to_string(&real).unwrap().contains(PREFER_LINE));
+        assert_eq!(fs::read_dir(dir.join("home")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.join("dotfiles")).unwrap().count(), 1);
+
+        assert_eq!(set_prefer(&link, false).unwrap(), Preferred::Removed);
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "Be brief.\n");
         let _ = fs::remove_dir_all(&dir);
     }
 }

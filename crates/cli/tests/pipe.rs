@@ -353,6 +353,21 @@ fn mistakes_end_with_code_2_before_anything_is_sent() {
         &["--fake", "serve", "--idle-exit-s", "soon"],
         &["--fake", "skill", "--install", "emacs"],
         &["--fake", "skill", "--install", "claude", "--dir", "x"],
+        // Never a real home folder: each of these is refused before one is
+        // looked up.
+        &["--fake", "skill", "--prefer"],
+        &["--fake", "skill", "--no-prefer"],
+        &["--fake", "skill", "--dir", "x", "--prefer"],
+        &["--fake", "skill", "--dir", "x", "--no-prefer"],
+        &[
+            "--fake",
+            "skill",
+            "--install",
+            "claude",
+            "--prefer",
+            "--no-prefer",
+        ],
+        &["--fake", "skill", "--install", "codex", "--prefer=yes"],
         &["--fake", "bench", "--runs", "0"],
         &["--fake", "bench", "--runs"],
     ] {
@@ -373,6 +388,18 @@ fn mistakes_end_with_code_2_before_anything_is_sent() {
     let (_, _, err) = bed.run(&["--fake", "act", "invoke", "Save"]);
     assert!(
         err.starts_with("deskhawk: step 1: steps[0].invoke: is not a ref"),
+        "{err}"
+    );
+    let (_, _, err) = bed.run(&["--fake", "skill", "--dir", "x", "--prefer"]);
+    assert!(
+        err.starts_with(
+            "deskhawk: --prefer goes with --install claude or --install codex, not alone or with --dir\n"
+        ),
+        "{err}"
+    );
+    let (_, _, err) = bed.run(&["skill", "--install", "codex", "--no-prefer", "--prefer"]);
+    assert!(
+        err.starts_with("deskhawk: skill takes one of --prefer and --no-prefer, not both\n"),
         "{err}"
     );
     assert!(!bed.state().exists());

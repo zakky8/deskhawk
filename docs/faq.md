@@ -13,7 +13,7 @@ DeskHawk is an open-source command-line tool that gives AI coding agents live ey
 
 ## How do I give Claude Code control of my Windows PC?
 
-Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test in the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there. Claude Code in a terminal has not been tested.
+Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test in the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested.
 
 ## Can Codex use desktop apps on Windows with DeskHawk?
 

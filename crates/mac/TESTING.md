@@ -242,6 +242,24 @@ Needs Screen Recording.
 - Without Screen Recording, each command prints `error NoAccess:` and the
   Screen Recording sentence.
 
+The picture of one window alone, which `deskhawk look` uses under an app
+limit, is not reachable from the probe. Check it with the `deskhawk`
+program instead, with TextEdit open and one of its windows dragged over
+part of Calculator:
+
+- `deskhawk look window Calculator` with no limit: the colours include
+  TextEdit's white where it covers Calculator.
+- `deskhawk limit Calculator`, then `deskhawk look window Calculator`: the
+  colours are Calculator's own, and the size on the `look` line is the
+  window's frame with no shadow margin. On 2026-12-20 a CI job on a hosted
+  macOS runner showed this for one window on one non-Retina display.
+- The same on a Retina display, on a second display (also one to the left
+  of the main one, at negative coordinates), and for a window on another
+  Space or in full screen: say what came back. None of these was tried.
+- Close Calculator between the two commands: expect an error, not a wait
+  of more than five seconds.
+- `deskhawk limit --off` asks you in a box; answer Yes to end the test.
+
 ### 13. Opening things
 
 - `open https://example.com` opens the default browser.

@@ -43,7 +43,7 @@ mod tools;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use deskhawk_core::Desktop;
@@ -90,8 +90,11 @@ Usage:
   deskhawk serve [--idle-exit-s N] [--shutdown]
       Run the engine host. The other commands start it when it is not running.
       --shutdown ends a running host instead; it does not undo a stop.
-  deskhawk skill [--install claude|codex] [--dir PATH] [--force]
+  deskhawk skill [--install claude|codex [--prefer | --no-prefer]] [--dir PATH] [--force]
       Print the skill file that teaches an agent these commands, or install it.
+      --prefer also adds, if you want it, one line to the agent's own
+      instructions file (~/.claude/CLAUDE.md or ~/.codex/AGENTS.md) that tells
+      it to use the skill for desktop apps; --no-prefer takes it out again.
   deskhawk bench [--runs N] [--fixture PATH] [--sizes]
       Measure calls through the engine host on this PC. Prints numbers only,
       never a title or other text from the screen. With --fixture it starts
@@ -492,29 +495,96 @@ fn skill_command(rest: &[String], common: &mut Common) -> Result<i32, Fail> {
         "skill",
         rest,
         &["--install", "--dir"],
-        &["--force"],
+        &["--force", "--prefer", "--no-prefer"],
         0,
         common,
     )?;
     if common.help {
         return help();
     }
-    let place = match (p.text("--install"), p.text("--dir")) {
-        (None, None) => {
-            print(skill::TEXT);
-            return Ok(0);
+    let Some(request) = skill_request(&p)? else {
+        print(skill::TEXT);
+        return Ok(0);
+    };
+    // Every mistake in the command line is caught above, before the home
+    // folder is looked up.
+    let mut out = String::new();
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let done = skill_install(
+        &request,
+        home_dir().as_deref(),
+        codex_home.as_deref(),
+        &mut out,
+    );
+    print(&out);
+    done.map(|()| 0)
+}
+
+/// What `deskhawk skill` was asked to write.
+#[derive(Debug, PartialEq, Eq)]
+struct SkillRequest {
+    place: skill::Place,
+    force: bool,
+    /// `Some(true)` for `--prefer`, `Some(false)` for `--no-prefer`.
+    prefer: Option<bool>,
+}
+
+/// Check the options of `deskhawk skill`. `None`: print the skill.
+fn skill_request(p: &Parsed) -> Result<Option<SkillRequest>, Fail> {
+    let prefer = match (
+        p.flags.contains(&"--prefer"),
+        p.flags.contains(&"--no-prefer"),
+    ) {
+        (true, true) => {
+            return Err(usage(
+                "skill takes one of --prefer and --no-prefer, not both",
+            ))
         }
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    };
+    let place = match (p.text("--install"), p.text("--dir")) {
         (Some(_), Some(_)) => {
             return Err(usage("skill takes one of --install and --dir, not both"))
         }
         (Some("claude"), None) => skill::Place::Claude,
         (Some("codex"), None) => skill::Place::Codex,
         (Some(_), None) => return Err(usage("--install: must be claude or codex")),
-        (None, Some(dir)) => skill::Place::Dir(PathBuf::from(dir)),
+        (None, dir) => {
+            if let Some(on) = prefer {
+                let option = if on { "--prefer" } else { "--no-prefer" };
+                return Err(usage(format!(
+                    "{option} goes with --install claude or --install codex, not alone or with --dir"
+                )));
+            }
+            match dir {
+                Some(dir) => skill::Place::Dir(PathBuf::from(dir)),
+                None => return Ok(None),
+            }
+        }
     };
-    let path = skill::destination(&place, home_dir().as_deref()).map_err(Fail::Runtime)?;
-    let done = skill::install(&path, p.flags.contains(&"--force")).map_err(Fail::Runtime)?;
-    print(&format!(
+    Ok(Some(SkillRequest {
+        place,
+        force: p.flags.contains(&"--force"),
+        prefer,
+    }))
+}
+
+/// Install the skill for `request`, with `home` as the home folder and
+/// `codex_home` as what `CODEX_HOME` names, and add or remove the prefer
+/// line. What to print goes into `out`, also when a later step fails.
+fn skill_install(
+    request: &SkillRequest,
+    home: Option<&Path>,
+    codex_home: Option<&Path>,
+    out: &mut String,
+) -> Result<(), Fail> {
+    let path = skill::destination(&request.place, home).map_err(Fail::Runtime)?;
+    let done = skill::install(&path, request.force).map_err(Fail::Runtime)?;
+    out.push_str(&format!(
         "{} {}\n",
         match done {
             skill::Installed::Written => "wrote",
@@ -523,7 +593,35 @@ fn skill_command(rest: &[String], common: &mut Common) -> Result<i32, Fail> {
         },
         path.display()
     ));
-    Ok(0)
+    let Some(on) = request.prefer else {
+        return Ok(());
+    };
+    let file = skill::prefer_file(&request.place, home, codex_home).map_err(Fail::Runtime)?;
+    let shown = file.display();
+    let agent = match request.place {
+        skill::Place::Codex => "codex",
+        _ => "claude",
+    };
+    out.push_str(&match skill::set_prefer(&file, on).map_err(Fail::Runtime)? {
+        skill::Preferred::Added => format!(
+            "added to {shown}:\n  {}\nTo take it out: deskhawk skill --install {agent} --no-prefer\n",
+            skill::PREFER_LINE
+        ),
+        skill::Preferred::AlreadyThere => {
+            format!("the deskhawk line is already in {shown}; nothing changed\n")
+        }
+        skill::Preferred::Removed => format!("removed the deskhawk line from {shown}\n"),
+        skill::Preferred::NotThere => format!("no deskhawk line in {shown}; nothing changed\n"),
+    });
+    if on && request.place == skill::Place::Codex {
+        if let Some(other) = skill::codex_override(&file) {
+            out.push_str(&format!(
+                "note: Codex reads {} in place of that file while it is there\n",
+                other.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn help() -> Result<i32, Fail> {
@@ -814,5 +912,167 @@ mod tests {
         assert_eq!(HELP_MCP.contains("deskhawk mcp"), cfg!(feature = "mcp"));
         assert_eq!(HELP_MCP.is_empty(), !cfg!(feature = "mcp"));
         assert!(!NO_ENGINE.to_lowercase().contains("mcp"));
+    }
+
+    fn skill_words(args: &[&str]) -> Result<Option<SkillRequest>, String> {
+        let mut common = Common::default();
+        parse(
+            "skill",
+            &words(args),
+            &["--install", "--dir"],
+            &["--force", "--prefer", "--no-prefer"],
+            0,
+            &mut common,
+        )
+        .and_then(|p| skill_request(&p))
+        .map_err(|f| match f {
+            Fail::Usage(t) => t,
+            other => panic!("not a usage error: {other:?}"),
+        })
+    }
+
+    #[test]
+    fn prefer_goes_only_with_install_claude_or_codex() {
+        assert_eq!(skill_words(&[]), Ok(None));
+        assert_eq!(
+            skill_words(&["--install", "codex", "--prefer"]),
+            Ok(Some(SkillRequest {
+                place: skill::Place::Codex,
+                force: false,
+                prefer: Some(true),
+            }))
+        );
+        assert_eq!(
+            skill_words(&["--no-prefer", "--install=claude", "--force"]),
+            Ok(Some(SkillRequest {
+                place: skill::Place::Claude,
+                force: true,
+                prefer: Some(false),
+            }))
+        );
+        assert_eq!(
+            skill_words(&["--dir", "x"]),
+            Ok(Some(SkillRequest {
+                place: skill::Place::Dir("x".into()),
+                force: false,
+                prefer: None,
+            }))
+        );
+        for (args, says) in [
+            (&["--prefer"][..], "--prefer goes with --install claude or --install codex, not alone or with --dir"),
+            (&["--no-prefer"], "--no-prefer goes with --install claude or --install codex, not alone or with --dir"),
+            (&["--dir", "x", "--prefer"], "--prefer goes with --install claude or --install codex, not alone or with --dir"),
+            (&["--dir", "x", "--no-prefer"], "--no-prefer goes with --install claude or --install codex, not alone or with --dir"),
+            (&["--install", "claude", "--prefer", "--no-prefer"], "skill takes one of --prefer and --no-prefer, not both"),
+            (&["--install", "emacs", "--prefer"], "--install: must be claude or codex"),
+            (&["--install", "claude", "--dir", "x", "--prefer"], "skill takes one of --install and --dir, not both"),
+        ] {
+            assert_eq!(skill_words(args), Err(says.to_string()), "{args:?}");
+        }
+    }
+
+    fn scratch_home(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("tmp")
+            .join(format!("deskhawk-unit-home-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// The whole command, against a home folder of this test.
+    #[test]
+    fn install_with_prefer_and_no_prefer_says_what_it_did() {
+        let home = scratch_home("prefer");
+        let run = |place: skill::Place, prefer: Option<bool>| {
+            let mut out = String::new();
+            let request = SkillRequest {
+                place,
+                force: false,
+                prefer,
+            };
+            let done = skill_install(&request, Some(&home), None, &mut out);
+            (done.map_err(|f| fail_text(&f)), out)
+        };
+        let skill_file = home
+            .join(".claude")
+            .join("skills")
+            .join("deskhawk")
+            .join("SKILL.md");
+        let claude_md = home.join(".claude").join("CLAUDE.md");
+        let line = skill::PREFER_LINE;
+        let (s, c) = (skill_file.display(), claude_md.display());
+
+        assert_eq!(
+            run(skill::Place::Claude, Some(true)),
+            (
+                Ok(()),
+                format!(
+                    "wrote {s}\nadded to {c}:\n  {line}\nTo take it out: deskhawk skill --install claude --no-prefer\n"
+                )
+            )
+        );
+        assert_eq!(
+            run(skill::Place::Claude, Some(true)),
+            (
+                Ok(()),
+                format!("already up to date: {s}\nthe deskhawk line is already in {c}; nothing changed\n")
+            )
+        );
+        assert_eq!(
+            run(skill::Place::Claude, None),
+            (Ok(()), format!("already up to date: {s}\n"))
+        );
+        assert_eq!(
+            run(skill::Place::Claude, Some(false)),
+            (
+                Ok(()),
+                format!("already up to date: {s}\nremoved the deskhawk line from {c}\n")
+            )
+        );
+        assert_eq!(
+            run(skill::Place::Claude, Some(false)),
+            (
+                Ok(()),
+                format!("already up to date: {s}\nno deskhawk line in {c}; nothing changed\n")
+            )
+        );
+        assert_eq!(std::fs::read(&claude_md).unwrap(), b"");
+
+        // Codex: its own file, and the skill where Codex looks.
+        let agents_md = home.join(".codex").join("AGENTS.md");
+        let (done, out) = run(skill::Place::Codex, Some(true));
+        assert_eq!(done, Ok(()));
+        assert!(out.ends_with(&format!(
+            "added to {}:\n  {line}\nTo take it out: deskhawk skill --install codex --no-prefer\n",
+            agents_md.display()
+        )));
+        assert!(std::fs::read_to_string(&agents_md).unwrap().contains(line));
+
+        // A skill file that differs and no --force: nothing else is done.
+        std::fs::write(&skill_file, "the person's own notes").unwrap();
+        let (done, out) = run(skill::Place::Claude, Some(true));
+        assert!(done.unwrap_err().contains("exists and is different"));
+        assert_eq!(out, "");
+        assert_eq!(std::fs::read(&claude_md).unwrap(), b"");
+
+        // The skill is installed, then the instructions file is refused:
+        // what was done is still printed.
+        std::fs::remove_file(&skill_file).unwrap();
+        std::fs::write(&claude_md, b"caf\xe9\n").unwrap();
+        let (done, out) = run(skill::Place::Claude, Some(true));
+        assert!(done.unwrap_err().contains("not UTF-8"));
+        assert_eq!(out, format!("wrote {s}\n"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_help_shows_prefer() {
+        assert!(HELP.contains(
+            "deskhawk skill [--install claude|codex [--prefer | --no-prefer]] [--dir PATH] [--force]"
+        ));
+        assert!(HELP.contains("--no-prefer takes it out"));
     }
 }

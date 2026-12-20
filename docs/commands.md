@@ -167,7 +167,7 @@ A `SEL` that picks no window ends with code 1 and says to open the app first or 
 - `windows` lists only the windows inside it, then `+N windows outside the limit`; the JSON has `"windows_hidden": N`.
 - `see`, `find`, `look`, `wait` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back.
 - Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `type` without `--into` and `key` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given.
-- `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS and Linux, `look` and `see --colors` are refused for every target while a limit is set.
+- `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS 14 or later `look` works the same way, from a capture of the one window; marked pictures and `see --colors` are not available there. On Linux, `look` and `see --colors` are refused for every target while a limit is set.
 - `wait` conditions on windows, controls and text see only the windows inside the limit. `change` and `quiet` count only the changes inside it.
 - Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `off` narrow further.
 
@@ -201,8 +201,22 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk resume` | Ask the person at the PC, in a native Yes/No box, whether agents may act again. Only a Yes lifts the stop |
 | `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
 | `deskhawk serve [--idle-exit-s N] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run as administrator or root |
-| `deskhawk skill [--install claude\|codex] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it |
+| `deskhawk skill [--install claude\|codex [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes]` | Measure calls on this PC. Prints numbers only, never text from the screen. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
+
+## skill
+
+`deskhawk skill --install claude` (or `codex`) installs the skill. An agent can still reach for its own desktop tool first unless the request names DeskHawk. If you want it to prefer the skill, add `--prefer`: after installing the skill, it adds this block to the agent's own instructions file, `~/.claude/CLAUDE.md` for Claude Code or `~/.codex/AGENTS.md` for Codex, making the file when it is missing:
+
+```
+<!-- deskhawk:prefer -->
+For anything in a desktop app or window on this computer, use the deskhawk skill.
+<!-- /deskhawk:prefer -->
+```
+
+This is your choice; nothing adds it unasked. The rest of the file is left as it is, and running it again changes nothing. `--no-prefer` takes the block out again (with the blank line before it). Both go only with `--install claude` or `--install codex`.
+
+If the instructions file is a link, as in a dotfiles setup, the file it points to is edited and the link stays. For Codex, the folder that `CODEX_HOME` names is used in place of `~/.codex` when it is set. Codex reads `AGENTS.override.md` in place of `AGENTS.md` while that file is there and not empty; `--prefer` then says so, and does not touch the override file.
 
 ## Exit codes
 

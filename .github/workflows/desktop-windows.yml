@@ -49,6 +49,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --locked -p deskhawk
-      - name: Save a file, fill a web form, use the stop key
+      - name: Save a file, fill a web form, use the stop key, set the prefer line
         shell: powershell
         run: .\.github\scripts\windows-tasks.ps1 "$PWD\target\debug\deskhawk.exe"

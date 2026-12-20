@@ -54,6 +54,12 @@ jobs:
           & $d --fake serve --shutdown
           $path = [Environment]::GetEnvironmentVariable('Path', 'User')
           if ($path -notlike '*Programs\DeskHawk*') { throw 'the install folder is not on the user PATH' }
+      - name: The one-line form from the README
+        shell: powershell
+        run: |
+          $env:DESKHAWK_INSTALL_DIR = "$PWD\oneline"
+          & ([scriptblock]::Create((irm "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1"))) -NoPath
+          & "$PWD\oneline\deskhawk.exe" --version
       - name: A second run is harmless
         shell: powershell
         run: |
@@ -80,6 +86,10 @@ jobs:
           "$d" --fake act invoke e1
           "$d" --fake serve --shutdown
           "$HOME/.local/bin/deskhawk-pilot" --version
+      - name: The one-line form from the README
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | DESKHAWK_INSTALL_DIR="$PWD/oneline" sh
+          "$PWD/oneline/deskhawk" --version
       - name: A wrong checksum installs nothing
         run: |
           mkdir fake-bin

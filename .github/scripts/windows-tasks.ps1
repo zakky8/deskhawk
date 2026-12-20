@@ -1,6 +1,6 @@
-# Runs three whole tasks through the Windows backend on the runner's desktop.
+# Runs four whole tasks through the Windows backend on the runner's desktop.
 # Each one is checked by something outside DeskHawk: a file on disk, the
-# page's own script, the engine's state after the stop key.
+# page's own script, the engine's state after the stop key, the instructions file on disk.
 # Usage: windows-tasks.ps1 PATH_TO_DESKHAWK
 param([Parameter(Mandatory = $true)][string]$D)
 
@@ -156,6 +156,32 @@ $out = Resume-With 6 'resume2'
 if ($out -notmatch '(?m)^resumed') { Bad "Yes did not lift the stop" }
 $r = Step act focus Notepad then key a
 if ($r.Code -ne 0 -or $r.Out -notmatch 'confirmed') { Bad "a step did not run after the resume" }
+
+# ---- 4. The option that makes an agent prefer the skill ----
+# The runner's own home folder stands in for a person's.
+Write-Host "`n===== task 4: add and remove the line in the agent's instructions file"
+$claude = Join-Path $env:USERPROFILE '.claude'
+$file = Join-Path $claude 'CLAUDE.md'
+New-Item -ItemType Directory -Path $claude -Force | Out-Null
+[IO.File]::WriteAllText($file, "Be brief.`r`n")
+$r = Step skill --install claude --prefer
+$text = [IO.File]::ReadAllText($file)
+if ($text -notmatch 'use the deskhawk skill') { Bad "the line was not added" }
+if (-not $text.StartsWith("Be brief.`r`n")) { Bad "the file's own text was lost" }
+if ($text -match "[^`r]`n") { Bad "the block did not keep the file's line endings" }
+if (-not (Test-Path (Join-Path $claude 'skills\deskhawk\SKILL.md'))) { Bad "the skill was not installed" }
+$r = Step skill --install claude --prefer
+if ($r.Out -notmatch 'already in') { Bad "a second run did not say the line is there" }
+$r = Step skill --install claude --no-prefer
+if ([IO.File]::ReadAllText($file) -cne "Be brief.`r`n") { Bad "taking the line out did not give the file back as it was" }
+$codex = Join-Path $PWD 'codex-home'
+New-Item -ItemType Directory -Path $codex -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $codex 'AGENTS.override.md'), "Use tabs.`n")
+$env:CODEX_HOME = $codex
+$r = Step skill --install codex --prefer
+Remove-Item Env:CODEX_HOME
+if (-not (Test-Path (Join-Path $codex 'AGENTS.md')) -or [IO.File]::ReadAllText((Join-Path $codex 'AGENTS.md')) -notmatch 'use the deskhawk skill') { Bad "the line did not go into CODEX_HOME" }
+if ($r.Out -notmatch '(?m)^note: Codex reads') { Bad "the override file was not pointed out" }
 
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 & $D serve --shutdown

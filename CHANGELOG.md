@@ -4,6 +4,22 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-20
+
+### Added
+
+- `deskhawk skill --install claude|codex --prefer` also adds one marked line to the agent's own instructions file (`~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`) telling it to use the deskhawk skill for desktop apps. It runs only when you ask for it, and `--no-prefer` takes the line out again. A linked file is edited through its link, `CODEX_HOME` is honoured, and Codex's `AGENTS.override.md` is pointed out when it would hide the line.
+- `install.ps1` and `install.sh` install a release after checking its SHA-256, without administrator rights or root.
+- macOS: under an app limit, `look` takes its picture from a capture of the one allowed window alone, as on Windows. It needs macOS 14 or later.
+- Release archives get signed build provenance, which `gh attestation verify` checks.
+
+### Tested
+
+- Windows, in CI: a file saved through Notepad's Save As dialog, a form on a web page in Edge filled in and submitted, and the stop key followed by the resume box (No kept the stop, Yes lifted it).
+- macOS, in CI: a click with the real pointer, the pause while another program posted key presses, the stop key and the resume box, and a picture of Calculator alone under a limit with a TextEdit window over it.
+- Linux (X11), in CI: a click with the real pointer, the stop key and the resume box.
+- Both install scripts on hosted Windows, Ubuntu and macOS runners, including a download with a wrong checksum.
+
 ## [0.1.4] - 2026-12-19
 
 ### Changed
@@ -77,6 +93,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
+[0.1.5]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.5
 [0.1.4]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.4
 [0.1.3]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.3
 [0.1.2]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.2

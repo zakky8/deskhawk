@@ -149,5 +149,30 @@ else
   echo "the resume box could not be answered"; fail=1; pkill -f 'display dialog'; wait $pid
 fi
 
+# ---- the option that makes an agent prefer the skill ----
+# The runner's own home folder stands in for a person's.
+mkdir -p "$HOME/.claude"
+printf 'Be brief.\n' > "$HOME/.claude/CLAUDE.md"
+step skill --install claude --prefer | tee prefer1.txt
+grep -q 'use the deskhawk skill' "$HOME/.claude/CLAUDE.md" || { echo "the line was not added"; fail=1; }
+grep -q '^Be brief\.$' "$HOME/.claude/CLAUDE.md" || { echo "the file's own text was lost"; fail=1; }
+test -f "$HOME/.claude/skills/deskhawk/SKILL.md" || { echo "the skill was not installed"; fail=1; }
+step skill --install claude --prefer | tee prefer2.txt
+grep -q 'already in' prefer2.txt || { echo "a second run did not say the line is there"; fail=1; }
+[ "$(grep -c 'deskhawk:prefer' "$HOME/.claude/CLAUDE.md")" = 2 ] || { echo "a second run added the block again"; fail=1; }
+step skill --install claude --no-prefer
+printf 'Be brief.\n' | cmp - "$HOME/.claude/CLAUDE.md" || { echo "taking the line out did not give the file back as it was"; fail=1; }
+# A linked file, as a dotfiles setup has it: the link stays, its target is edited.
+mkdir -p dotfiles && printf 'Be brief.\n' > dotfiles/CLAUDE.md
+ln -sf "$PWD/dotfiles/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+step skill --install claude --prefer
+test -L "$HOME/.claude/CLAUDE.md" || { echo "the link was replaced by a file"; fail=1; }
+grep -q 'use the deskhawk skill' dotfiles/CLAUDE.md || { echo "the linked file was not edited"; fail=1; }
+# Codex: its own folder setting, and the file it reads in place of AGENTS.md.
+mkdir -p codex-home && printf 'Use tabs.\n' > codex-home/AGENTS.override.md
+CODEX_HOME="$PWD/codex-home" "$D" skill --install codex --prefer | tee prefer3.txt
+grep -q 'use the deskhawk skill' codex-home/AGENTS.md || { echo "the line did not go into CODEX_HOME"; fail=1; }
+grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not pointed out"; fail=1; }
+
 "$D" serve --shutdown
 exit $fail

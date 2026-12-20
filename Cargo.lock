@@ -394,7 +394,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deskhawk"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "deskhawk-core",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-capture"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "deskhawk-core",
  "png",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -426,14 +426,14 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-fixture"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "deskhawk-input"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "deskhawk-core",
  "deskhawk-scene",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-linux"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "atspi",
  "deskhawk-capture",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-mac"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "block2",
  "deskhawk-capture",
@@ -471,14 +471,14 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-overlay"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "deskhawk-pilot"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64",
  "cpal",
@@ -498,14 +498,14 @@ dependencies = [
 
 [[package]]
 name = "deskhawk-scene"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "deskhawk-core",
 ]
 
 [[package]]
 name = "deskhawk-win"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "deskhawk-capture",
  "deskhawk-core",
