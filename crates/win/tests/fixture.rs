@@ -267,6 +267,25 @@ fn see_lists_the_fixture_controls() {
     let name = el(&s, "edit", "Name:");
     assert!(has(&name.actions, "set"));
     assert_eq!(name.value.as_deref(), Some(""));
+    let closing: Vec<&Element> = s
+        .elements
+        .iter()
+        .filter(|e| has(&e.states, "closes_window"))
+        .collect();
+    assert_eq!(closing.len(), 1, "one button closes the window");
+    assert_eq!(closing[0].role, "button");
+    let r = one(
+        &d,
+        Step::Invoke {
+            target: closing[0].r.clone(),
+        },
+    );
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused)),
+        "{}",
+        shown(&r, &[f.hwnd])
+    );
     let check = el(&s, "checkbox", "Enable extra");
     assert!(has(&check.actions, "toggle"));
     assert!(
@@ -375,11 +394,8 @@ fn the_password_value_never_leaves_the_app() {
         },
     );
     assert_eq!(r.step, format!("set {secret_ref} <7 chars>"));
-    assert!(
-        matches!(r.effect, Effect::Unverified | Effect::Confirmed),
-        "{}",
-        shown(&r, &[f.hwnd])
-    );
+    // A password is never read back, so nothing can confirm it.
+    assert_eq!(r.effect, Effect::Unverified, "{}", shown(&r, &[f.hwnd]));
     assert!(!format!("{r:?}").contains("hunter2"));
     let after = see_all(&d, &f);
     let dump = format!("{after:?}");
@@ -416,26 +432,9 @@ fn invoke_on_add_is_confirmed_and_reports_the_new_count() {
     assert!(changed_to(&since, f.hwnd, "name", "Count: 1"));
     assert!(seq > seq0);
 
-    // A single left click on an element that can be invoked takes the same route.
-    let r = one(
-        &d,
-        Step::Click {
-            target: Target::Ref(add.clone()),
-            button: MouseButton::Left,
-            count: 1,
-        },
-    );
-    assert_eq!(r.route, "pattern", "{}", shown(&r, &[f.hwnd]));
-    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
-    assert!(
-        changed_to(&r.changes, f.hwnd, "name", "Count: 2"),
-        "{}",
-        shown(&r, &[f.hwnd])
-    );
-
     // The read after the step shows it, with a newer generation.
     let after = see_all(&d, &f);
-    el(&after, "text", "Count: 2");
+    el(&after, "text", "Count: 1");
     assert!(after.generation > s.generation);
 }
 
@@ -555,23 +554,6 @@ fn select_marks_beta_selected() {
     assert!(has(&el(&after, "listitem", "Beta").states, "selected"));
     assert!(!has(&el(&after, "listitem", "Alpha").states, "selected"));
     assert!(!has(&el(&after, "listitem", "Gamma").states, "selected"));
-
-    // One click on a list item by ref selects it through the pattern. It
-    // does not use the item's invoke action, which is a double click.
-    let gamma = el(&after, "listitem", "Gamma").r.clone();
-    let r = one(
-        &d,
-        Step::Click {
-            target: Target::Ref(gamma),
-            button: MouseButton::Left,
-            count: 1,
-        },
-    );
-    assert_eq!(r.route, "pattern", "{}", shown(&r, &[f.hwnd]));
-    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
-    let after = see_all(&d, &f);
-    assert!(has(&el(&after, "listitem", "Gamma").states, "selected"));
-    assert!(!has(&el(&after, "listitem", "Beta").states, "selected"));
 }
 
 #[test]
@@ -1555,8 +1537,26 @@ fn real_click_on_a_point_and_on_an_element() {
         shown(&r, &[f.hwnd])
     );
 
-    // The edit cannot be invoked, so a click on its ref is a real click at
-    // its centre. It lands in the edit and the keyboard focus follows.
+    // On its ref the same click goes out, though the button has an action
+    // of its own.
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Click {
+            target: Target::Ref(add.r.clone()),
+            button: MouseButton::Left,
+            count: 1,
+        },
+    );
+    assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
+    assert!(
+        changed_to(&r.changes, f.hwnd, "name", "Count: 2"),
+        "{}",
+        shown(&r, &[f.hwnd])
+    );
+
+    // A click on the ref of the edit lands at its centre, and the keyboard
+    // focus follows.
     let edit = el(&s, "edit", "Name:");
     assert!(!has(&edit.actions, "invoke") && !edit.focused);
     let edit = edit.r.clone();

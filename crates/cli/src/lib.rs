@@ -114,7 +114,7 @@ window title; see and find also take \"*\" for every window.
 Every command that reads or acts takes:
   --json          print the reply as JSON instead of text (act: --as-json)
   --client NAME   keep this caller's own position in the list of changes
-  --changes all|off|SEL
+  --changes all|none|SEL
                   list the changes of every window (all, the default), none, or
                   only those of the windows SEL picks and of their apps
 
@@ -268,7 +268,7 @@ pub(crate) struct Common {
     pub json: bool,
     /// `--client NAME`.
     pub client: Option<String>,
-    /// `--changes all|off|SEL`, as given.
+    /// `--changes all|none|SEL`, as given.
     pub changes: Option<String>,
     pub help: bool,
 }
@@ -833,7 +833,7 @@ mod tests {
                 parsed(&["--changes", bad])
                     .err()
                     .unwrap()
-                    .starts_with("--changes: must be all, off"),
+                    .starts_with("--changes: must be all, none"),
                 "{bad:?}"
             );
         }

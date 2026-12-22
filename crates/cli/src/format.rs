@@ -115,7 +115,7 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
             Some("hint: the engine is stopped; tell the person at the PC, who alone can resume it")
         }
         ErrorCode::Paused => {
-            Some("hint: the person is using the mouse or keyboard; wait a moment and try again")
+            Some("hint: the person is using the mouse or keyboard; wait a moment and try again, or use invoke or set")
         }
         ErrorCode::NoAccess => Some(
             "hint: this window belongs to a more privileged process and cannot be read or driven",
@@ -324,14 +324,14 @@ pub fn change_lines(out: &mut String, changes: &[Change], prev_ms: &mut u64) {
 }
 
 /// The changes of one list that `--changes` left out: how many, and whether
-/// every change was left out (`off`) rather than those of other windows.
+/// every change was left out (`none`) rather than those of other windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hidden {
     pub count: usize,
     pub off: bool,
 }
 
-/// `  +3 in other windows`, or `  +3 not shown` with `--changes off`;
+/// `  +3 in other windows`, or `  +3 not shown` with `--changes none`;
 /// nothing when no change was left out.
 pub fn hidden_line(out: &mut String, hidden: Hidden) {
     if hidden.count > 0 {
@@ -472,7 +472,7 @@ pub fn find_hits(out: &mut String, query: &str, role: Option<&str>, hits: &[Find
     }
 }
 
-/// `1. click e32 -> confirmed (pattern, 34 ms)`, with the error code and the
+/// `1. click e32 -> confirmed (input, 34 ms)`, with the error code and the
 /// reason after a colon when there is one.
 pub fn step_line(number: usize, r: &StepResult) -> String {
     let route = plain(&r.route, 16);
@@ -1174,16 +1174,13 @@ changes since #2:
             index: 0,
             step: "click e32".into(),
             effect: Effect::Confirmed,
-            route: "pattern".into(),
+            route: "input".into(),
             detail: String::new(),
             error: None,
             changes: vec![],
             ms: 34.4,
         };
-        assert_eq!(
-            step_line(1, &r),
-            "1. click e32 -> confirmed (pattern, 34 ms)"
-        );
+        assert_eq!(step_line(1, &r), "1. click e32 -> confirmed (input, 34 ms)");
         r.effect = Effect::Failed;
         r.error = Some(ErrorCode::StaleRef);
         r.detail = "e32 is gone".into();

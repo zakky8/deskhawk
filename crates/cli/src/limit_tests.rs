@@ -800,6 +800,56 @@ fn rule_2_reading_a_window_outside_the_limit_is_out_of_scope() {
 }
 
 #[test]
+fn a_window_inside_the_limit_that_closed_is_gone_not_out_of_scope() {
+    let (desktop, lim, dir) = limited("gone", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    let editor = WindowSel::Id(EDITOR_ID);
+    let notes = WindowSel::Id(NOTES_ID);
+    let outside = out_of_scope(lim.see(&notes, &see_all()));
+
+    // An app that is closing may have no name left to read.
+    desktop.close(EDITOR_ID, "");
+    lim.changes_since(0);
+    let gone = |r: Result<Snapshot>| {
+        let e = r.unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        assert_eq!(e.message, "window 0x1001 is gone (closed or hidden)");
+    };
+    gone(lim.see(&editor, &see_all()));
+    let r = one(
+        &lim,
+        Step::Focus {
+            window: editor.clone(),
+        },
+    );
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::NotFound))
+    );
+    let r = one(&lim, invoke("e1"));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::StaleRef))
+    );
+    let e = lim.look(&LookTarget::Element("e1".into()), 64).unwrap_err();
+    assert_eq!(e.code, ErrorCode::StaleRef);
+    assert_eq!(e.message, "e1 is gone: its window closed");
+
+    // A window of another app answers as before, whether it is open or not,
+    // its known refs included, and so does one that takes over the id.
+    lim.note_refs(NOTES_ID, [&"e12".to_string()]);
+    refused_out_of_scope(&one(&lim, invoke("e12")));
+    desktop.close(NOTES_ID, "fakenotes");
+    assert_eq!(out_of_scope(lim.see(&notes, &see_all())), outside);
+    refused_out_of_scope(&one(&lim, invoke("e12")));
+    gone(lim.see(&editor, &see_all()));
+    desktop.reuse(EDITOR_ID, "fakenotes");
+    assert_eq!(out_of_scope(lim.see(&editor, &see_all())), outside);
+    refused_out_of_scope(&one(&lim, invoke("e1")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn rule_3_every_kind_of_step_is_checked() {
     let (desktop, lim, dir) = limited("steps", Some(&["fakeedit"]));
     // The refs of both windows were handed out before the limit mattered.

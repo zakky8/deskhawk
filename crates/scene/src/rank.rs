@@ -3,6 +3,8 @@
 
 use deskhawk_core::Element;
 
+use crate::scene::closes_window;
+
 /// How well an element matches. Lower is better; `None` is no match.
 ///
 /// `needle` and `role` must already be lower case. An empty needle matches
@@ -52,8 +54,10 @@ pub type SortKey = (u8, u8, usize, usize);
 
 /// Sort key: match quality first, then controls a person could use right
 /// now (on screen and enabled), then front-most window, then document order.
+/// A button that closes the whole window comes after every other hit.
 pub fn sort_key(rank: u8, e: &Element, window_order: usize, position: usize) -> SortKey {
     let usable = !e.offscreen && e.enabled;
+    let rank = if closes_window(e) { u8::MAX } else { rank };
     (rank, if usable { 0 } else { 1 }, window_order, position)
 }
 
@@ -143,6 +147,15 @@ mod tests {
             match_rank(&el("listitem", "Alpha", None, ""), "", None),
             Some(0)
         );
+    }
+
+    #[test]
+    fn the_windows_own_close_button_comes_after_every_other_hit() {
+        let mut own = el("button", "Close", None, "");
+        own.states = vec![crate::scene::CLOSES_WINDOW.into()];
+        let mut hidden = el("button", "Close dialog", None, "");
+        hidden.offscreen = true;
+        assert!(sort_key(1, &hidden, 3, 90) < sort_key(0, &own, 0, 2));
     }
 
     #[test]

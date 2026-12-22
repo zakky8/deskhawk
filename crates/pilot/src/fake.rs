@@ -600,7 +600,7 @@ impl FakeDesktop {
                     Some(_) => Ok(false),
                     None => Err(Error::stale(format!("{target} is not on screen"))),
                 };
-                (format!("click {target}"), "pattern", r)
+                (format!("click {target}"), "input", r)
             }
             Step::Click {
                 target: Target::Point { .. },

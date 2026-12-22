@@ -504,7 +504,7 @@ impl Core {
         let view = match params.get("changes") {
             None | Some(Value::Null) => Ok(ChangeView::All),
             Some(Value::String(text)) => ChangeView::parse(text),
-            Some(_) => Err("must be a string: all, off or a window".to_string()),
+            Some(_) => Err("must be a string: all, none or a window".to_string()),
         }
         .map_err(|why| {
             error(

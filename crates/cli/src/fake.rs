@@ -684,7 +684,10 @@ impl Inner {
                 }
                 let simple = *button == MouseButton::Left && *count == 1;
                 if simple && e.actions.iter().any(|a| a == "invoke") {
-                    return self.press(started, at);
+                    return Outcome {
+                        route: "input",
+                        ..self.press(started, at)
+                    };
                 }
                 Outcome::done(Effect::NoChange, "input")
             }
@@ -882,6 +885,28 @@ impl FakeDesktop {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Close a window. `app` is the app's name as it can still be read then.
+    #[cfg(test)]
+    pub(crate) fn close(&self, id: u64, app: &str) {
+        let mut g = self.lock();
+        let kind = ChangeKind::WindowClosed {
+            title: String::new(),
+            app: app.into(),
+        };
+        g.windows.retain(|w| w.info.id != id);
+        g.push(self.started, id, kind);
+    }
+
+    /// Give a window to another app, as when the system uses the id of a
+    /// closed window again.
+    #[cfg(test)]
+    pub(crate) fn reuse(&self, id: u64, app: &str) {
+        let mut window = notes();
+        window.info.id = id;
+        window.info.app = app.into();
+        self.lock().windows.push(window);
     }
 }
 

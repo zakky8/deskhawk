@@ -180,7 +180,8 @@ pub struct Element {
     pub focused: bool,
     pub offscreen: bool,
     pub password: bool,
-    /// Any of: checked, unchecked, mixed, expanded, collapsed, selected.
+    /// Any of: checked, unchecked, mixed, expanded, collapsed, selected,
+    /// closes_window (the close button of the window's own title bar).
     pub states: Vec<String>,
     /// Any of: invoke, set, toggle, expand, select, scroll.
     pub actions: Vec<String>,
@@ -374,8 +375,9 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
-    /// Click. On a ref with an invoke action and a single left click, the
-    /// backend may use the pattern instead of moving the pointer.
+    /// Click with the real mouse, in the middle of a ref or at a point. Only
+    /// where the system lets no program use the mouse (Wayland) does one left
+    /// click on a ref run the control's own select or invoke action.
     Click {
         target: Target,
         button: MouseButton,

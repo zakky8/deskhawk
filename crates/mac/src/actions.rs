@@ -1,7 +1,7 @@
-//! `act`: run steps in order. Each step takes the first route that applies
-//! (an accessibility action, then real input at the element, then real
-//! input at a point), then the engine waits for the scene to settle and
-//! reports what changed.
+//! `act`: run steps in order. `invoke`, `set`, `toggle`, `select` and
+//! `expand` use the element's accessibility action. `click`, `type`, `key`
+//! and `scroll` are real input, as from a person. Then the engine waits for
+//! the scene to settle and reports what changed.
 //!
 //! The Windows backend's `actions.rs` with the operating system behind
 //! [`crate::sys::Sys`]: the same echoes, the same guard checks before real
@@ -11,9 +11,11 @@
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    Change, ChangeKind, Effect, Error, ErrorCode, MouseButton, Rect, Result, Step, StepResult,
-    Target, WaitUntil, WindowSel, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
+    Change, ChangeKind, Effect, Element, Error, ErrorCode, MouseButton, Rect, Result, Step,
+    StepResult, Target, WaitUntil, WindowSel, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
 };
+use deskhawk_scene::scene::{self, RefState};
+use deskhawk_scene::set::SetCheck;
 
 use crate::engine::{lock, Engine, RefTarget, NO_ACCESSIBILITY};
 use crate::guard::Watch;
@@ -43,6 +45,8 @@ struct Ran {
     await_window: bool,
     /// The effect cannot show in what the engine reads (a password value).
     blind: bool,
+    /// For `set`: judged by the value of its control.
+    set: Option<SetCheck>,
 }
 
 /// A step that did not run to the end.
@@ -413,20 +417,25 @@ impl Engine {
             Step::Set { target, .. }
             | Step::Type {
                 into: Some(target), ..
-            } => {
-                let scene = lock(&self.scene);
-                match scene.refs.lookup(target) {
-                    deskhawk_scene::scene::RefState::Live { window, number } => scene
-                        .models
-                        .get(&window)
-                        .and_then(|m| m.index.get(&number).map(|i| m.elements[*i].password))
-                        .unwrap_or(true),
-                    _ => true,
-                }
-            }
+            } => self.in_model(target, |e| e.password).unwrap_or(true),
             Step::Type { into: None, .. } => true,
             _ => false,
         }
+    }
+
+    /// Something about the element of a ref, as the model has it now.
+    fn in_model<T>(&self, r: &str, get: impl Fn(&Element) -> T) -> Option<T> {
+        let scene = lock(&self.scene);
+        let RefState::Live { window, number } = scene.refs.lookup(r) else {
+            return None;
+        };
+        let model = scene.models.get(&window)?;
+        model.index.get(&number).map(|i| get(&model.elements[*i]))
+    }
+
+    /// The value the last read of its window found for the element of a ref.
+    fn value_of(&self, r: &str) -> Option<String> {
+        self.in_model(r, |e| e.value.clone()).flatten()
     }
 
     /// Does the element with keyboard focus hide its text? Unknown counts as yes.
@@ -579,6 +588,13 @@ impl Engine {
                 };
                 result.route = ran.route.to_string();
                 result.detail = ran.detail;
+                if let Some(set) = &ran.set {
+                    let now = observed.then(|| self.value_of(&set.r)).flatten();
+                    (result.effect, result.detail) =
+                        set.judge(now.as_deref(), relevant, &result.detail, |v| {
+                            shown(v, false)
+                        });
+                }
                 result.changes = changes;
             }
         }
@@ -771,29 +787,6 @@ impl Engine {
         })
     }
 
-    fn pattern_ran(
-        &self,
-        window: u64,
-        seq0: u64,
-        started: Instant,
-        still_running: bool,
-        blind: bool,
-    ) -> Ran {
-        Ran {
-            route: "pattern",
-            touched: Some(window),
-            seq0,
-            detail: if still_running {
-                format!("the app had not finished the call after {} ms (a menu or a dialog may be open)", started.elapsed().as_millis())
-            } else {
-                String::new()
-            },
-            settle: Duration::from_millis(self.cfg.settle_deadline_ms),
-            await_window: false,
-            blind: blind || still_running,
-        }
-    }
-
     fn pattern_step(&self, target: RefTarget, action: &str, op: PatternOp, blind: bool) -> Outcome {
         if !has_action(&target, action) {
             return Err(Stop::refused(
@@ -802,6 +795,13 @@ impl Engine {
             ));
         }
         self.baseline(target.window);
+        let set = match &op {
+            PatternOp::Set(text) => {
+                let before = self.value_of(&target.element.r);
+                Some(SetCheck::new(&target.element, text, before))
+            }
+            _ => None,
+        };
         let seq0 = self.timeline.seq();
         let started = Instant::now();
         // The call returns within the accessibility messaging timeout. A
@@ -809,9 +809,20 @@ impl Engine {
         // it closes; that comes back as "still running" and is left to the
         // settle step.
         match self.sys.pattern(&target.handle, &op) {
-            Ok(still_running) => {
-                Ok(self.pattern_ran(target.window, seq0, started, still_running, blind))
-            }
+            Ok(still_running) => Ok(Ran {
+                route: "pattern",
+                touched: Some(target.window),
+                seq0,
+                detail: if still_running {
+                    format!("the app had not finished the call after {} ms (a menu or a dialog may be open)", started.elapsed().as_millis())
+                } else {
+                    String::new()
+                },
+                settle: Duration::from_millis(self.cfg.settle_deadline_ms),
+                await_window: false,
+                blind: blind || still_running,
+                set,
+            }),
             Err(e) => Err(Stop::from_error("pattern", e)),
         }
     }
@@ -854,6 +865,7 @@ impl Engine {
             settle: Duration::from_millis(self.cfg.settle_deadline_ms),
             await_window: false,
             blind,
+            set: None,
         }
     }
 
@@ -865,6 +877,11 @@ impl Engine {
 
     fn execute(&self, step: &Step, target: Option<RefTarget>, masked: &mut bool) -> Outcome {
         let missing = || Stop::refused(ErrorCode::Invalid, "the step names no element");
+        if let Some(t) = &target {
+            if let Some(why) = scene::close_refusal(step, &t.element, t.window, "cmd+w") {
+                return Err(Stop::refused(ErrorCode::Refused, why));
+            }
+        }
         match step {
             Step::Invoke { .. } => self.pattern_step(
                 target.ok_or_else(missing)?,
@@ -902,42 +919,13 @@ impl Engine {
                 button,
                 count,
             } => {
+                // Always the mouse, as a person would: a page can tell a
+                // click from an accessibility action (which moves the
+                // keyboard focus to the control). `invoke` and `select` are
+                // the steps for a control's own action.
                 let target = target.ok_or_else(missing)?;
-                if *button == MouseButton::Left && *count == 1 {
-                    // One click on something selectable (a row, a tab, a
-                    // radio button) selects it. Its press action is what a
-                    // double click does: it would open a file in a file
-                    // list. So select comes before invoke.
-                    if has_action(&target, "select") {
-                        return self.pattern_step(target, "select", PatternOp::Select, false);
-                    }
-                    if has_action(&target, "invoke") {
-                        return self.pattern_step(target, "invoke", PatternOp::Invoke, false);
-                    }
-                }
                 if !(1..=3).contains(count) {
                     return Err(Stop::refused(ErrorCode::Invalid, "count must be 1, 2 or 3"));
-                }
-                if *button == MouseButton::Right && *count == 1 {
-                    // The accessibility way to a context menu, where the
-                    // element offers it; real input otherwise.
-                    self.baseline(target.window);
-                    let seq0 = self.timeline.seq();
-                    let started = Instant::now();
-                    match self.sys.pattern(&target.handle, &PatternOp::ShowMenu) {
-                        Ok(still_running) => {
-                            return Ok(self.pattern_ran(
-                                target.window,
-                                seq0,
-                                started,
-                                still_running,
-                                false,
-                            ))
-                        }
-                        Err(e) if matches!(e.code, ErrorCode::Refused | ErrorCode::Unsupported) => {
-                        }
-                        Err(e) => return Err(Stop::from_error("pattern", e)),
-                    }
                 }
                 self.clear_for_input()?;
                 let (x, y) = self.aim(&target)?;
@@ -1076,6 +1064,7 @@ impl Engine {
                     settle: OPEN_SETTLE,
                     await_window: true,
                     blind: false,
+                    set: None,
                 })
             }
             Step::Wait { .. } | Step::WaitFor { .. } => Err(Stop::refused(

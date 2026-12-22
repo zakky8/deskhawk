@@ -439,16 +439,16 @@ pub enum ChangeView {
 }
 
 impl ChangeView {
-    /// `all`, `off`, or a window selector as `--window` takes it: `focused`,
-    /// an id such as `0x2a0f1c`, or part of a title.
+    /// `all`, `none` (or `off`), or a window selector as `--window` takes it:
+    /// `focused`, an id such as `0x2a0f1c`, or part of a title.
     pub fn parse(text: &str) -> Result<Self, String> {
         match text.trim() {
             "all" => Ok(Self::All),
-            "off" => Ok(Self::Off),
+            "none" | "off" => Ok(Self::Off),
             t => steps::window_sel(&json!(t), "changes", false, "")
                 .map(Self::Only)
                 .map_err(|_| {
-                    "must be all, off, or a window: focused, an id such as 0x2a0f1c, or part of a title"
+                    "must be all, none, or a window: focused, an id such as 0x2a0f1c, or part of a title"
                         .to_string()
                 }),
         }
@@ -1357,8 +1357,9 @@ mod tests {
     }
 
     #[test]
-    fn the_changes_option_takes_all_off_or_a_window() {
+    fn the_changes_option_takes_all_none_or_a_window() {
         assert_eq!(ChangeView::parse("all"), Ok(ChangeView::All));
+        assert_eq!(ChangeView::parse("none"), Ok(ChangeView::Off));
         assert_eq!(ChangeView::parse("off"), Ok(ChangeView::Off));
         assert_eq!(
             ChangeView::parse("focused"),

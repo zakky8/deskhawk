@@ -289,7 +289,6 @@ pub(crate) fn pattern(handle: &Handle, op: &PatternOp) -> Result<bool> {
     let el = &h.el;
     match op {
         PatternOp::Invoke => perform_first(el, &[n::A_PRESS, n::A_PICK], "press"),
-        PatternOp::ShowMenu => perform_first(el, &[n::A_SHOW_MENU], "show the menu"),
         PatternOp::Set(text) => {
             if !el.settable(n::VALUE) {
                 return Err(Error::refused(

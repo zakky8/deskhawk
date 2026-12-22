@@ -7,9 +7,11 @@
 //! - `rank` orders the hits of `find`.
 //! - `keys` parses chords into virtual-key codes.
 //! - `open` decides what the `open` step may open on each system.
+//! - `set` judges a `set` step by the value the control has afterwards.
 
 pub mod keys;
 pub mod open;
 pub mod rank;
 pub mod scene;
+pub mod set;
 pub mod timeline;

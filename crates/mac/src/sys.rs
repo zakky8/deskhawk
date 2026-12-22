@@ -45,8 +45,6 @@ pub(crate) enum PatternOp {
     Select,
     /// Open or close a disclosure, an outline row or a pop-up.
     Expand(bool),
-    /// Show the context menu.
-    ShowMenu,
 }
 
 /// What the person has allowed this process to do.

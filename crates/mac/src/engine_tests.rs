@@ -246,6 +246,28 @@ fn setting_a_password_field_is_masked_and_unverified() {
 }
 
 #[test]
+fn a_set_is_judged_by_its_own_control_not_by_what_else_changed() {
+    let (sys, desk) = desktop();
+    see(&desk);
+    sys.lock().set_ignored = true;
+    for (field, effect, detail) in [
+        ("e3", Effect::NoChange, "the value is still \"Ada\""),
+        // A password is never read, so nothing can confirm it.
+        ("e4", Effect::Unverified, "its value could not be read back"),
+    ] {
+        let r = one(
+            &desk,
+            Step::Set {
+                target: field.into(),
+                text: "Grace".into(),
+            },
+        );
+        assert!(!r.changes.is_empty(), "another element changed: {r:?}");
+        assert_eq!((r.effect, r.detail.as_str()), (effect, detail));
+    }
+}
+
+#[test]
 fn a_call_the_app_had_not_finished_is_unverified_with_a_note() {
     let (sys, desk) = desktop();
     see(&desk);
@@ -287,68 +309,85 @@ fn a_click_on_a_plain_element_is_real_input_at_its_centre() {
 }
 
 #[test]
-fn a_left_click_selects_before_it_invokes_and_never_moves_the_mouse() {
+fn a_click_on_a_ref_is_the_mouse_whatever_the_element_offers() {
     let (sys, desk) = desktop();
-    see(&desk);
-    let row = one(
-        &desk,
-        Step::Click {
-            target: Target::Ref("e9".into()),
-            button: MouseButton::Left,
-            count: 1,
-        },
-    );
-    let button = one(
-        &desk,
-        Step::Click {
-            target: Target::Ref("e2".into()),
-            button: MouseButton::Left,
-            count: 1,
-        },
-    );
-    assert_eq!(
-        (row.route.as_str(), button.route.as_str()),
-        ("pattern", "pattern")
-    );
+    let elements = see(&desk).elements;
+    // "Add" can be invoked, "Row" can be selected and invoked.
+    let cases = [
+        (1, MouseButton::Left),
+        (8, MouseButton::Left),
+        (8, MouseButton::Right),
+    ];
+    let mut want = Vec::new();
+    for (i, button) in cases {
+        let e = &elements[i];
+        let r = one(
+            &desk,
+            Step::Click {
+                target: Target::Ref(e.r.clone()),
+                button,
+                count: 1,
+            },
+        );
+        assert_eq!((r.route.as_str(), r.error), ("input", None));
+        let (x, y) = e.rect.center();
+        want.extend(plan::click_plan(x, y, button, 1));
+    }
     let s = sys.lock();
-    assert_eq!(
-        s.patterns,
-        vec![(8, PatternOp::Select), (1, PatternOp::Invoke)]
-    );
-    assert!(s.sent.is_empty());
+    assert_eq!(s.sent, want);
+    // Nothing else reaches the element, so a page that keeps the keyboard
+    // focus where it was on a mouse press keeps it.
+    assert!(s.patterns.is_empty() && s.focus_set.is_empty());
 }
 
 #[test]
-fn a_right_click_shows_the_menu_through_accessibility_or_with_the_mouse() {
-    let (sys, desk) = desktop();
-    see(&desk);
-    let offered = one(
-        &desk,
-        Step::Click {
-            target: Target::Ref("e10".into()),
-            button: MouseButton::Right,
-            count: 1,
-        },
-    );
-    assert_eq!(
-        (offered.route.as_str(), offered.effect),
-        ("pattern", Effect::Confirmed)
-    );
-    assert!(sys.lock().sent.is_empty());
+fn the_windows_own_close_button_is_found_last_and_left_alone() {
+    let (sys, desk) = desktop_with(config(), |sys| {
+        let mut own = node(10, 50000, "Close", 1);
+        own.can_invoke = true;
+        own.closes_window = true;
+        let mut page = node(11, 50000, "Close", 2);
+        page.can_invoke = true;
+        let mut s = sys.lock();
+        s.trees.get_mut(&1).unwrap().extend([own, page]);
+    });
+    let query = Query {
+        text: "close".into(),
+        role: Some("button".into()),
+        window: WindowSel::Focused,
+    };
+    let hits = desk.find(&query, 10).unwrap();
+    let refs: Vec<&str> = hits.iter().map(|h| h.element.r.as_str()).collect();
+    assert_eq!(refs, ["e12", "e11"]);
+    assert_eq!(hits[1].element.states, ["closes_window"]);
 
-    let plain = one(
-        &desk,
+    for step in [
+        Step::Invoke {
+            target: "e11".into(),
+        },
         Step::Click {
-            target: Target::Ref("e7".into()),
-            button: MouseButton::Right,
+            target: Target::Ref("e11".into()),
+            button: MouseButton::Left,
             count: 1,
         },
+    ] {
+        let r = one(&desk, step);
+        assert_eq!(
+            (r.effect, r.error, r.route.as_str()),
+            (Effect::Refused, Some(ErrorCode::Refused), "none")
+        );
+        assert!(r.detail.contains("key cmd+w"), "{}", r.detail);
+    }
+    assert!(sys.lock().patterns.is_empty() && sys.lock().sent.is_empty());
+
+    // The other one is a button like any other.
+    let r = one(
+        &desk,
+        Step::Invoke {
+            target: "e12".into(),
+        },
     );
-    assert_eq!(plain.route, "input");
-    assert_eq!(
-        sys.lock().sent,
-        plan::click_plan(200, 200, MouseButton::Right, 1)
-    );
+    assert_eq!(r.effect, Effect::Confirmed);
 }
 
 #[test]

@@ -21,7 +21,7 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
   e32 button "Save" [1392,842 92x32] invoke
 ```
 
-A control line holds, in order: the ref, the role, the name, `= "value"` when the control has one, the rectangle as `[x,y WxH]` in screen pixels, state words such as `disabled`, `focused` or `checked`, and the actions the control supports.
+A control line holds, in order: the ref, the role, the name, `= "value"` when the control has one, the rectangle as `[x,y WxH]` in screen pixels, state words such as `disabled`, `focused` or `checked`, and the actions the control supports. `closes_window` marks the close button of the window's own title bar.
 
 | Option | Meaning |
 |---|---|
@@ -56,7 +56,7 @@ Lists the windows, front to back, with id, title, app and rectangle.
 deskhawk find TEXT [--role ROLE] [--window SEL] [--max N]
 ```
 
-Searches controls by text in every window, or in one window with `--window`.
+Searches controls by text in every window, or in one window with `--window`. The close button of a window's own title bar comes after the other matches in that window.
 
 ### `deskhawk look`
 
@@ -79,7 +79,7 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 | Step | What it does |
 |---|---|
 | `invoke <ref>` | Press a control through its own action. The pointer does not move |
-| `set <ref> <text>` | Replace the text of an edit field |
+| `set <ref> <text>` | Replace the text of an edit field. `confirmed` only when the field then holds that text |
 | `toggle <ref> [on\|off]` | Set a checkbox or switch |
 | `select <ref>` | Select a list item, tab or radio button |
 | `expand <ref>`, `collapse <ref>` | Open or close a menu, tree node or combo box |
@@ -94,6 +94,8 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `type`, `key` and `scroll` send real input. They are refused with `paused` while the person at the PC is using the mouse or keyboard. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. On a picture item only `click`, `scroll` and `type` run.
 
+`invoke` and `click` are refused on a control with the state word `closes_window`, because it closes the whole window. To close a window on purpose, bring it to the front with `focus`, then press `key alt+f4` (`key cmd+w` on macOS).
+
 After a step the engine waits until the screen has been quiet for 120 ms, or for 600 ms in a window read from its picture, so that the reply holds what the step caused.
 
 Each step reports an effect:
@@ -102,7 +104,7 @@ Each step reports an effect:
 |---|---|
 | `confirmed` | The step ran and the screen changed |
 | `no_change` | The step ran and nothing changed |
-| `unverified` | The step ran on a surface that reports no changes |
+| `unverified` | The step ran on a surface that reports no changes. For `set`: the field now holds something else, or cannot be read |
 | `refused` | The engine did not run it: stopped, paused, outside the app limit (`out_of_scope`), or not allowed |
 | `failed` | The step could not run. The text says why |
 | `skipped` | An earlier step failed |
@@ -135,7 +137,7 @@ An `act` reply lists each step's changes under that step. They are not repeated 
 
 Positions are kept per caller. When several agents use one PC, give each a name so they do not consume each other's changes: `--client NAME`, or the `DESKHAWK_CLIENT` variable.
 
-Every command that lists changes takes `--changes all | off | SEL`. `all`, the default, lists the changes of every window, and `off` lists none. `SEL` is a window as `--window` takes it (`focused`, an id such as `0x2a0f1c`, or part of a title), and only the changes in its scope are listed: those of a window it picks in the window list at the start of the command or at its end, those of another window of the same app such as a dialog, a window's own changes whose title it matches (so a closed window is still reported), and changes that belong to no window. The changes left out are counted on one line after the list, `+3 in other windows`, or `+3 not shown` with `off`. In the JSON they are left out of `changes`, and `"changes_hidden": 3` stands next to it. Left-out changes still count as seen, so the next reply does not list them, and `wait` conditions still watch every window.
+Every command that lists changes takes `--changes all | none | SEL`. `all`, the default, lists the changes of every window, and `none` (or `off`) lists none, which keeps replies short on a page that changes all the time. `SEL` is a window as `--window` takes it (`focused`, an id such as `0x2a0f1c`, or part of a title), and only the changes in its scope are listed: those of a window it picks in the window list at the start of the command or at its end, those of another window of the same app such as a dialog, a window's own changes whose title it matches (so a closed window is still reported), and changes that belong to no window. The changes left out are counted on one line after the list, `+3 in other windows`, or `+3 not shown` with `none`. In the JSON they are left out of `changes`, and `"changes_hidden": 3` stands next to it. Left-out changes still count as seen, so the next reply does not list them, and `wait` conditions still watch every window.
 
 ## limit
 
@@ -165,11 +167,11 @@ A `SEL` that picks no window ends with code 1 and says to open the app first or 
 **What is refused.** While a limit is set:
 
 - `windows` lists only the windows inside it, then `+N windows outside the limit`; the JSON has `"windows_hidden": N`.
-- `see`, `find`, `look`, `wait` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back.
+- `see`, `find`, `look`, `wait` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back. A window that was inside the limit and has closed is reported as gone (`not_found`), its refs as `stale_ref`.
 - Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `type` without `--into` and `key` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given.
 - `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS 14 or later `look` works the same way, from a capture of the one window; marked pictures and `see --colors` are not available there. On Linux, `look` and `see --colors` are refused for every target while a limit is set.
 - `wait` conditions on windows, controls and text see only the windows inside the limit. `change` and `quiet` count only the changes inside it.
-- Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `off` narrow further.
+- Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `none` narrow further.
 
 The message of every refusal names the apps allowed and says that only the person can change the limit:
 

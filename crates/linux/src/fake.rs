@@ -22,6 +22,7 @@ use crate::{Key, LinuxConfig, LinuxDesktop};
 const BUS: &str = ":1.1";
 
 const CT_BUTTON: i32 = 50000;
+const CT_COMBOBOX: i32 = 50003;
 const CT_EDIT: i32 = 50004;
 const CT_LISTITEM: i32 = 50007;
 const CT_TEXT: i32 = 50020;
@@ -460,9 +461,10 @@ fn an_action_with_no_effect_reports_no_change() {
 }
 
 #[test]
-fn a_click_on_a_ref_selects_before_it_invokes_and_sends_no_input() {
+fn a_click_on_a_ref_is_the_mouse_whatever_the_element_offers() {
     let fake = editor();
     let d = fake.desktop();
+    // "Item" can be selected; a click still goes out as a click.
     let item = ref_of(&d, "Item");
     let out = d.act(
         &[Step::Click {
@@ -472,15 +474,10 @@ fn a_click_on_a_ref_selects_before_it_invokes_and_sends_no_input() {
         }],
         true,
     );
-    assert_eq!(
-        (out[0].effect, out[0].route.as_str()),
-        (Effect::Confirmed, "pattern")
-    );
-    assert_eq!(
-        fake.state().ops,
-        vec![("/w1/Item".to_string(), ElementOp::Select)]
-    );
-    assert!(fake.state().inputs.is_empty());
+    assert_eq!((out[0].route.as_str(), out[0].error), ("input", None));
+    let s = fake.state();
+    assert_eq!(s.inputs, ["activate 1", "click 60,35 Left x1"]);
+    assert_eq!(s.ops, [("/w1/Item".to_string(), ElementOp::IntoView)]);
 }
 
 #[test]
@@ -658,6 +655,46 @@ fn on_wayland_real_input_is_unsupported_and_names_the_portal() {
     );
     assert_eq!(out[8].route, "pattern");
     assert!(fake.state().inputs.is_empty());
+}
+
+#[test]
+fn a_set_is_judged_by_its_own_control_not_by_what_else_changed() {
+    // The list ignores the text, and a price changes in the meantime.
+    let fake = Fake::new(
+        full(),
+        Box::new(|s, _, _| {
+            s.node_mut(1, "Price").value = Some("2".into());
+            Ok(())
+        }),
+    );
+    fake.add(
+        window(1, "Shop", true),
+        vec![
+            RawNode {
+                can_set: true,
+                value: Some("Small".into()),
+                ..node(CT_COMBOBOX, "Size", 1)
+            },
+            RawNode {
+                value: Some("1".into()),
+                ..node(CT_TEXT, "Price", 1)
+            },
+        ],
+    );
+    let d = fake.desktop();
+    let out = d.act(
+        &[Step::Set {
+            target: ref_of(&d, "Size"),
+            text: "Large".into(),
+        }],
+        true,
+    );
+    assert!(!out[0].changes.is_empty(), "the price changed: {out:?}");
+    assert_eq!(out[0].effect, Effect::NoChange);
+    assert_eq!(
+        out[0].detail,
+        "the value is still \"Small\"; expand it and select an item, or click it and type"
+    );
 }
 
 #[test]

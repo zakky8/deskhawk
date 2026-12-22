@@ -147,7 +147,7 @@ Expected: lines such as `changed e12 edit value: ... -> ...`, `added ...`,
 roughly 100 ms of the action. Nothing at all, or lines only once per second,
 means events do not arrive and the engine is polling.
 
-## 6. Accessibility actions (first route)
+## 6. Accessibility actions
 
 These must work the same on X11 and Wayland and must not move the pointer.
 
@@ -157,7 +157,7 @@ These must work the same on X11 and Wayland and must not move the pointer.
 | `toggle <check box name> --window <title>` | `effect Confirmed, route pattern`, a `states` change |
 | `set <field name> hello --window <title>` | `effect Confirmed, route pattern`, the value changed to `hello` |
 | `set <slider name> 30 --window <title>` | the slider moves to 30 |
-| `click <list item or tab name> --window <title>` | `route pattern`: selected through its parent |
+| `click <list item or tab name> --window <title>` | Wayland only: `route pattern`, selected through its parent. On X11 a click is real input, see 7 |
 
 Action names differ by toolkit; the engine picks one by name where a name
 helps ("toggle", "expand") and takes the first otherwise. Report any control
@@ -165,14 +165,14 @@ where the wrong thing happened, with `see --text` output for it. Also
 report any action that worked on screen but printed `Refused` with "the app
 answered that it did not do the action".
 
-## 7. Real input (second route)
+## 7. Real input
 
 X11:
 
 | Command | Expected |
 |---|---|
 | `focus --window <title>` | the window comes to the front; `effect Confirmed` or `NoChange`, `route input` |
-| `click <name of a label or other element without actions> --window <title>` | the pointer moves there and clicks; `route input` |
+| `click <name of any element> --window <title>` | the pointer moves there and clicks; `route input` |
 | `type "Hello, World 123"` (focus a text field during the countdown) | exactly that text appears |
 | `type "äöü €"` | appears if the layout has those keys; otherwise `Refused: the keyboard layout has no key for N of the characters ...` and nothing is typed |
 | `key ctrl+a` | everything in the field is selected |

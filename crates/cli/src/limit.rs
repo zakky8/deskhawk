@@ -774,6 +774,18 @@ struct Seen {
     refs: HashMap<String, u64>,
     /// The app of every window.
     apps: HashMap<u64, String>,
+    /// The last name read for the app of every window. An app that is
+    /// closing may have none left to read, and `apps` then holds an empty one.
+    named: HashMap<u64, String>,
+}
+
+impl Seen {
+    fn note_app(&mut self, window: u64, app: &str) {
+        self.apps.insert(window, app.to_string());
+        if !app.is_empty() {
+            self.named.insert(window, app.to_string());
+        }
+    }
 }
 
 /// The engine as every door of the host sees it: within the limit.
@@ -812,7 +824,7 @@ impl Limited {
         let list = self.inner.windows()?;
         let mut seen = locked(&self.seen);
         for w in &list {
-            seen.apps.insert(w.id, w.app.clone());
+            seen.note_app(w.id, &w.app);
         }
         if seen.refs.len() > MAX_REFS {
             let open: std::collections::HashSet<u64> = list.iter().map(|w| w.id).collect();
@@ -841,7 +853,7 @@ impl Limited {
                 ChangeKind::WindowOpened { app, .. }
                 | ChangeKind::WindowClosed { app, .. }
                 | ChangeKind::WindowFocused { app, .. } => {
-                    seen.apps.insert(c.window, app.clone());
+                    seen.note_app(c.window, app);
                 }
                 ChangeKind::ElementAdded { element } => {
                     seen.refs.insert(element.r.clone(), c.window);
@@ -868,6 +880,29 @@ impl Limited {
 
     fn window_allowed(&self, allowed: &Allowed, window: u64) -> bool {
         self.app_of(window).is_some_and(|app| allowed.allows(&app))
+    }
+
+    /// Was this window inside the limit, and is it no longer open? Only then
+    /// is the caller told so. Any other window is outside the limit, open or
+    /// not, so nothing is learned about the windows of other apps.
+    fn gone(&self, allowed: &Allowed, window: u64) -> bool {
+        let app = locked(&self.seen).named.get(&window).cloned();
+        app.is_some_and(|app| allowed.allows(&app))
+            && self
+                .list()
+                .is_ok_and(|open| open.iter().all(|w| w.id != window))
+    }
+
+    /// The window of a ref, when it is inside the limit.
+    fn window_of(&self, allowed: &Allowed, r: &str) -> Result<u64> {
+        let window = locked(&self.seen).refs.get(r).copied();
+        match window {
+            Some(w) if self.window_allowed(allowed, w) => Ok(w),
+            Some(w) if self.gone(allowed, w) => {
+                Err(Error::stale(format!("{r} is gone: its window closed")))
+            }
+            _ => Err(allowed.error()),
+        }
     }
 
     /// Is this change listed under the limit? A change of no window is; a
@@ -917,7 +952,13 @@ impl Limited {
             .into_iter()
             .filter(|w| allowed.allows(&w.app))
             .find(|w| crate::steps::picks(sel, w))
-            .ok_or_else(|| allowed.error())
+            .ok_or_else(|| match sel {
+                WindowSel::Id(id) if self.gone(allowed, *id) => {
+                    let id = hex_id(*id);
+                    Error::not_found(format!("window {id} is gone (closed or hidden)"))
+                }
+                _ => allowed.error(),
+            })
     }
 
     /// The listed window at a screen point: the one the system reports
@@ -943,10 +984,6 @@ impl Limited {
     /// The step to run when it is inside the limit; selectors are replaced by
     /// the id of the window checked, so the engine acts on that window.
     fn check_step(&self, allowed: &Allowed, step: &Step) -> Result<Step> {
-        let ref_ok = |r: &str| {
-            let window = locked(&self.seen).refs.get(r).copied();
-            window.is_some_and(|w| self.window_allowed(allowed, w))
-        };
         let inside = |ok: bool| {
             if ok {
                 Ok(step.clone())
@@ -968,7 +1005,7 @@ impl Limited {
             | Step::Toggle { target: r, .. }
             | Step::Select { target: r }
             | Step::Expand { target: r, .. }
-            | Step::Type { into: Some(r), .. } => inside(ref_ok(r)),
+            | Step::Type { into: Some(r), .. } => self.window_of(allowed, r).map(|_| step.clone()),
             Step::Click {
                 target: Target::Point { x, y },
                 ..
@@ -1098,7 +1135,10 @@ impl Limited {
                     Err(e) => StepResult {
                         index,
                         step: echo(step),
-                        effect: Effect::Refused,
+                        effect: match e.code {
+                            ErrorCode::NotFound | ErrorCode::StaleRef => Effect::Failed,
+                            _ => Effect::Refused,
+                        },
                         route: "none".into(),
                         detail: e.message,
                         error: Some(e.code),
@@ -1317,13 +1357,7 @@ impl Limited {
                 let w = self.pick(allowed, sel)?;
                 Ok((w.id, LookTarget::Window(WindowSel::Id(w.id))))
             }
-            LookTarget::Element(r) => {
-                let window = locked(&self.seen).refs.get(r).copied();
-                match window {
-                    Some(w) if self.window_allowed(allowed, w) => Ok((w, target.clone())),
-                    _ => Err(allowed.error()),
-                }
-            }
+            LookTarget::Element(r) => self.window_of(allowed, r).map(|w| (w, target.clone())),
             LookTarget::Region(rect) if rect.is_empty() => {
                 Err(Error::invalid("the region is empty"))
             }
@@ -1378,9 +1412,7 @@ impl Desktop for Limited {
         } else {
             self.inner.see(window, opts)?
         };
-        locked(&self.seen)
-            .apps
-            .insert(snap.window.id, snap.window.app.clone());
+        locked(&self.seen).note_app(snap.window.id, &snap.window.app);
         self.note_refs(snap.window.id, snap.elements.iter().map(|e| &e.r));
         Ok(snap)
     }

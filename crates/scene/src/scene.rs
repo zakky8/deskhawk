@@ -10,13 +10,17 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use deskhawk_core::{ChangeKind, Element, Rect, Scope};
+use deskhawk_core::{ChangeKind, Element, Rect, Scope, Step};
 
 /// A runtime id as UI Automation reports it. Empty when the provider gave none.
 pub type RuntimeId = Vec<i32>;
 
 /// More changes than this in one diff collapse into one `Rebuilt` entry.
 pub const REBUILD_THRESHOLD: usize = 40;
+
+/// State word of a button that closes the whole window: the one in the
+/// window's own title bar, not a "Close" inside the window.
+pub const CLOSES_WINDOW: &str = "closes_window";
 
 /// One element exactly as the OS read produced it, before it gets a ref.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,6 +52,8 @@ pub struct RawNode {
     pub can_expand: bool,
     pub can_select: bool,
     pub can_scroll: bool,
+    /// The close button of the window's own title bar.
+    pub closes_window: bool,
 }
 
 /// The role name for a UI Automation control type id.
@@ -320,6 +326,9 @@ pub fn build_elements(nodes: &[RawNode], numbers: &[u64]) -> Vec<Element> {
             if n.selected == Some(true) {
                 states.push("selected".to_string());
             }
+            if n.closes_window {
+                states.push(CLOSES_WINDOW.to_string());
+            }
             let mut actions = Vec::new();
             for (on, name) in [
                 (n.can_invoke, "invoke"),
@@ -350,6 +359,24 @@ pub fn build_elements(nodes: &[RawNode], numbers: &[u64]) -> Vec<Element> {
             }
         })
         .collect()
+}
+
+/// Does pressing this element close the whole window?
+pub fn closes_window(e: &Element) -> bool {
+    e.states.iter().any(|s| s == CLOSES_WINDOW)
+}
+
+/// Why this step is not run on this element: it would close the whole
+/// window, most likely in place of something inside it. `chord` is the
+/// system's own for closing a window on purpose.
+pub fn close_refusal(step: &Step, e: &Element, window: u64, chord: &str) -> Option<String> {
+    let presses = matches!(step, Step::Invoke { .. } | Step::Click { .. });
+    (presses && closes_window(e)).then(|| {
+        format!(
+            "{} closes the whole window; to do that on purpose: focus 0x{window:x}, then key {chord}",
+            e.r
+        )
+    })
 }
 
 /// Does the element count as interactive by itself?
@@ -423,6 +450,12 @@ pub fn filter(all: &[Element], scope: Scope, max: usize, offscreen: bool) -> (Ve
     (out, truncated)
 }
 
+/// The states that can change while the element stays what it is.
+fn changing_states(e: &Element) -> Vec<&str> {
+    let words = e.states.iter().map(String::as_str);
+    words.filter(|s| *s != CLOSES_WINDOW).collect()
+}
+
 fn rect_text(r: &Rect) -> String {
     format!("{},{} {}x{}", r.x, r.y, r.w, r.h)
 }
@@ -437,6 +470,8 @@ fn shifted(r: &Rect, origin: (i32, i32)) -> Rect {
 /// window's own corner (`old_origin`, `new_origin`), so dragging a window
 /// across the screen is not a change of every element in it. A password
 /// element has no value in the model, so none can appear here.
+/// [`CLOSES_WINDOW`] says what a button is, not what happened to it, and a
+/// busy app can leave it out of one read, so it never makes a change.
 ///
 /// A diff with more than [`REBUILD_THRESHOLD`] entries collapses into one
 /// `Rebuilt` entry.
@@ -497,8 +532,9 @@ pub fn diff(
         if o.enabled != e.enabled {
             push("enabled", o.enabled.to_string(), e.enabled.to_string());
         }
-        if o.states != e.states {
-            push("states", o.states.join(","), e.states.join(","));
+        let (so, sn) = (changing_states(o), changing_states(e));
+        if so != sn {
+            push("states", so.join(","), sn.join(","));
         }
         let (ro, rn) = (shifted(&o.rect, old_origin), shifted(&e.rect, new_origin));
         if ro != rn {
@@ -578,6 +614,7 @@ pub fn worth_using(elements: &[Element]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deskhawk_core::{MouseButton, Target};
 
     #[test]
     fn a_frame_and_bare_panes_are_not_worth_using() {
@@ -806,6 +843,49 @@ mod tests {
         let e = &build_elements(&[mixed], &[2])[0];
         assert_eq!(e.states, ["mixed"]);
         assert!(e.actions.is_empty());
+    }
+
+    #[test]
+    fn the_windows_own_close_button_is_marked_and_the_mark_is_never_a_change() {
+        let mut refs = Refs::new();
+        let mut nodes = sample();
+        let unmarked = build(&mut refs, 7, &nodes);
+        nodes[1].closes_window = true;
+        let marked = build(&mut refs, 7, &nodes);
+        assert_eq!(marked[1].states, [CLOSES_WINDOW]);
+        let closing = marked.iter().filter(|e| closes_window(e)).count();
+        assert_eq!(closing, 1);
+        assert!(diff(&unmarked, &marked, (0, 0), (0, 0)).is_empty());
+        assert!(diff(&marked, &unmarked, (0, 0), (0, 0)).is_empty());
+    }
+
+    #[test]
+    fn a_click_and_an_invoke_on_the_own_close_button_are_turned_down() {
+        let mut close = node(&[1], 50000, "Close", 2);
+        let page = &build_elements(&[close.clone()], &[8])[0];
+        close.closes_window = true;
+        let own = &build_elements(&[close], &[2])[0];
+        let invoke = Step::Invoke {
+            target: own.r.clone(),
+        };
+        let click = Step::Click {
+            target: Target::Ref(own.r.clone()),
+            button: MouseButton::Left,
+            count: 1,
+        };
+        let expand = Step::Expand {
+            target: own.r.clone(),
+            open: true,
+        };
+        let why = |step: &Step, e: &Element| close_refusal(step, e, 0x110608, "alt+f4");
+        assert_eq!(
+            why(&invoke, own).as_deref(),
+            Some("e2 closes the whole window; to do that on purpose: focus 0x110608, then key alt+f4")
+        );
+        assert_eq!(why(&click, own), why(&invoke, own));
+        assert_eq!(why(&expand, own), None);
+        assert_eq!(why(&invoke, page), None);
+        assert_eq!(why(&click, page), None);
     }
 
     #[test]

@@ -25,7 +25,7 @@ const USAGE: &str = "usage: probe <command> [arguments] [--window <part of a tit
   see                       read the window: element counts by role, time taken
   find <text>               elements whose name or value contains the text
   invoke <text>             the accessibility action of the best match
-  click <text>              click the best match (action first, real input second)
+  click <text>              click the best match with the mouse (Wayland: its own action)
   set <text> <value>        put a value into the best match
   toggle <text>             toggle the best match
   type <string>             type into whatever has focus, after 3 seconds

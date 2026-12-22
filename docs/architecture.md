@@ -33,7 +33,7 @@ All rectangles and points in the contract are physical screen pixels. The macOS 
 2. The program parses the command line. A mistake ends it with exit code 2 before anything is sent.
 3. It connects to the engine host. If no host is running, it starts one in the background and waits up to 5 seconds for it. With `DESKHAWK_NO_AUTOSTART=1` it does not start one. A host that cannot be reached ends the command with exit code 3. So does a host that would run as administrator (Windows) or root (macOS, Linux): it refuses to start.
 4. It sends one call with the caller's name (`--client`, default `cli`).
-5. The host runs the call on the engine. For `act`, each step takes the first route that applies: the control's own accessibility action, then real input at the control, then real input at a point. Before real input the guard checks that the person is not using the mouse or keyboard. After the step the engine waits for the screen to settle and collects the changes the step caused.
+5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `type` and `key` are real input. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input the guard checks that the person is not using the mouse or keyboard. After the step the engine waits for the screen to settle and collects the changes the step caused.
 6. The host writes one audit line per step, then replies with the changes since this caller's last call and the result of each step.
 7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error.
 
@@ -71,6 +71,10 @@ A ref names one element for as long as it exists.
 
 Refs come only from `see` and `find`.
 
+## The window's own close button
+
+The button that closes the whole window has the state word `closes_window`, so that it is not mistaken for a "Close" inside the window. `find` lists it after the other matches in the window, and `invoke` and `click` on its ref are refused. On Windows a standard title bar is known by its accessibility elements; for a bar the app draws itself, as in Chrome or Electron, the window is asked what is under the buttons in its top corners (`WM_NCHITTEST`, at most 100 ms). On macOS it is the button with the subrole `AXCloseButton`. On Linux nothing marks it. Not recognised: a bar drawn in a child window or in a web page, a minimized window that draws its own bar, and a window that does not answer in time.
+
 ## Picture items
 
 On Windows, a window whose accessibility tree says nothing worth using is followed through its live picture (`crates/win/src/surface.rs`, built on `crates/capture`). The capture session sends a frame when the picture changes. The frame is split into 32x32 tiles and each tile is hashed, so only parts that really changed are read again. Text is recognised with the recogniser built into Windows, in the person's profile languages; colours are read from the pixels. Nothing here sends a picture anywhere.
@@ -91,6 +95,8 @@ Every step of `act` returns one effect:
 | `refused` | The engine did not run it: stopped, paused, or not allowed |
 | `failed` | The step was attempted and failed |
 | `skipped` | An earlier step failed and the call stops at the first failure |
+
+A `set` is judged by the value of its control, not by what else changed: it is `confirmed` when that value is now the wanted text (case, spaces, a slash at the end and the format of a number may differ), `no_change` when it stayed, and `unverified` when it is something else or cannot be read, as in a password field. The detail names the value the control has.
 
 Each result also names its route (`pattern`, `input`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
 

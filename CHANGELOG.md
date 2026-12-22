@@ -4,6 +4,22 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The close button of a window's own title bar has the state word `closes_window` and comes after the other matches in `find`. `invoke` and `click` on it are refused, because it closes the whole window; `key alt+f4` (`cmd+w` on macOS) does that on purpose. Windows and macOS; on Linux nothing marks that button.
+- `--changes none` lists no changes and only counts them, the same as `--changes off`.
+
+### Changed
+
+- `click <ref>` is always a real mouse click. A left click used to run the control's own action when it had one, and that moves the keyboard focus on a web page where a click may not. So a click on a ref now moves the pointer and needs the control uncovered, and it is refused with `paused` while the person uses the mouse or keyboard. `invoke` and `select` run the control's own action as before. On macOS a right click no longer uses the app's "show menu" action. On Wayland, where the mouse cannot be used, one left click still runs the control's own action.
+
+### Fixed
+
+- `set` is `confirmed` only when the field then holds the wanted text. It used to be `confirmed` when anything else in the window changed. Otherwise the reply names the value the field has, with a hint for a combo box.
+- Under an app limit, a window that was inside the limit and has closed is reported as gone, and its refs as `stale_ref`, instead of `out_of_scope`. Windows of other apps answer as before.
+
 ## [0.1.5] - 2026-12-20
 
 ### Added

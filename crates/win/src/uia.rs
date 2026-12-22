@@ -8,11 +8,14 @@ use std::time::Instant;
 use deskhawk_core::{Error, ErrorCode, Rect, Result};
 use deskhawk_scene::scene::RawNode;
 use windows::core::{Interface, BSTR};
-use windows::Win32::Foundation::{E_ACCESSDENIED, HWND};
+use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, HTCLOSE, SMTO_ABORTIFHUNG, WM_NCHITTEST,
+};
 
 use crate::pool::{Mta, Uia};
 
@@ -22,6 +25,8 @@ pub(crate) const MAX_ELEMENTS: usize = 5000;
 const MAX_NAME: usize = 1024;
 /// Longest value kept, in UTF-16 units. Longer values are cut.
 const MAX_VALUE: usize = 4096;
+/// How long a window gets to say what is at a point.
+const HIT_TEST_MS: u32 = 100;
 
 /// What one bulk read returns: nodes in document order and, beside each,
 /// the live element it came from so it can be acted on later.
@@ -149,6 +154,7 @@ pub(crate) fn read_window(uia: &Uia, hwnd: HWND) -> Result<ReadOut> {
         }
         handles.push(Mta(element));
     }
+    mark_own_close(&mut nodes, |x, y| hit_test(hwnd, x, y));
     crate::debug(|| {
         let total = started.elapsed();
         format!(
@@ -164,6 +170,67 @@ pub(crate) fn read_window(uia: &Uia, hwnd: HWND) -> Result<ReadOut> {
         truncated,
         ms: started.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+/// Mark the close button of the window's own title bar.
+///
+/// A standard title bar is an element directly under the window, and its
+/// close button has the id "Close" in every language. An app that draws the
+/// bar itself (Chrome, Electron) has no such element, but its window still
+/// answers "close" to a hit test at the button, so buttons in a top corner
+/// are asked about. Those of a standard bar are not: when an app hides that
+/// bar, its elements keep a place where another button is now.
+fn mark_own_close(nodes: &mut [RawNode], mut hit_test: impl FnMut(i32, i32) -> Option<usize>) {
+    let window = nodes.first().map(|n| n.rect).unwrap_or_default();
+    let mut in_title_bar = false;
+    let mut answers = true;
+    for n in nodes.iter_mut().skip(1) {
+        if n.depth == 1 {
+            in_title_bar = n.control_type == UIA_TitleBarControlTypeId.0;
+        }
+        if n.control_type != UIA_ButtonControlTypeId.0 {
+            continue;
+        }
+        if in_title_bar {
+            n.closes_window = n.aid == "Close";
+        } else if answers && in_top_corner(&n.rect, &window) {
+            let (x, y) = n.rect.center();
+            match hit_test(x, y) {
+                Some(at) => n.closes_window = at == HTCLOSE as usize,
+                // Busy or hung: not asked again in this read.
+                None => answers = false,
+            }
+        }
+    }
+}
+
+/// Is a button within its own size of a top corner of the window?
+fn in_top_corner(b: &Rect, window: &Rect) -> bool {
+    let right = |r: &Rect| r.x.saturating_add(r.w);
+    !b.is_empty()
+        && b.y.abs_diff(window.y) <= b.h as u32
+        && (b.x.abs_diff(window.x) <= b.w as u32 || right(b).abs_diff(right(window)) <= b.w as u32)
+}
+
+/// What the window says is at a point of the screen. `None` when it does
+/// not answer in time.
+fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
+    let point = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
+    let mut at = 0usize;
+    // SAFETY: a question that changes nothing in the window and carries no
+    // pointer; `at` outlives the call, which ends after HIT_TEST_MS.
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NCHITTEST,
+            WPARAM(0),
+            point,
+            SMTO_ABORTIFHUNG,
+            HIT_TEST_MS,
+            Some(&mut at),
+        )
+    };
+    (answered.0 != 0).then_some(at)
 }
 
 fn text(b: windows::core::Result<BSTR>, max: usize) -> String {
@@ -354,6 +421,7 @@ unsafe fn read_node(element: &IUIAutomationElement, depth: u16) -> RawNode {
             can_expand,
             can_select,
             can_scroll: cached_bool(element, UIA_IsScrollPatternAvailablePropertyId),
+            closes_window: false,
         }
     }
 }
@@ -528,5 +596,91 @@ mod tests {
         assert!(password_or_unknown(Err(windows::core::Error::from(E_FAIL))));
         assert!(password_or_unknown(Ok(BOOL(1))));
         assert!(!password_or_unknown(Ok(BOOL(0))));
+    }
+
+    fn node(kind: UIA_CONTROLTYPE_ID, aid: &str, depth: u16, rect: Rect) -> RawNode {
+        RawNode {
+            control_type: kind.0,
+            aid: aid.to_string(),
+            depth,
+            rect,
+            ..RawNode::default()
+        }
+    }
+
+    fn button(aid: &str, depth: u16, rect: Rect) -> RawNode {
+        node(UIA_ButtonControlTypeId, aid, depth, rect)
+    }
+
+    fn marked(nodes: &[RawNode]) -> Vec<usize> {
+        let all = nodes.iter().enumerate();
+        all.filter(|(_, n)| n.closes_window)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// A maximized browser window at 150 % scaling, places as measured.
+    fn browser() -> Vec<RawNode> {
+        let full = Rect::new(-11, -11, 2582, 1390);
+        vec![
+            node(UIA_WindowControlTypeId, "", 0, full),
+            node(UIA_PaneControlTypeId, "", 1, full),
+            button("", 4, Rect::new(9, 9, 42, 42)),
+            button("", 5, Rect::new(360, 21, 24, 24)),
+            button("", 5, Rect::new(2423, 0, 69, 60)),
+            button("", 5, Rect::new(2492, 0, 70, 60)),
+            button("", 9, Rect::new(2480, 180, 48, 48)),
+        ]
+    }
+
+    #[test]
+    fn a_bar_the_app_draws_is_told_by_the_windows_own_answer() {
+        let mut nodes = browser();
+        let mut asked = Vec::new();
+        mark_own_close(&mut nodes, |x, y| {
+            asked.push((x, y));
+            Some(if x >= 2492 { HTCLOSE as usize } else { 1 })
+        });
+        assert_eq!(marked(&nodes), [5]);
+        // Neither the close button of a tab nor one in the page is asked about.
+        assert_eq!(asked, [(30, 30), (2527, 30)]);
+    }
+
+    #[test]
+    fn a_window_that_does_not_answer_is_asked_once() {
+        let mut nodes = browser();
+        let mut asked = 0;
+        mark_own_close(&mut nodes, |_, _| {
+            asked += 1;
+            None
+        });
+        assert_eq!((asked, marked(&nodes)), (1, vec![]));
+    }
+
+    #[test]
+    fn a_standard_title_bar_is_told_by_its_id_wherever_it_says_it_is() {
+        let mut nodes = vec![
+            node(UIA_WindowControlTypeId, "", 0, Rect::new(0, 0, 900, 600)),
+            node(UIA_TitleBarControlTypeId, "TitleBar", 1, Rect::default()),
+            // Left from before the app drew over it: Close is there now.
+            button("Maximize", 2, Rect::new(830, 2, 35, 35)),
+            button("Close", 2, Rect::default()),
+            // A document window inside, with a title bar of its own.
+            node(UIA_WindowControlTypeId, "", 1, Rect::new(200, 90, 400, 300)),
+            node(UIA_TitleBarControlTypeId, "TitleBar", 2, Rect::default()),
+            button("Close", 3, Rect::new(560, 92, 36, 28)),
+        ];
+        mark_own_close(&mut nodes, |_, _| Some(HTCLOSE as usize));
+        assert_eq!(marked(&nodes), [3]);
+    }
+
+    #[test]
+    fn the_close_button_can_be_at_the_left_top() {
+        let window = Rect::new(100, 100, 800, 600);
+        assert!(in_top_corner(&Rect::new(108, 100, 46, 32), &window));
+        assert!(in_top_corner(&Rect::new(846, 100, 46, 32), &window));
+        assert!(!in_top_corner(&Rect::new(846, 140, 46, 32), &window));
+        assert!(!in_top_corner(&Rect::new(400, 100, 46, 32), &window));
+        assert!(!in_top_corner(&Rect::default(), &Rect::default()));
     }
 }

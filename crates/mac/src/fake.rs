@@ -32,6 +32,8 @@ pub(crate) struct FakeState {
     pub open_makes: Option<(WindowInfo, Vec<RawNode>)>,
     /// Pattern calls report that the app had not answered.
     pub still_running: bool,
+    /// `set` is answered as done and leaves the value, while "Hello" changes.
+    pub set_ignored: bool,
     /// `bring_to_front` does nothing, as when the system declines.
     pub refuse_front: bool,
     pub focused_password: Option<bool>,
@@ -98,7 +100,7 @@ pub(crate) fn window(id: u64, pid: u32, title: &str, rect: Rect, focused: bool) 
 /// Refs after the first `see`: e1 the window, e2 "Add" (invoke), e3 "Name"
 /// (edit, set), e4 "Secret" (password edit), e5 "Bold" (check box), e6
 /// "Hello" (text), e7 "Canvas" (nothing), e8 "Dead" (invoke, does nothing),
-/// e9 "Row" (select and invoke), e10 "More" (offers a context menu).
+/// e9 "Row" (select and invoke), e10 "More" (nothing).
 pub(crate) fn notes_tree() -> Vec<RawNode> {
     let mut win = node(100, 50032, "Notes", 0);
     win.rect = Rect::new(0, 0, 800, 600);
@@ -122,8 +124,7 @@ pub(crate) fn notes_tree() -> Vec<RawNode> {
     row.selected = Some(false);
     row.can_select = true;
     row.can_invoke = true;
-    let mut more = node(9, 50025, "More", 1);
-    more.aid = "menu".to_string();
+    let more = node(9, 50025, "More", 1);
     vec![win, add, name, secret, bold, hello, canvas, dead, row, more]
 }
 
@@ -153,6 +154,7 @@ impl FakeSys {
                 reads: 0,
                 open_makes: None,
                 still_running: false,
+                set_ignored: false,
                 refuse_front: false,
                 focused_password: Some(false),
                 focused_password_first: Vec::new(),
@@ -273,6 +275,14 @@ impl Sys for FakeSys {
         let mut s = self.lock();
         s.patterns.push((h.key, op.clone()));
         let still_running = s.still_running;
+        if s.set_ignored && matches!(op, PatternOp::Set(_)) {
+            let hello = FakeHandle {
+                window: h.window,
+                key: 5,
+            };
+            s.node_mut(&hello)?.name.push('*');
+            return Ok(still_running);
+        }
         let n = s.node_mut(h)?;
         match op {
             PatternOp::Invoke => {
@@ -296,12 +306,6 @@ impl Sys for FakeSys {
             }
             PatternOp::Select => n.selected = Some(true),
             PatternOp::Expand(open) => n.expand = Some(if *open { 1 } else { 0 }),
-            PatternOp::ShowMenu => {
-                if n.aid != "menu" {
-                    return Err(Error::refused("the element has no context menu action"));
-                }
-                n.name.push('*');
-            }
         }
         Ok(still_running)
     }

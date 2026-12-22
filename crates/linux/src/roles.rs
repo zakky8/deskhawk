@@ -629,6 +629,9 @@ pub fn raw_node(
         can_expand: f.can_expand,
         can_select: f.can_select,
         can_scroll: f.can_scroll,
+        // The window manager's title bar is not in the tree, and the close
+        // button of a header bar that the app draws has no mark of its own.
+        closes_window: false,
     }
 }
 

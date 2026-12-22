@@ -384,6 +384,7 @@ pub fn raw_node(f: &AxFacts, depth: u16, window: Rect) -> RawNode {
             && (f.selected.is_some() || (role == ax::R_RADIO_BUTTON && has(ax::A_PRESS))),
         // macOS has no accessibility scroll action; scrolling is real wheel input.
         can_scroll: false,
+        closes_window: subrole == ax::S_CLOSE_BUTTON,
     }
 }
 
@@ -515,6 +516,15 @@ mod tests {
         assert_eq!(e.actions, vec!["expand", "select"]);
         f.disclosing = Some(true);
         assert_eq!(element(&f).states, vec!["expanded", "selected"]);
+    }
+
+    #[test]
+    fn the_windows_own_close_button_has_a_state_word() {
+        let mut f = facts("AXButton");
+        f.subrole = "AXCloseButton".into();
+        assert_eq!(element(&f).states, vec!["closes_window"]);
+        f.subrole = "AXMinimizeButton".into();
+        assert!(element(&f).states.is_empty());
     }
 
     #[test]

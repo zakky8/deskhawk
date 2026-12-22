@@ -291,7 +291,7 @@ fn version_and_help() {
             "deskhawk skill",
             "deskhawk bench",
             "--client NAME",
-            "--changes all|off|SEL",
+            "--changes all|none|SEL",
             "--keep-going",
             "Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;",
             "DESKHAWK_AUDIT_DIR",
@@ -1121,7 +1121,7 @@ no changes since #0
         "{out}"
     );
 
-    // Off lists none and counts them all.
+    // With none, no change is listed and all are counted.
     let (code, out, _) = bed.run(&[
         "--fake",
         "find",
@@ -1129,7 +1129,7 @@ no changes since #0
         "--client",
         "carl",
         "--changes",
-        "off",
+        "none",
     ]);
     assert_eq!(code, 0, "{out}");
     assert!(

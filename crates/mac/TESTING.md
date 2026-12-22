@@ -166,9 +166,6 @@ In the TextEdit document, with `names on`, find refs with `see focused`.
 - Open Format > Font > Show Fonts, read that window, and try `toggle`,
   `select` and `expand` on a checkbox, a list row and a pop-up button there:
   each prints `route=pattern` and `effect=Confirmed` when the control changed.
-- `click <text area> right` opens a context menu. It prints `route=pattern`
-  when the element offers its own show-menu action, else `route=input`.
-  Press Escape by hand.
 - `invoke <ref>` on a ref from before the Fonts window closed prints
   `effect=Failed ... error=Some(StaleRef)`.
 
@@ -181,6 +178,8 @@ seconds after Return.
 
 - `click <text area>` prints `route=input effect=Confirmed` or `NoChange`,
   and the pointer is in the middle of the text area.
+- `click <text area> right` opens a context menu. Press Escape by hand.
+- `click <a button's ref>` moves the pointer there and prints `route=input`.
 - `typeinto <text area> Grüße 123` types exactly that text.
 - `key cmd+a` selects all; `key backspace` empties the document. `key win+a`
   and `key meta+a` do the same as `cmd+a`.
