@@ -6,9 +6,12 @@
 //! - `timeline` is the numbered ring buffer of changes.
 //! - `rank` orders the hits of `find`.
 //! - `keys` parses chords into virtual-key codes.
+//! - `held` keeps a button or keys down for a drag, a hold and a click with
+//!   modifiers, and always lets go.
 //! - `open` decides what the `open` step may open on each system.
 //! - `set` judges a `set` step by the value the control has afterwards.
 
+pub mod held;
 pub mod keys;
 pub mod open;
 pub mod rank;

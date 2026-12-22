@@ -15,6 +15,7 @@ use deskhawk_core::{
     Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status, WaitResult,
     WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
+use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
 use deskhawk_scene::timeline::Timeline;
 
@@ -167,6 +168,8 @@ pub(crate) struct Engine {
     pub timeline: Arc<Timeline>,
     pub signals: Arc<Signals>,
     pub scene: Mutex<Scene>,
+    /// The step that sends real input now has this.
+    pub turn: Turn,
     /// One window list is fetched at a time.
     listing: Mutex<()>,
     /// Windows being read right now: one read of a window at a time.
@@ -206,6 +209,7 @@ impl Engine {
             signals: Arc::clone(&hub.signals),
             hub,
             scene: Mutex::new(Scene::default()),
+            turn: Turn::default(),
             listing: Mutex::new(()),
             reading: Mutex::new(HashSet::new()),
             read_done: Condvar::new(),

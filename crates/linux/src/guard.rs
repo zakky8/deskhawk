@@ -43,6 +43,9 @@ pub struct GuardState {
     /// since `epoch` plus one. 0 means no such input has been seen.
     last_input: AtomicU64,
     events_seen: AtomicU64,
+    /// The keys the person holds down, by key code. Only good for a key
+    /// that was forgotten just before: see [`GuardState::forget_key`].
+    persons_keys: [AtomicBool; 256],
     pause_ms: u64,
     epoch: Instant,
 }
@@ -54,6 +57,7 @@ impl GuardState {
             reason: Mutex::new(None),
             last_input: AtomicU64::new(0),
             events_seen: AtomicU64::new(0),
+            persons_keys: [const { AtomicBool::new(false) }; 256],
             pause_ms,
             epoch: Instant::now(),
         }
@@ -90,7 +94,25 @@ impl GuardState {
 
     /// The person used the mouse or keyboard just now.
     pub fn note_user_input(&self) {
-        self.last_input.store(self.now_ms(), Ordering::Relaxed);
+        self.last_input.store(self.now_ms(), Ordering::Release);
+    }
+
+    /// The person pressed or let go of this key. Said before
+    /// [`GuardState::note_user_input`]: a step that ends because of the
+    /// person must find it.
+    pub fn note_key(&self, code: u8, down: bool) {
+        self.persons_keys[usize::from(code)].store(down, Ordering::SeqCst);
+    }
+
+    /// From now on, [`GuardState::persons_key`] tells about this key.
+    pub fn forget_key(&self, code: u8) {
+        self.note_key(code, false);
+    }
+
+    /// Has the person pressed this key since [`GuardState::forget_key`],
+    /// and not let go?
+    pub fn persons_key(&self, code: u8) -> bool {
+        self.persons_keys[usize::from(code)].load(Ordering::SeqCst)
     }
 
     /// An input event was shown to the guard, whoever sent it. A number
@@ -104,7 +126,7 @@ impl GuardState {
     }
 
     fn idle_ms(&self) -> Option<u64> {
-        match self.last_input.load(Ordering::Relaxed) {
+        match self.last_input.load(Ordering::Acquire) {
             0 => None,
             last => Some(self.now_ms().saturating_sub(last)),
         }
@@ -246,6 +268,19 @@ pub fn grab_masks(base: u16, caps: u16, num: u16) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_the_persons_from_its_press_to_its_release() {
+        let g = GuardState::new(100);
+        g.note_key(38, true);
+        assert!(g.persons_key(38) && !g.persons_key(39));
+        g.note_key(38, false);
+        assert!(!g.persons_key(38));
+        // Down from before counts for nothing once it is forgotten.
+        g.note_key(38, true);
+        g.forget_key(38);
+        assert!(!g.persons_key(38));
+    }
 
     #[test]
     fn the_first_stop_reason_is_kept() {

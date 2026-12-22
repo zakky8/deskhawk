@@ -5,7 +5,8 @@
 //! against the names and signatures here. The work is done in the modules:
 //! `plan` (which events to send), `send` (mouse and keyboard), `shell`
 //! (`open`), `clip` (clipboard) and `guard`. Chords are parsed by
-//! `deskhawk_scene::keys`.
+//! `deskhawk_scene::keys`; what a drag and a hold do on the way is in
+//! `deskhawk_scene::held`.
 //!
 //! All points are physical screen pixels on the virtual desktop.
 //!
@@ -13,12 +14,17 @@
 //! the operating system returns `Unsupported`; [`parse_chord`] works anywhere.
 //!
 //! Nothing here consults the [`Guard`] before sending input: the caller asks
-//! [`Guard::wait_clear`] first. Nothing here writes to stdout.
+//! [`Guard::wait_clear`] first, and gives [`drag`] and [`hold`] the question
+//! to ask on the way. Nothing here writes to stdout.
 
 // Off Windows only the pure parts are used; the rest waits for its backend.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use std::time::Duration;
+
+use deskhawk_core::Bounds;
 pub use deskhawk_core::{Error, ErrorCode, MouseButton, Result};
+use deskhawk_scene::held::{Cut, Point, Way};
 use deskhawk_scene::keys;
 pub use deskhawk_scene::keys::Key;
 pub use plan::{Scrolled, Typed};
@@ -65,8 +71,10 @@ pub fn ensure_dpi_aware() {
     send::ensure_dpi_aware();
 }
 
-/// Move the pointer. Fails with `Invalid` when the point is on no screen and
-/// with `Os` when the pointer does not arrive (something else is moving it).
+/// Move the pointer. Fails with `Invalid` when the point is on no screen,
+/// with `Refused` while a mouse button is down, as every function here that
+/// moves it, and with `Os` when the pointer does not arrive (something else
+/// is moving it).
 pub fn move_to(x: i32, y: i32) -> Result<()> {
     #[cfg(windows)]
     return send::move_to(x, y);
@@ -85,6 +93,71 @@ pub fn click_at(x: i32, y: i32, button: MouseButton, count: u8) -> Result<()> {
     {
         let _ = (x, y, button, count);
         unsupported("click_at")
+    }
+}
+
+/// [`click_at`] with these modifiers down around the clicks. One the person
+/// holds down already is neither pressed nor let go. `NoAccess`, as for
+/// [`drag`] and [`hold`], where the release would not arrive.
+pub fn click_with(x: i32, y: i32, button: MouseButton, count: u8, with: &[Key]) -> Result<()> {
+    #[cfg(windows)]
+    return send::click_with(x, y, button, count, with);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, button, count, with);
+        unsupported("click_with")
+    }
+}
+
+/// Rest the pointer on a point. It comes from `beside`, a point next to it,
+/// so that the app sees it move even if it was there already.
+pub fn hover(at: Point, beside: Point) -> Result<()> {
+    #[cfg(windows)]
+    return send::hover(at, beside);
+    #[cfg(not(windows))]
+    {
+        let _ = (at, beside);
+        unsupported("hover")
+    }
+}
+
+/// Drag along the way: press at its start, move in small steps, let go at
+/// its end. `clear` (no stop, the person is not using the PC) and `bounds`
+/// are asked right before the press and every move, `begins` right before the
+/// press and `lands` right before the end. When one says no on the way, or
+/// the time is up, the button is let go where the drag began.
+pub fn drag(
+    way: &Way,
+    button: MouseButton,
+    clear: &dyn Fn() -> Result<()>,
+    bounds: &dyn Bounds,
+    begins: &dyn Fn() -> Result<()>,
+    lands: &dyn Fn() -> Result<()>,
+) -> std::result::Result<(), Cut> {
+    #[cfg(windows)]
+    return send::drag(way, button, clear, bounds, begins, lands);
+    #[cfg(not(windows))]
+    {
+        let _ = (way, button, clear, bounds, begins, lands);
+        unsupported("drag").map_err(Cut::before)
+    }
+}
+
+/// Keep a parsed chord down for `time`. `clear` and `bounds` are asked before
+/// it goes down and while it is, `begins` right before; the first no lets go.
+pub fn hold(
+    keys: &[Key],
+    time: Duration,
+    clear: &dyn Fn() -> Result<()>,
+    bounds: &dyn Bounds,
+    begins: &dyn Fn() -> Result<()>,
+) -> std::result::Result<(), Cut> {
+    #[cfg(windows)]
+    return send::hold(keys, time, clear, bounds, begins);
+    #[cfg(not(windows))]
+    {
+        let _ = (keys, time, clear, bounds, begins);
+        unsupported("hold").map_err(Cut::before)
     }
 }
 

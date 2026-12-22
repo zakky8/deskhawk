@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use deskhawk_core::{MouseButton, Rect, Result, WindowInfo};
+use deskhawk_core::{Bounds, MouseButton, Rect, Result, WindowInfo};
+use deskhawk_scene::held::{Cut, Point, Way};
 use deskhawk_scene::scene::RawNode;
 
 use crate::Key;
@@ -112,7 +113,32 @@ pub trait System: Send + Sync {
         "real mouse and keyboard input is not available in this session".to_string()
     }
 
-    fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<()>;
+    /// Click with the modifiers in `with` down, where the person does not
+    /// hold them already.
+    fn click(&self, at: Point, button: MouseButton, count: u8, with: &[Key]) -> Result<()>;
+    /// Rest the pointer on a point; it comes from the one beside it.
+    fn hover(&self, at: Point, beside: Point) -> Result<()>;
+    /// Is a mouse button down now, whoever pressed it?
+    fn button_down(&self) -> Result<bool>;
+    /// `deskhawk_scene::held::drag` with this system's mouse.
+    fn drag(
+        &self,
+        way: &Way,
+        button: MouseButton,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+        lands: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut>;
+    /// `deskhawk_scene::held::hold` with this system's keyboard.
+    fn hold(
+        &self,
+        keys: &[Key],
+        time: Duration,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut>;
     fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()>;
     fn type_text(&self, text: &str) -> Result<()>;
     fn press(&self, keys: &[Key]) -> Result<()>;

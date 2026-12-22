@@ -8,21 +8,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- The close button of a window's own title bar has the state word `closes_window` and comes after the other matches in `find`. `invoke` and `click` on it are refused, because it closes the whole window; `key alt+f4` (on macOS `cmd+w`, or `cmd+shift+w` in an app with tabs) does that on purpose. Windows and macOS; on Linux nothing marks that button.
+- The close button of a window's own title bar has the state word `closes_window` and comes after the other matches in `find`. `invoke`, `click` and `drag` on it are refused, because it closes the whole window; `key alt+f4` (on macOS `cmd+w`, or `cmd+shift+w` in an app with tabs) does that on purpose. Windows and macOS; on Linux nothing marks that button.
 - `--changes none` lists no changes and only counts them, the same as `--changes off`.
+- `hover <ref | X,Y>` rests the pointer on a control or a point and lists what that brought up, on Windows also a tooltip or menu that is a window of its own.
+- `drag <ref | X,Y> to <ref | X,Y> [via X,Y]... [--right]` presses, moves in small steps and lets go. Under an app limit its whole way is checked, before it starts and before every move. One that ends early lets go where it began. On Windows it is refused when it starts or ends on a window of a program that runs as administrator, because the button would not come up there.
+- `hold <chord> <ms>` keeps a key or chord down for 10 to 10,000 ms, and `click ... --with ctrl+shift` holds modifiers during a click. A modifier the person holds down already is left alone.
+- What these steps press comes up again however they end: an error, a stop, the person's input, the time limit and a fault included. See "Keys and buttons that are held down" in `docs/safety.md`.
+- On Wayland, where a program cannot send input, the new steps are refused as `unsupported`. The loops all systems share and the macOS and Linux backends have automatic tests with a pretend mouse and keyboard. The Windows engine's own part is covered mainly by tests with the real ones, and those have not been run yet.
 
 ### Changed
 
 - `click <ref>` is always a real mouse click. A left click used to run the control's own action when it had one, and that moves the keyboard focus on a web page where a click may not. So a click on a ref now moves the pointer and needs the control uncovered, and it is refused with `paused` while the person uses the mouse or keyboard. `invoke` and `select` run the control's own action as before. On macOS a right click no longer uses the app's "show menu" action. On Wayland, where the mouse cannot be used, one left click still runs the control's own action.
+- A click at a point on a window's own close button is refused like one on its ref. Windows and macOS; on macOS only when the window could be read.
+- Real input goes out for one step at a time. When the calls of two agents overlap, a step waits up to three seconds for the other one and is then refused. Before, their input could mix.
+- Under an app limit a step with real input is checked again right before the input goes out. It can wait for the person and for its turn first, and windows move in that time.
+- `click` and a turn of the wheel are refused while the person holds a mouse button down, also when they keep the mouse still.
+- For programs that use the crates: `Step` has three new variants and `Step::Click` a new field, `with`. An engine host of an older version ignores `with` and clicks without the modifiers, so start the host again after an update.
 
 ### Fixed
 
+- A step that names no ref (`key`, `type`, and `click` or `scroll` at a point) is refused when another window came to the front, or to that point, while it waited for the person or for its turn. It used to act on whatever was there after the wait, also on a window the person had just changed to. The new steps are refused in the same way.
+- `type --into` is refused when another window came to the front while the engine read the field's window, which can take 1.5 seconds. The other window used to get the whole text, and the reply showed no error.
 - `set` is `confirmed` only when the field then holds the wanted text. It used to be `confirmed` when anything else in the window changed. Otherwise the reply names the value the field has, with a hint for a combo box.
 - `set` is not `confirmed` when a field of one line put the lines of the text together. A number that reads back with the digits a float adds to it (`0.3` as `0.30000001192092896`) is; one that lost digits is not.
 - The reply to `set` never quotes the value of a password field, also when it could be read back.
-- Windows: `invoke` and `click` on a button in a top corner are refused when the window is too busy to say whether that is its close button. It used to go through and could close the window. `invoke` on a button of a standard title bar, which is known by its id, is not asked about.
-- Windows: a click or a turn of the wheel on a ref is refused when another window, also a dialog of the same app, came over the control after the step took aim.
+- Windows: `invoke` and `click` on a button in a top corner are refused when the window is too busy to say whether that is its close button. It used to go through and could close the window. `invoke` on a button of a standard title bar, which is known by its id, is not asked about. A `drag` from or to such a button is refused in the same way, and so is a click or an end of a drag at a point or a picture item near a top corner.
+- A click or a turn of the wheel on a ref is refused when another window, also a dialog of the same app, came over the control after the step took aim. The same holds for `hover` and for both ends of a `drag`.
 - macOS: the refusal on a window's close button also names `cmd+shift+w`, because `cmd+w` closes only a tab in an app with tabs.
+- Windows: `click` and `type --into` on a picture item that lies on a window's own close button are refused like a click at that point.
+- `key` in a password field, and a click or a turn of the wheel where no window is, are `unverified`. They used to be `no_change`, although the engine cannot see that there.
 - Under an app limit, a window that was inside the limit and has closed is reported as gone, and its refs as `stale_ref`, instead of `out_of_scope`. Windows of other apps answer as before.
 - `wait element`, `wait text` and the same `wait-for` steps, with no `--window`, also look at the windows that own the focused one. They used to time out when the focus was in a dialog or a bubble and the control was in the main window. Windows only.
 - When such a wait on the focused window runs out of time, the reply says that it looked there and how to look further. A `wait-for` step that runs out of time no longer says that the app did not answer.

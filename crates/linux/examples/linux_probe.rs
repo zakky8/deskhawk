@@ -294,6 +294,7 @@ fn run(desktop: Arc<dyn Desktop>, args: &Args) -> Result<(), String> {
                         target: Target::Ref(target),
                         button: MouseButton::Left,
                         count: 1,
+                        with: String::new(),
                     }],
                     true,
                 ),

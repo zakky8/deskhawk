@@ -60,9 +60,10 @@ Usage:
       Search controls by text, in every window unless --window is given.
   deskhawk act STEP [then STEP]... [--keep-going]
       Run up to 32 steps and print what each one changed. Steps:
-        click <ref | X,Y> [--right | --middle] [--double | --triple]
+        click <ref | X,Y> [--right | --middle] [--double | --triple] [--with ctrl+shift]
+        hover <ref | X,Y>     drag <ref | X,Y> to <ref | X,Y> [via X,Y]... [--right]
         invoke <ref>          set <ref> <text>        type <text> [--into <ref>]
-        key <chord>           scroll <ref | X,Y> <dy> [<dx>]
+        key <chord>           hold <chord> <ms>       scroll <ref | X,Y> <dy> [<dx>]
         toggle <ref> [on | off]   select <ref>   expand <ref>   collapse <ref>
         focus <window>        open <target>           wait <ms>
         wait-for <condition> [--timeout MS]

@@ -622,6 +622,14 @@ impl FakeDesktop {
                 "none",
                 Err(Error::refused("the fake desktop takes refs only")),
             ),
+            // The pilot's tools have no such steps.
+            Step::Hover { .. } | Step::Drag { .. } | Step::Hold { .. } => (
+                "pointer".to_string(),
+                "none",
+                Err(Error::unsupported(
+                    "the fake desktop has no hover, drag or hold",
+                )),
+            ),
             Step::Set { target, text } => {
                 let mut inner = self.lock();
                 inner.acted_refs.push(target.clone());

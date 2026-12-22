@@ -68,6 +68,10 @@ pub struct Guard {
     /// Milliseconds since `epoch` of the person's last input, plus one; 0 is never.
     last_user_input: AtomicU64,
     events_seen: AtomicU64,
+    /// The keys the person holds down, by key code. A key-up can be missed
+    /// while the tap is off, so it is only good for a key that was forgotten
+    /// just before: see [`Guard::forget_key`].
+    persons_keys: [AtomicBool; 128],
     stopped: AtomicBool,
     reason: Mutex<Option<String>>,
     watch: Mutex<Watch>,
@@ -89,6 +93,7 @@ impl Guard {
             epoch: Instant::now(),
             last_user_input: AtomicU64::new(0),
             events_seen: AtomicU64::new(0),
+            persons_keys: [const { AtomicBool::new(false) }; 128],
             stopped: AtomicBool::new(false),
             reason: Mutex::new(None),
             watch: Mutex::new(Watch::NotWanted),
@@ -129,6 +134,16 @@ impl Guard {
             return;
         }
         self.events_seen.fetch_add(1, Ordering::Relaxed);
+        // The key first: a step that ends because of the person must find it.
+        match ev.kind {
+            TapKind::KeyDown => self.note_key(ev.keycode, true),
+            TapKind::KeyUp => self.note_key(ev.keycode, false),
+            TapKind::FlagsChanged => {
+                let flag = keycodes::flag_of(ev.keycode);
+                self.note_key(ev.keycode, ev.flags & flag != 0);
+            }
+            TapKind::Pointer => {}
+        }
         if let Some((code, flags)) = self.hotkey {
             if ev.kind == TapKind::KeyDown
                 && ev.keycode == code
@@ -138,8 +153,27 @@ impl Guard {
             }
         }
         if self.watch_input {
-            self.last_user_input.store(self.now_ms(), Ordering::Relaxed);
+            self.last_user_input.store(self.now_ms(), Ordering::Release);
         }
+    }
+
+    fn note_key(&self, code: u16, down: bool) {
+        if let Some(key) = self.persons_keys.get(usize::from(code)) {
+            key.store(down, Ordering::SeqCst);
+        }
+    }
+
+    /// From now on, [`Guard::persons_key`] tells about this key.
+    pub fn forget_key(&self, code: u16) {
+        self.note_key(code, false);
+    }
+
+    /// Has the person pressed this key since [`Guard::forget_key`], and not
+    /// let go?
+    pub fn persons_key(&self, code: u16) -> bool {
+        self.persons_keys
+            .get(usize::from(code))
+            .is_some_and(|key| key.load(Ordering::SeqCst))
     }
 
     pub fn stopped(&self) -> bool {
@@ -165,7 +199,7 @@ impl Guard {
     }
 
     fn idle_ms(&self) -> Option<u64> {
-        match self.last_user_input.load(Ordering::Relaxed) {
+        match self.last_user_input.load(Ordering::Acquire) {
             0 => None,
             at => Some(self.now_ms().saturating_sub(at)),
         }
@@ -309,6 +343,40 @@ mod tests {
         // Flags outside the four modifiers (caps lock, for one) do not matter.
         g.on_event(&key(X, CHORD | 0x1_0000));
         assert!(g.stopped());
+    }
+
+    #[test]
+    fn a_key_is_the_persons_from_its_press_to_its_release() {
+        const SHIFT: u16 = keycodes::KC_SHIFT;
+        let g = guard();
+        let up = |code| TapEvent {
+            kind: TapKind::KeyUp,
+            ..key(code, 0)
+        };
+        let modifier = |flags| TapEvent {
+            kind: TapKind::FlagsChanged,
+            ..key(SHIFT, flags)
+        };
+        assert!(!g.persons_key(X) && !g.persons_key(SHIFT));
+        g.on_event(&key(X, 0));
+        g.on_event(&modifier(FLAG_SHIFT));
+        assert!(g.persons_key(X) && g.persons_key(SHIFT));
+        g.on_event(&up(X));
+        g.on_event(&modifier(0));
+        assert!(!g.persons_key(X) && !g.persons_key(SHIFT));
+        // Down from before counts for nothing once it is forgotten.
+        g.on_event(&key(X, 0));
+        g.forget_key(X);
+        assert!(!g.persons_key(X));
+        // The engine's own key is not the person's.
+        g.on_event(&TapEvent {
+            user_data: INPUT_TAG,
+            ..key(X, 0)
+        });
+        assert!(!g.persons_key(X));
+        // A code that is no key is no trouble.
+        g.on_event(&key(60_000, 0));
+        assert!(!g.persons_key(60_000));
     }
 
     #[test]

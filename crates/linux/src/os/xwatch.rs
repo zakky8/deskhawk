@@ -205,13 +205,18 @@ struct State {
 }
 
 impl State {
-    fn input(&self, hub: &Hub, source: u16) {
+    /// An input event from this device. `key` is the key it is about, and
+    /// whether that went down.
+    fn input(&self, hub: &Hub, source: u16, key: Option<(u32, bool)>) {
         hub.guard.note_event();
         let ours = self
             .xtest
             .as_ref()
             .is_some_and(|xtest| xtest.contains(&source));
         if !ours {
+            if let Some((Ok(code), down)) = key.map(|(code, down)| (u8::try_from(code), down)) {
+                hub.guard.note_key(code, down);
+            }
             hub.guard.note_user_input();
         }
     }
@@ -230,12 +235,11 @@ fn run(conn: RustConnection, hub: Arc<Hub>, mut state: State, done: mpsc::Sender
             Event::KeyPress(k) if Some(k.detail) == state.stop_code => {
                 hub.guard.stop(STOP_KEY_REASON)
             }
-            Event::XinputRawKeyPress(e) | Event::XinputRawKeyRelease(e) => {
-                state.input(&hub, e.sourceid)
-            }
+            Event::XinputRawKeyPress(e) => state.input(&hub, e.sourceid, Some((e.detail, true))),
+            Event::XinputRawKeyRelease(e) => state.input(&hub, e.sourceid, Some((e.detail, false))),
             Event::XinputRawButtonPress(e)
             | Event::XinputRawButtonRelease(e)
-            | Event::XinputRawMotion(e) => state.input(&hub, e.sourceid),
+            | Event::XinputRawMotion(e) => state.input(&hub, e.sourceid, None),
             Event::XinputHierarchy(_) if state.xtest.is_some() => {
                 if let Some(now) = xtest_devices(&conn) {
                     state.xtest = Some(now);

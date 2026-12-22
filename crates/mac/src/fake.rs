@@ -8,9 +8,10 @@ use std::time::Duration;
 use deskhawk_core::{Error, Rect, Result, WindowInfo};
 use deskhawk_scene::scene::RawNode;
 
-use crate::guard::{Guard, Watch};
+use crate::guard::{Guard, TapEvent, Watch};
+use crate::keycodes::MacKey;
 use crate::open::OpenTarget;
-use crate::plan::InputEvent;
+use crate::plan::{self, InputEvent};
 use crate::sys::{EventSink, Handle, PatternOp, Permissions, ReadOut, Shot, Sys};
 
 pub(crate) struct FakeState {
@@ -44,10 +45,33 @@ pub(crate) struct FakeState {
     pub sends: usize,
     /// The guard is stopped once this many `send` calls are done.
     pub stop_after_sends: Option<usize>,
+    /// Something else that happens once this many `send` calls are done.
+    pub after_sends: Option<(usize, Then)>,
+    /// What the person does while the engine reads a window next.
+    pub person_at_read: Option<TapEvent>,
+    /// A window that comes up in the first read after a step has shown an
+    /// element or given it the focus, or when a step asks about the focus.
+    pub up_at_read: Option<(WindowInfo, Vec<RawNode>)>,
+    /// A step has done so.
+    pub in_a_step: bool,
+    /// Keys the person holds down.
+    pub persons_keys: Vec<u16>,
+    /// A mouse button is down before the engine presses one.
+    pub button_before: bool,
+    /// Bringing the first element into view scrolls the second one here.
+    pub into_view: Vec<(i32, i32, Rect)>,
+    /// A window that comes up when the engine asks where an element is, and
+    /// how many times from now it asks until then.
+    pub up_at_place: Option<(usize, WindowInfo, Vec<RawNode>)>,
     /// What the hit test says about every point.
     pub covered: Option<bool>,
     /// What the app says about every window holding the keys.
     pub key_window: Option<bool>,
+    /// A window that comes up while the app is asked that, and how many
+    /// times from now it is asked until then.
+    pub up_at_keys: Option<(usize, WindowInfo, Vec<RawNode>)>,
+    /// The same for the hit test.
+    pub up_at_hit: Option<(usize, WindowInfo, Vec<RawNode>)>,
     /// Screen captures so far.
     pub screen_captures: usize,
     /// The windows captured alone so far.
@@ -58,6 +82,22 @@ pub(crate) struct FakeState {
     /// A capture of one window alone gets a picture of no pixels.
     pub window_empty: bool,
     pub shut: bool,
+}
+
+/// What can happen while a step has a key or a button down.
+pub(crate) enum Then {
+    /// The person uses mouse or keyboard.
+    Person(TapEvent),
+    /// A window comes to the front.
+    Window(WindowInfo, Vec<RawNode>),
+    /// A window that is there already comes to lie over the others.
+    Raise(u64),
+    /// An app reacts: the element with this key gets another name.
+    Rename(u64, i32, &'static str),
+    /// The system does not take this event or any after it.
+    Fail,
+    /// A bug.
+    Panic,
 }
 
 pub(crate) struct FakeSys {
@@ -160,8 +200,18 @@ impl FakeSys {
                 focused_password_first: Vec::new(),
                 sends: 0,
                 stop_after_sends: None,
+                after_sends: None,
+                person_at_read: None,
+                up_at_read: None,
+                in_a_step: false,
+                persons_keys: Vec::new(),
+                button_before: false,
+                into_view: Vec::new(),
+                up_at_place: None,
                 covered: None,
                 key_window: None,
+                up_at_keys: None,
+                up_at_hit: None,
                 screen_captures: 0,
                 window_captures: Vec::new(),
                 window_null: false,
@@ -208,6 +258,11 @@ impl FakeSys {
 }
 
 impl FakeState {
+    /// The events that would let go of what the engine holds down now.
+    pub fn held(&self) -> Vec<InputEvent> {
+        plan::releases(&self.sent, self.sent.len())
+    }
+
     fn add_window(&mut self, mut info: WindowInfo, tree: Vec<RawNode>) {
         if info.focused {
             for w in &mut self.windows {
@@ -248,6 +303,13 @@ impl Sys for FakeSys {
     fn read_window(&self, info: &WindowInfo, _deadline: Duration) -> Result<ReadOut> {
         let mut s = self.lock();
         s.reads += 1;
+        if let (Some(event), Some(guard)) = (s.person_at_read.take(), &s.guard) {
+            guard.on_event(&event);
+        }
+        let in_a_step = s.in_a_step;
+        if let Some((info, tree)) = s.up_at_read.take_if(|_| in_a_step) {
+            s.add_window(info, tree);
+        }
         let nodes = s
             .trees
             .get(&info.id)
@@ -310,24 +372,55 @@ impl Sys for FakeSys {
         Ok(still_running)
     }
 
-    fn scroll_into_view(&self, _handle: &Handle) {}
+    fn scroll_into_view(&self, handle: &Handle) {
+        let Ok(shown) = fake(handle) else { return };
+        let mut s = self.lock();
+        s.in_a_step = true;
+        for (key, moved, rect) in s.into_view.clone() {
+            let window = shown.window;
+            if key == shown.key {
+                if let Ok(n) = s.node_mut(&FakeHandle { window, key: moved }) {
+                    n.rect = rect;
+                }
+            }
+        }
+    }
 
     fn covered(&self, _handle: &Handle, _x: i32, _y: i32) -> Option<bool> {
-        self.lock().covered
+        let mut s = self.lock();
+        match s.up_at_hit.take() {
+            Some((1, info, tree)) => s.add_window(info, tree),
+            Some((n, info, tree)) => s.up_at_hit = Some((n - 1, info, tree)),
+            None => {}
+        }
+        s.covered
     }
 
     fn key_window(&self, _info: &WindowInfo) -> Option<bool> {
-        self.lock().key_window
+        let mut s = self.lock();
+        match s.up_at_keys.take() {
+            Some((1, info, tree)) => s.add_window(info, tree),
+            Some((n, info, tree)) => s.up_at_keys = Some((n - 1, info, tree)),
+            None => {}
+        }
+        s.key_window
     }
 
     fn current_rect(&self, handle: &Handle) -> Result<Rect> {
         let h = fake(handle)?;
-        self.lock().node_mut(h).map(|n| n.rect)
+        let mut s = self.lock();
+        match s.up_at_place.take() {
+            Some((1, info, tree)) => s.add_window(info, tree),
+            Some((n, info, tree)) => s.up_at_place = Some((n - 1, info, tree)),
+            None => {}
+        }
+        s.node_mut(h).map(|n| n.rect)
     }
 
     fn set_focus(&self, handle: &Handle) -> Result<()> {
         let h = fake(handle)?;
         let mut s = self.lock();
+        s.in_a_step = true;
         s.focus_set.push(h.key);
         s.node_mut(h)?.focused = true;
         Ok(())
@@ -335,6 +428,9 @@ impl Sys for FakeSys {
 
     fn focused_is_password(&self) -> Option<bool> {
         let mut s = self.lock();
+        if let Some((info, tree)) = s.up_at_read.take() {
+            s.add_window(info, tree);
+        }
         if s.focused_password_first.is_empty() {
             s.focused_password
         } else {
@@ -363,14 +459,49 @@ impl Sys for FakeSys {
 
     fn send(&self, events: &[InputEvent]) -> Result<()> {
         let mut s = self.lock();
+        if matches!(s.after_sends, Some((n, Then::Fail)) if s.sends >= n) {
+            return Err(Error::os("the system did not make input event 1 of 1"));
+        }
         s.sent.extend_from_slice(events);
         s.sends += 1;
+        if s.after_sends.as_ref().is_some_and(|(n, _)| *n == s.sends) {
+            match s.after_sends.take() {
+                Some((_, Then::Person(event))) => {
+                    if let Some(guard) = &s.guard {
+                        guard.on_event(&event);
+                    }
+                }
+                Some((_, Then::Window(info, tree))) => s.add_window(info, tree),
+                Some((_, Then::Raise(id))) => s.windows.sort_by_key(|w| w.id != id),
+                Some((_, Then::Rename(window, key, name))) => {
+                    s.node_mut(&FakeHandle { window, key })?.name = name.to_string();
+                }
+                Some((_, Then::Panic)) => {
+                    drop(s);
+                    panic!("a bug");
+                }
+                fail => s.after_sends = fail,
+            }
+        }
         if s.stop_after_sends == Some(s.sends) {
             if let Some(guard) = &s.guard {
                 guard.stop("the stop key was pressed");
             }
         }
         Ok(())
+    }
+
+    fn key_down(&self, key: MacKey) -> bool {
+        let s = self.lock();
+        s.persons_keys.contains(&key.code)
+            || s.held()
+                .iter()
+                .any(|e| matches!(e, InputEvent::Key { code, .. } if *code == key.code))
+    }
+
+    fn button_down(&self) -> bool {
+        let s = self.lock();
+        s.button_before || s.held().iter().any(|e| matches!(e, InputEvent::Up { .. }))
     }
 
     fn open(&self, target: &OpenTarget) -> Result<()> {

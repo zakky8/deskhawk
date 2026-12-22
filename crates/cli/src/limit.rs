@@ -27,10 +27,10 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::{
-    listed_owners, Change, ChangeKind, Desktop, Effect, ElementColors, Error, ErrorCode, FindHit,
-    Look, LookTarget, MarkedLook, MouseButton, Query, Result, RunState, Scope, SeeOptions,
-    Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo, WindowSel,
-    MAX_STEPS, MAX_WAIT_MS,
+    drag_echo, listed_owners, Bounds, Change, ChangeKind, Desktop, Effect, ElementColors, Error,
+    ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton, Query, Result, RunState, Scope,
+    SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo,
+    WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
 
@@ -793,14 +793,16 @@ impl Seen {
 /// With no limit, every call goes to the engine unchanged. With a limit,
 /// windows of other apps are left out of every list and refused as targets
 /// with `out_of_scope`, and the steps of an `act` are checked one at a time
-/// as each is about to run. The methods of [`Desktop`] leave the changes of
-/// other windows out too; the `_raw` methods keep them for a caller that
-/// counts what it leaves out.
+/// as each is about to run. A step with real input is checked again right
+/// before its input goes out, and a `drag` or a `hold`, which keeps something
+/// down for a while, again and again until it ends. The methods of
+/// [`Desktop`] leave the changes of other windows out too; the `_raw` methods
+/// keep them for a caller that counts what it leaves out.
 pub struct Limited {
     inner: Arc<dyn Desktop>,
     store: Arc<LimitStore>,
-    /// Ask the system which window is at a point, instead of reading it off
-    /// the window list. Off for the fake desktop.
+    /// Ask the system which window is at a point or in front, instead of
+    /// reading it off the window list. Off for the fake desktop.
     system_points: bool,
     seen: Mutex<Seen>,
 }
@@ -967,18 +969,19 @@ impl Limited {
     fn window_at(&self, list: &[WindowInfo], x: i32, y: i32) -> Option<WindowInfo> {
         #[cfg(windows)]
         if self.system_points {
-            let (root, owner) = crate::pipe::window_at(x, y);
-            return [root, owner]
-                .into_iter()
-                .filter(|id| *id != 0)
-                .find_map(|id| list.iter().find(|w| w.id == id))
-                .cloned();
+            return listed(list, crate::pipe::window_at(x, y)).cloned();
         }
         #[cfg(not(windows))]
         let _ = self.system_points;
         list.iter()
             .find(|w| !w.minimized && w.rect.contains(x, y))
             .cloned()
+    }
+
+    /// Is this screen point on a window inside the limit?
+    fn point_allowed(&self, allowed: &Allowed, list: &[WindowInfo], (x, y): (i32, i32)) -> bool {
+        self.window_at(list, x, y)
+            .is_some_and(|w| allowed.allows(&w.app))
     }
 
     /// The step to run when it is inside the limit; selectors are replaced by
@@ -996,6 +999,9 @@ impl Limited {
                 target: Target::Ref(r),
                 ..
             }
+            | Step::Hover {
+                target: Target::Ref(r),
+            }
             | Step::Scroll {
                 target: Target::Ref(r),
                 ..
@@ -1008,21 +1014,46 @@ impl Limited {
             | Step::Type { into: Some(r), .. } => self.window_of(allowed, r).map(|_| step.clone()),
             Step::Click {
                 target: Target::Point { x, y },
+                with,
                 ..
+            } => {
+                let list = self.list()?;
+                // The modifiers go to the window that has the keyboard.
+                inside(
+                    self.point_allowed(allowed, &list, (*x, *y))
+                        && (with.is_empty() || focus_allowed(allowed, &list)),
+                )
+            }
+            Step::Hover {
+                target: Target::Point { x, y },
             }
             | Step::Scroll {
                 target: Target::Point { x, y },
                 ..
             } => {
                 let list = self.list()?;
+                inside(self.point_allowed(allowed, &list, (*x, *y)))
+            }
+            Step::Drag { from, to, via, .. } => {
+                let mut points = via.clone();
+                for end in [from, to] {
+                    match end {
+                        Target::Ref(r) => {
+                            self.window_of(allowed, r)?;
+                        }
+                        Target::Point { x, y } => points.push((*x, *y)),
+                    }
+                }
+                let list = self.list()?;
                 inside(
-                    self.window_at(&list, *x, *y)
-                        .is_some_and(|w| allowed.allows(&w.app)),
+                    points
+                        .iter()
+                        .all(|point| self.point_allowed(allowed, &list, *point)),
                 )
             }
-            Step::Type { into: None, .. } | Step::Key { .. } => {
+            Step::Type { into: None, .. } | Step::Key { .. } | Step::Hold { .. } => {
                 let list = self.list()?;
-                inside(list.iter().any(|w| w.focused && allowed.allows(&w.app)))
+                inside(focus_allowed(allowed, &list))
             }
             Step::Focus { window } => self.pick(allowed, window).map(|w| Step::Focus {
                 window: WindowSel::Id(w.id),
@@ -1131,6 +1162,7 @@ impl Limited {
             } else {
                 match self.check_step(&allowed, step) {
                     Ok(Step::WaitFor { until, timeout_ms }) => self.wait_for(&until, timeout_ms),
+                    Ok(checked) if sends_input(&checked) => self.run_within(&checked),
                     Ok(checked) => self.run_one(&checked),
                     Err(e) => StepResult {
                         index,
@@ -1177,6 +1209,28 @@ impl Limited {
                 changes: Vec::new(),
                 ms: 0.0,
             },
+        }
+    }
+
+    fn still_inside(&self, inside: impl Fn(&Allowed, &[WindowInfo]) -> bool) -> Result<()> {
+        let allowed = self.allowed();
+        if !allowed.is_limited() || inside(&allowed, &self.list()?) {
+            Ok(())
+        } else {
+            Err(allowed.error())
+        }
+    }
+
+    /// One step with real input. It can wait for seconds, for the person and
+    /// for its turn, so the engine asks this limit again right before the
+    /// input goes out, and until it ends when it keeps something down.
+    fn run_within(&self, step: &Step) -> StepResult {
+        match self.inner.act_within(step, self) {
+            Ok(result) => {
+                self.note_changes(&result.changes);
+                result
+            }
+            Err(e) => not_run(0, step, e.code, e.message),
         }
     }
 
@@ -1434,6 +1488,58 @@ fn holds(outer: &deskhawk_core::Rect, inner: &deskhawk_core::Rect) -> bool {
         && end(inner.y, inner.h) <= end(outer.y, outer.h)
 }
 
+/// Does a window inside the limit have the keyboard?
+fn focus_allowed(allowed: &Allowed, list: &[WindowInfo]) -> bool {
+    list.iter().any(|w| w.focused && allowed.allows(&w.app))
+}
+
+/// The one of a window and the top of its owner chain that is in the list,
+/// the window first: a popup that is not listed counts as its owner.
+#[cfg(any(windows, test))]
+fn listed(list: &[WindowInfo], (root, owner): (u64, u64)) -> Option<&WindowInfo> {
+    [root, owner]
+        .into_iter()
+        .filter(|id| *id != 0)
+        .find_map(|id| list.iter().find(|w| w.id == id))
+}
+
+/// Does this step send real mouse or keyboard input?
+fn sends_input(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Click { .. }
+            | Step::Hover { .. }
+            | Step::Drag { .. }
+            | Step::Scroll { .. }
+            | Step::Type { .. }
+            | Step::Key { .. }
+            | Step::Hold { .. }
+    )
+}
+
+/// The limit as it is at each question, against the windows as they are.
+impl Bounds for Limited {
+    fn points(&self, points: &[(i32, i32)]) -> Result<()> {
+        self.still_inside(|allowed, list| {
+            points
+                .iter()
+                .all(|point| self.point_allowed(allowed, list, *point))
+        })
+    }
+
+    fn keyboard(&self) -> Result<()> {
+        // As for a point. A step into a control has made sure by then that
+        // its window is in front, or one that belongs to it.
+        #[cfg(windows)]
+        if self.system_points {
+            return self.still_inside(|allowed, list| {
+                listed(list, crate::pipe::window_in_front()).is_some_and(|w| allowed.allows(&w.app))
+            });
+        }
+        self.still_inside(focus_allowed)
+    }
+}
+
 impl Desktop for Limited {
     fn status(&self) -> Status {
         self.inner.status()
@@ -1562,6 +1668,10 @@ impl Desktop for Limited {
     fn stop(&self, reason: &str) {
         self.inner.stop(reason)
     }
+
+    fn end_input(&self, most: Duration) {
+        self.inner.end_input(most)
+    }
 }
 
 /// The result of a step that was refused before the engine saw it.
@@ -1592,6 +1702,7 @@ fn echo(step: &Step) -> String {
             target,
             button,
             count,
+            with,
         } => {
             let mut s = format!("click {}", at(target));
             match button {
@@ -1602,8 +1713,19 @@ fn echo(step: &Step) -> String {
             if *count != 1 {
                 s.push_str(&format!(" x{count}"));
             }
+            if !with.is_empty() {
+                s.push_str(&format!(" with {}", clip(with)));
+            }
             s
         }
+        Step::Hover { target } => format!("hover {}", at(target)),
+        Step::Drag {
+            from,
+            to,
+            via,
+            button,
+        } => drag_echo(&at(from), &at(to), via, *button),
+        Step::Hold { chord, ms } => format!("hold {} {ms}ms", clip(chord)),
         Step::Invoke { target } => format!("invoke {}", clip(target)),
         Step::Set { target, text } => format!("set {} {}", clip(target), hidden(text)),
         Step::Type { text, into } => match into {

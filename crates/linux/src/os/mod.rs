@@ -33,7 +33,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use deskhawk_core::{Error, ErrorCode, MouseButton, Rect, Result, WindowInfo};
+use deskhawk_core::{Bounds, Error, ErrorCode, MouseButton, Rect, Result, WindowInfo};
+use deskhawk_scene::held::{Cut, Point, Way};
 
 use self::bus::{A11y, Args, Call, ObjectRef, Speed};
 use self::events::Events;
@@ -702,8 +703,43 @@ impl System for LinuxSystem {
         }
     }
 
-    fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<()> {
-        self.input()?.click(x, y, button, count, &|| self.go_on())
+    fn click(&self, at: Point, button: MouseButton, count: u8, with: &[Key]) -> Result<()> {
+        let guard = &self.hub.guard;
+        self.input()?
+            .click(at, button, count, with, guard, &|| self.go_on())
+    }
+
+    fn hover(&self, at: Point, beside: Point) -> Result<()> {
+        self.input()?.hover(at, beside, &|| self.go_on())
+    }
+
+    fn button_down(&self) -> Result<bool> {
+        self.input()?.a_button_is_down()
+    }
+
+    fn drag(
+        &self,
+        way: &Way,
+        button: MouseButton,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+        lands: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut> {
+        let x = self.input().map_err(Cut::before)?;
+        x.drag(way, button, clear, bounds, begins, lands)
+    }
+
+    fn hold(
+        &self,
+        keys: &[Key],
+        time: Duration,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut> {
+        let x = self.input().map_err(Cut::before)?;
+        x.hold(keys, time, &self.hub.guard, clear, bounds, begins)
     }
 
     fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()> {

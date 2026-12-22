@@ -5,13 +5,18 @@
 //! the same code that runs over AT-SPI and X11.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    ChangeKind, Desktop, Effect, Error, ErrorCode, LookTarget, MouseButton, Query, Rect, Result,
-    RunState, Scope, SeeOptions, Step, Target, WaitUntil, WindowInfo, WindowSel,
+    Bounds, ChangeKind, Desktop, Effect, Error, ErrorCode, LookTarget, MouseButton, Query, Rect,
+    Result, RunState, Scope, SeeOptions, Step, StepResult, Target, WaitUntil, WindowInfo,
+    WindowSel,
 };
+use deskhawk_scene::held::{self, Cut, Keyboard, Mouse, Point, RealTime, Way};
+use deskhawk_scene::keys::{VK_CONTROL, VK_SHIFT};
 use deskhawk_scene::scene::RawNode;
 
 use crate::engine::Hub;
@@ -46,6 +51,44 @@ struct State {
     list_error: Option<Error>,
     /// A window that `open` makes appear.
     open_brings: Option<WindowInfo>,
+    /// Keys the person holds down, as virtual keys.
+    persons_keys: Vec<u16>,
+    /// What happens once `inputs` has this many entries.
+    after: Option<(usize, Then)>,
+    /// The person moves the mouse while the engine reads a window next.
+    person_at_read: bool,
+    /// A window that comes to the front when a step asks about the focus,
+    /// or in the first read after it has asked something of an element. Only
+    /// in the first case does an event say so.
+    up_at_read: Option<WindowInfo>,
+    /// Bringing the first element into view puts the second one here.
+    into_view: Vec<(&'static str, &'static str, Rect)>,
+    /// A window that comes up when the engine asks where an element is, and
+    /// how many times from now it asks until then.
+    up_at_place: Option<(usize, WindowInfo)>,
+    /// A mouse button is down before the engine presses one.
+    button_before: bool,
+}
+
+/// What can happen while a step has a key or a button down.
+enum Then {
+    /// The person moves the mouse.
+    Person,
+    /// The person presses this key.
+    PersonsKey(u16),
+    Stop,
+    /// A window comes to the front.
+    Window(WindowInfo),
+    /// The same, and no event says so.
+    QuietWindow(WindowInfo),
+    /// A window that is there already comes to lie over the others.
+    Raise(u64),
+    /// An app reacts: this element of window 1 gets another value.
+    Change(&'static str),
+    /// The system takes no event any more.
+    Fail,
+    /// A bug.
+    Panic,
 }
 
 struct Fake {
@@ -117,6 +160,65 @@ impl Fake {
         self.state.lock().unwrap()
     }
 
+    /// Take one input event, then let happen what the test asked for.
+    fn input(&self, event: String) -> Result<()> {
+        let mut s = self.state();
+        if matches!(s.after, Some((n, Then::Fail)) if s.inputs.len() >= n) {
+            return Err(Error::os("the X server did not answer"));
+        }
+        s.inputs.push(event);
+        if !matches!(s.after, Some((n, _)) if s.inputs.len() == n) {
+            return Ok(());
+        }
+        match s.after.take() {
+            Some((_, Then::Person)) => self.hub.guard.note_user_input(),
+            Some((_, Then::PersonsKey(vk))) => {
+                self.hub.guard.note_key(vk as u8, true);
+                self.hub.guard.note_user_input();
+            }
+            Some((_, Then::Stop)) => self.hub.guard.stop("the person said stop"),
+            Some((_, Then::Window(info))) => {
+                s.windows.insert(0, info);
+                drop(s);
+                self.hub.windows_dirty();
+            }
+            Some((_, Then::QuietWindow(info))) => s.windows.insert(0, info),
+            Some((_, Then::Raise(id))) => {
+                s.windows.sort_by_key(|w| w.id != id);
+                drop(s);
+                self.hub.windows_dirty();
+            }
+            Some((_, Then::Change(name))) => s.node_mut(1, name).value = Some("new".into()),
+            Some((_, Then::Panic)) => {
+                drop(s);
+                panic!("a bug");
+            }
+            fail => s.after = fail,
+        }
+        Ok(())
+    }
+
+    /// What was sent, less the window that was brought to the front.
+    fn sent(&self) -> Vec<String> {
+        let s = self.state();
+        let kept = s.inputs.iter().filter(|e| !e.starts_with("activate"));
+        kept.cloned().collect()
+    }
+
+    /// The keys and buttons that went down and did not come up.
+    fn held(&self) -> Vec<String> {
+        let mut held: Vec<String> = Vec::new();
+        for event in self.sent() {
+            let words: Vec<&str> = event.split(' ').collect();
+            match words.as_slice() {
+                ["down", what, ..] => held.push(what.to_string()),
+                ["up", what, ..] => held.retain(|h| h != what),
+                _ => {}
+            }
+        }
+        held
+    }
+
     /// Add a window with a tree. Each node's path is its name.
     fn add(&self, info: WindowInfo, nodes: Vec<RawNode>) {
         let mut s = self.state();
@@ -156,6 +258,44 @@ impl State {
     }
 }
 
+/// The mouse button of a drag.
+struct FakeMouse<'a>(&'a Fake, MouseButton);
+
+impl Mouse for FakeMouse<'_> {
+    fn go_to(&self, at: Point) -> Result<()> {
+        self.0.input(format!("go {},{}", at.0, at.1))
+    }
+    fn press(&self, at: Point) -> Result<()> {
+        self.0.input(format!("down {:?} {},{}", self.1, at.0, at.1))
+    }
+    fn drag_to(&self, at: Point) -> Result<()> {
+        self.0.input(format!("to {},{}", at.0, at.1))
+    }
+    fn release(&self, at: Point) -> Result<()> {
+        self.0.input(format!("up {:?} {},{}", self.1, at.0, at.1))
+    }
+}
+
+/// The keyboard, key by key. The code of a key is its virtual key.
+struct FakeBoard<'a>(&'a Fake);
+
+impl Keyboard for FakeBoard<'_> {
+    type Key = Key;
+    fn is_down(&self, key: Key) -> bool {
+        self.0.state().persons_keys.contains(&key.vk)
+    }
+    fn press(&self, key: Key) -> Result<()> {
+        self.0.hub.guard.forget_key(key.vk as u8);
+        self.0.input(format!("down key{}", key.vk))
+    }
+    fn release(&self, key: Key) -> Result<()> {
+        self.0.input(format!("up key{}", key.vk))
+    }
+    fn persons(&self, key: Key) -> bool {
+        self.0.hub.guard.persons_key(key.vk as u8)
+    }
+}
+
 impl System for Fake {
     fn caps(&self) -> Caps {
         self.state().caps
@@ -172,6 +312,13 @@ impl System for Fake {
     fn read_window(&self, id: u64, _deadline: Duration) -> Result<ReadOut> {
         let mut s = self.state();
         s.reads += 1;
+        if std::mem::take(&mut s.person_at_read) {
+            self.hub.guard.note_user_input();
+        }
+        let in_a_step = !s.ops.is_empty();
+        if let Some(info) = s.up_at_read.take_if(|_| in_a_step) {
+            s.windows.insert(0, info);
+        }
         if let Some(e) = &s.read_error {
             return Err(e.clone());
         }
@@ -193,11 +340,26 @@ impl System for Fake {
     fn element_op(&self, handle: &Handle, op: &ElementOp) -> Result<()> {
         let mut s = self.state();
         s.ops.push((handle.path.clone(), op.clone()));
+        if *op == ElementOp::IntoView {
+            for (shown, moved, rect) in s.into_view.clone() {
+                if handle.path.ends_with(&format!("/{shown}")) {
+                    s.node_mut(1, moved).rect = rect;
+                }
+            }
+        }
         (self.on_op)(&mut s, &handle.path, op)
     }
 
     fn element_rect(&self, window: u64, handle: &Handle) -> Result<Rect> {
-        let s = self.state();
+        let mut s = self.state();
+        match s.up_at_place.take() {
+            Some((1, info)) => {
+                s.windows.insert(0, info);
+                self.hub.windows_dirty();
+            }
+            Some((n, info)) => s.up_at_place = Some((n - 1, info)),
+            None => {}
+        }
         let at = s
             .paths
             .get(&window)
@@ -207,7 +369,14 @@ impl System for Fake {
     }
 
     fn focus_is_password(&self) -> Option<bool> {
-        self.state().focus_password
+        let mut s = self.state();
+        let hidden = s.focus_password;
+        if let Some(info) = s.up_at_read.take() {
+            s.windows.insert(0, info);
+            drop(s);
+            self.hub.windows_dirty();
+        }
+        hidden
     }
 
     fn activate(&self, id: u64) -> Result<()> {
@@ -221,6 +390,8 @@ impl System for Fake {
         for w in &mut s.windows {
             w.focused = w.id == id;
         }
+        // The list goes from front to back.
+        s.windows.sort_by_key(|w| w.id != id);
         drop(s);
         self.hub.windows_dirty();
         Ok(())
@@ -230,11 +401,47 @@ impl System for Fake {
         crate::session::no_input_reason(crate::session::SessionKind::Wayland).to_string()
     }
 
-    fn click(&self, x: i32, y: i32, button: MouseButton, count: u8) -> Result<()> {
-        self.state()
-            .inputs
-            .push(format!("click {x},{y} {button:?} x{count}"));
-        Ok(())
+    fn click(&self, (x, y): Point, button: MouseButton, count: u8, with: &[Key]) -> Result<()> {
+        held::with_modifiers(&FakeBoard(self), with, &RealTime::new(), || {
+            self.input(format!("click {x},{y} {button:?} x{count}"))
+        })
+    }
+
+    fn hover(&self, at: Point, beside: Point) -> Result<()> {
+        self.input(format!(
+            "hover {},{} from {},{}",
+            at.0, at.1, beside.0, beside.1
+        ))
+    }
+
+    fn button_down(&self) -> Result<bool> {
+        Ok(self.state().button_before)
+    }
+
+    fn drag(
+        &self,
+        way: &Way,
+        button: MouseButton,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+        lands: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut> {
+        let mouse = FakeMouse(self, button);
+        let time = RealTime::new();
+        held::drag(&mouse, way, &time, clear, bounds, begins, lands)
+    }
+
+    fn hold(
+        &self,
+        keys: &[Key],
+        time: Duration,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut> {
+        let clock = RealTime::new();
+        held::hold(&FakeBoard(self), keys, time, &clock, clear, bounds, begins)
     }
 
     fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()> {
@@ -471,6 +678,7 @@ fn a_click_on_a_ref_is_the_mouse_whatever_the_element_offers() {
             target: Target::Ref(item),
             button: MouseButton::Left,
             count: 1,
+            with: String::new(),
         }],
         true,
     );
@@ -490,6 +698,7 @@ fn real_input_aims_at_the_centre_of_the_element() {
             target: Target::Ref(plain),
             button: MouseButton::Right,
             count: 2,
+            with: String::new(),
         }],
         true,
     );
@@ -599,11 +808,13 @@ fn on_wayland_real_input_is_unsupported_and_names_the_portal() {
                 target: Target::Point { x: 5, y: 5 },
                 button: MouseButton::Left,
                 count: 1,
+                with: String::new(),
             },
             Step::Click {
                 target: Target::Ref(plain.clone()),
                 button: MouseButton::Left,
                 count: 1,
+                with: String::new(),
             },
             Step::Type {
                 text: "hi".into(),
@@ -624,6 +835,11 @@ fn on_wayland_real_input_is_unsupported_and_names_the_portal() {
             Step::Focus {
                 window: WindowSel::Id(1),
             },
+            Step::Hover { target: at(5, 5) },
+            drag(at(5, 5), at(50, 50)),
+            hold("ctrl+a", 50),
+            // Its own action cannot stand in for a click with a modifier.
+            click_with(Target::Ref(save.clone()), "ctrl"),
             // The accessibility routes still work.
             Step::Invoke {
                 target: save.clone(),
@@ -632,11 +848,12 @@ fn on_wayland_real_input_is_unsupported_and_names_the_portal() {
                 target: Target::Ref(save),
                 button: MouseButton::Left,
                 count: 1,
+                with: String::new(),
             },
         ],
         false,
     );
-    for r in &out[..7] {
+    for r in &out[..11] {
         assert_eq!(
             (r.effect, r.error),
             (Effect::Refused, Some(ErrorCode::Unsupported)),
@@ -650,10 +867,10 @@ fn on_wayland_real_input_is_unsupported_and_names_the_portal() {
         );
     }
     assert_eq!(
-        (out[7].effect, out[7].route.as_str()),
+        (out[11].effect, out[11].route.as_str()),
         (Effect::Confirmed, "pattern")
     );
-    assert_eq!(out[8].route, "pattern");
+    assert_eq!(out[12].route, "pattern");
     assert!(fake.state().inputs.is_empty());
 }
 
@@ -1139,4 +1356,808 @@ fn errors_from_the_system_reach_the_caller_as_they_are() {
     // It comes back without a restart once the switch is on.
     fake.state().list_error = None;
     assert!(d.see(&WindowSel::Focused, &see_all()).is_ok());
+}
+
+// ---------------------------------------------- hover, drag, hold, modifiers
+
+fn at(x: i32, y: i32) -> Target {
+    Target::Point { x, y }
+}
+
+fn on(r: &str) -> Target {
+    Target::Ref(r.into())
+}
+
+fn drag(from: Target, to: Target) -> Step {
+    Step::Drag {
+        from,
+        to,
+        via: Vec::new(),
+        button: MouseButton::Left,
+    }
+}
+
+fn hold(chord: &str, ms: u64) -> Step {
+    Step::Hold {
+        chord: chord.into(),
+        ms,
+    }
+}
+
+fn click_with(target: Target, with: &str) -> Step {
+    Step::Click {
+        target,
+        button: MouseButton::Left,
+        count: 1,
+        with: with.into(),
+    }
+}
+
+fn one(d: &LinuxDesktop, step: Step) -> StepResult {
+    d.act(&[step], true).remove(0)
+}
+
+/// Bounds a test decides about: may the pointer be at this point?
+struct Where<F>(F);
+
+impl<F: Fn(i32, i32) -> bool + Sync> Bounds for Where<F> {
+    fn points(&self, points: &[(i32, i32)]) -> Result<()> {
+        if points.iter().all(|(x, y)| (self.0)(*x, *y)) {
+            return Ok(());
+        }
+        Err(Error::new(ErrorCode::OutOfScope, "that is outside"))
+    }
+
+    fn keyboard(&self) -> Result<()> {
+        self.points(&[(0, 0)])
+    }
+}
+
+/// The steps that move the pointer, some of them on this element.
+fn mouse_steps(on: &Target) -> Vec<Step> {
+    let scroll = |target| Step::Scroll {
+        target,
+        dx: 0,
+        dy: 1,
+    };
+    vec![
+        click_with(on.clone(), ""),
+        click_with(at(5, 5), ""),
+        click_with(at(5, 5), "ctrl"),
+        Step::Hover { target: on.clone() },
+        Step::Hover { target: at(5, 5) },
+        drag(on.clone(), at(50, 50)),
+        scroll(on.clone()),
+        scroll(at(5, 5)),
+    ]
+}
+
+/// The steps that press keys, the first one into this element.
+fn key_steps(into: &str) -> Vec<Step> {
+    let typing = |into: Option<&str>| Step::Type {
+        text: "w".into(),
+        into: into.map(String::from),
+    };
+    let key = Step::Key { chord: "w".into() };
+    vec![typing(Some(into)), typing(None), key, hold("a", 20)]
+}
+
+/// Run the steps, all at once, while another step has the turn. `meanwhile`
+/// happens while they wait for it.
+fn in_line(
+    d: &LinuxDesktop,
+    steps: Vec<Step>,
+    run: impl Fn(Step) -> StepResult + Sync,
+    meanwhile: impl FnOnce(),
+) -> Vec<StepResult> {
+    let turn = d.engine.turn.take(Duration::ZERO, &|| Ok(())).unwrap();
+    std::thread::scope(|all| {
+        let run = &run;
+        let steps: Vec<_> = steps
+            .into_iter()
+            .map(|step| all.spawn(move || run(step)))
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        meanwhile();
+        drop(turn);
+        steps.into_iter().map(|s| s.join().unwrap()).collect()
+    })
+}
+
+/// The pretend editor and its plain text, whose middle is (125, 110).
+fn editor_with_plain() -> (Arc<Fake>, Arc<LinuxDesktop>, Target) {
+    let fake = editor();
+    let d = fake.desktop();
+    let plain = Target::Ref(ref_of(&d, "Plain"));
+    (fake, d, plain)
+}
+
+#[test]
+fn a_hover_rests_the_pointer_and_lists_what_appeared() {
+    let (fake, d, plain) = editor_with_plain();
+    let r = one(&d, Step::Hover { target: plain });
+    assert_eq!((r.route.as_str(), r.error), ("input", None), "{r:?}");
+    assert_eq!(r.effect, Effect::NoChange, "nothing appeared");
+    assert_eq!(fake.sent(), ["hover 125,110 from 124,110"]);
+
+    let next = fake.state().inputs.len() + 1;
+    fake.state().after = Some((next, Then::Change("Ready")));
+    let r = one(&d, Step::Hover { target: at(50, 50) });
+    assert_eq!(r.effect, Effect::Confirmed, "{r:?}");
+    assert!(!r.changes.is_empty());
+}
+
+#[test]
+fn a_drag_presses_passes_every_point_and_lets_go_at_its_end() {
+    let (fake, d, plain) = editor_with_plain();
+    let step = Step::Drag {
+        from: plain,
+        to: at(300, 200),
+        via: vec![(200, 50)],
+        button: MouseButton::Right,
+    };
+    let r = one(&d, step);
+    assert!(r.step.ends_with(" to 300,200 via 200,50 right"), "{r:?}");
+    assert_eq!(
+        (r.route.as_str(), r.effect, r.error),
+        ("input", Effect::NoChange, None)
+    );
+    let sent = fake.sent();
+    assert_eq!(sent[..2], ["go 125,110", "down Right 125,110"]);
+    assert_eq!(sent.last().unwrap(), "up Right 300,200");
+    let way = &sent[2..sent.len() - 1];
+    assert!(way.iter().all(|e| e.starts_with("to ")), "{sent:?}");
+    assert!(way.len() > 2, "it moves in small steps");
+    assert!(way.contains(&"to 200,50".to_string()));
+    assert_eq!(way.last().unwrap(), "to 300,200");
+}
+
+/// The pretend editor, and behind its right edge the window of another
+/// program.
+fn editor_and_other() -> (Arc<Fake>, Arc<LinuxDesktop>) {
+    let fake = editor();
+    let other = WindowInfo {
+        pid: 200,
+        rect: Rect::new(300, 0, 400, 300),
+        ..window(2, "Other", false)
+    };
+    fake.add(other, Vec::new());
+    let d = fake.desktop();
+    (fake, d)
+}
+
+#[test]
+fn a_drag_is_confirmed_by_what_changed_in_either_window() {
+    let (fake, d) = editor_and_other();
+    // What was dragged leaves the window where the drag began.
+    fake.state().after = Some((3, Then::Change("Ready")));
+    let r = one(&d, drag(at(50, 50), at(600, 100)));
+    assert_eq!((r.effect, r.error), (Effect::Confirmed, None), "{r:?}");
+    assert!(r.changes.iter().any(|c| c.window == 1));
+}
+
+#[test]
+fn a_step_in_a_window_that_cannot_be_read_is_unverified() {
+    let (fake, d) = editor_and_other();
+    fake.state().trees.remove(&2);
+    fake.state().focus_password = Some(false);
+    let effect = |step| {
+        let r = one(&d, step);
+        assert_eq!(r.error, None, "{r:?}");
+        r.effect
+    };
+    let other = || at(600, 100);
+    let hover = Step::Hover { target: other() };
+    assert_eq!(effect(hover), Effect::Unverified);
+    // Where a drag began counts as much as where it ends.
+    assert_eq!(effect(drag(at(50, 50), other())), Effect::Unverified);
+    assert_eq!(effect(drag(other(), at(50, 50))), Effect::Unverified);
+    assert_eq!(effect(drag(at(50, 50), at(90, 90))), Effect::NoChange);
+    // A hold is judged by the window that has the keyboard.
+    assert_eq!(effect(hold("a", 20)), Effect::NoChange);
+    fake.state().trees.remove(&1);
+    assert_eq!(effect(hold("a", 20)), Effect::Unverified);
+}
+
+#[test]
+fn a_step_that_touches_no_window_is_unverified() {
+    let (fake, d, _) = editor_with_plain();
+    fake.state().focus_password = Some(false);
+    let effect = |step| {
+        let r = one(&d, step);
+        assert_eq!(r.error, None, "{r:?}");
+        r.effect
+    };
+    let bare = || at(600, 500);
+    let hover = Step::Hover { target: bare() };
+    assert_eq!(effect(hover), Effect::Unverified);
+    assert_eq!(effect(drag(at(50, 50), bare())), Effect::Unverified);
+    assert_eq!(effect(drag(bare(), at(50, 50))), Effect::Unverified);
+    assert_eq!(fake.state().tracked, [1], "no window is not one");
+    fake.state().windows.clear();
+    fake.hub.windows_dirty();
+    for step in key_steps("").split_off(1) {
+        assert_eq!(effect(step), Effect::Unverified);
+    }
+}
+
+#[test]
+fn what_a_key_does_in_a_password_field_does_not_show() {
+    let (fake, d, _) = editor_with_plain();
+    // An app that does not say what has the focus could have it in one.
+    for hidden in [Some(true), None, Some(false)] {
+        fake.state().focus_password = hidden;
+        for step in key_steps("").split_off(2) {
+            let r = one(&d, step);
+            let want = match hidden {
+                Some(false) => Effect::NoChange,
+                _ => Effect::Unverified,
+            };
+            assert_eq!((r.effect, r.error), (want, None), "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_drag_never_ends_on_a_window_that_was_not_seen_there() {
+    let (fake, d) = editor_and_other();
+    let save = Target::Ref(ref_of(&d, "Save"));
+    let window = WindowSel::Id(2);
+    assert_eq!(one(&d, Step::Focus { window }).error, None);
+    // Its start brings the editor to the front, over the end.
+    let r = one(&d, drag(save, at(350, 100)));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused)),
+        "{r:?}"
+    );
+    assert!(fake.sent().is_empty());
+}
+
+#[test]
+fn a_drag_never_begins_on_a_window_that_came_over_its_start() {
+    let (fake, d, plain) = editor_with_plain();
+    let save = Target::Ref(ref_of(&d, "Save"));
+    // It comes up while the end is looked at a second time, and leaves the
+    // end free.
+    let other = WindowInfo {
+        pid: 200,
+        rect: Rect::new(110, 90, 100, 100),
+        ..window(2, "Other", false)
+    };
+    fake.state().up_at_place = Some((3, other));
+    let r = one(&d, drag(plain, save));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused)),
+        "{r:?}"
+    );
+    assert!(r.detail.contains("another window covers"), "{}", r.detail);
+    assert!(fake.sent().is_empty());
+}
+
+#[test]
+fn what_comes_while_the_pointer_goes_to_the_start_prevents_the_press() {
+    let run = |then: Option<Then>| {
+        let (fake, d, _) = editor_with_plain();
+        // Without something else the place where it begins is outside the
+        // limit by then.
+        let inside = then.is_some();
+        fake.state().after = then.map(|then| (1, then));
+        let desktop = Arc::clone(&fake);
+        let limit = Where(move |_, _| inside || desktop.sent().is_empty());
+        let step = drag(at(125, 110), at(300, 200));
+        let r = d.act_within(&step, &limit).unwrap();
+        assert_eq!((r.effect, r.route.as_str()), (Effect::Refused, "none"));
+        assert_eq!(fake.sent(), ["go 125,110"], "{}", r.detail);
+        r.error
+    };
+    assert_eq!(run(Some(Then::Person)), Some(ErrorCode::Paused));
+    assert_eq!(run(Some(Then::Stop)), Some(ErrorCode::Stopped));
+    let other = || WindowInfo {
+        pid: 200,
+        ..window(2, "Other", true)
+    };
+    assert_eq!(run(Some(Then::Window(other()))), Some(ErrorCode::Refused));
+    let quiet = Then::QuietWindow(other());
+    assert_eq!(run(Some(quiet)), Some(ErrorCode::Refused));
+    assert_eq!(run(None), Some(ErrorCode::OutOfScope));
+}
+
+#[test]
+fn a_drag_does_not_let_go_over_a_window_that_was_somewhere_else() {
+    let run = |end: Target, second: WindowInfo, then: Then| {
+        let (fake, d) = editor_and_other();
+        fake.state().windows.push(second);
+        fake.hub.windows_dirty();
+        fake.state().after = Some((3, then));
+        let r = one(&d, drag(at(50, 50), end));
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Failed, Some(ErrorCode::Refused)),
+            "{r:?}"
+        );
+        assert!(r.detail.contains("came over its end"), "{}", r.detail);
+        assert_eq!(fake.sent().last().unwrap(), "up Left 50,50");
+    };
+    // The program has a second window, so far behind the first.
+    let second = window(3, "Notes 2", false);
+    run(at(200, 200), second.clone(), Then::Raise(3));
+    // A new window of the program at the end does not show what is dragged.
+    let new = WindowInfo {
+        pid: 200,
+        rect: Rect::new(550, 50, 100, 100),
+        ..window(4, "Ask", false)
+    };
+    run(at(600, 100), second, Then::Window(new));
+}
+
+#[test]
+fn a_window_the_program_shows_while_dragging_does_not_end_the_drag() {
+    let (fake, d, plain) = editor_with_plain();
+    // What is dragged, drawn in a window of its own under the pointer.
+    let image = window(3, "", false);
+    fake.state().after = Some((4, Then::Window(image)));
+    let r = one(&d, drag(plain, at(300, 200)));
+    assert_eq!(r.error, None, "{r:?}");
+    assert_eq!(fake.sent().last().unwrap(), "up Left 300,200");
+}
+
+#[test]
+fn a_drag_that_ends_early_lets_go_where_it_began() {
+    let mut other = window(2, "Other", true);
+    other.pid = 200;
+    let cases = [
+        (Then::Person, ErrorCode::Paused),
+        (Then::Stop, ErrorCode::Stopped),
+        (Then::Window(other), ErrorCode::Refused),
+    ];
+    for (then, code) in cases {
+        let (fake, d, plain) = editor_with_plain();
+        // The window came to the front, the pointer went to the start, the
+        // press and one move.
+        fake.state().after = Some((4, then));
+        let r = one(&d, drag(plain, at(300, 200)));
+        assert_eq!((r.effect, r.error), (Effect::Failed, Some(code)), "{r:?}");
+        assert!(r.detail.contains("where the drag began"), "{}", r.detail);
+        assert_eq!(fake.sent().last().unwrap(), "up Left 125,110");
+        assert!(fake.held().is_empty());
+    }
+}
+
+#[test]
+fn a_bug_while_something_is_down_lets_go_of_it() {
+    for (step, after) in [
+        (drag(at(50, 50), at(300, 200)), 3),
+        (hold("ctrl+shift+a", 5000), 3),
+        (click_with(at(50, 50), "ctrl+shift"), 3),
+    ] {
+        let (fake, d, _) = editor_with_plain();
+        fake.state().after = Some((after, Then::Panic));
+        let ended = catch_unwind(AssertUnwindSafe(|| one(&d, step.clone())));
+        assert!(ended.is_err(), "{step:?} was to hit the bug");
+        assert!(fake.sent().len() > after, "something was let go");
+        assert!(fake.held().is_empty(), "{step:?} left something down");
+    }
+}
+
+#[test]
+fn a_release_the_system_does_not_take_is_said() {
+    for step in [
+        drag(at(50, 50), at(300, 200)),
+        hold("ctrl+a", 60),
+        click_with(at(50, 50), "ctrl"),
+    ] {
+        let (fake, d, _) = editor_with_plain();
+        fake.state().after = Some((2, Then::Fail));
+        let r = one(&d, step);
+        assert_eq!((r.effect, r.error), (Effect::Failed, Some(ErrorCode::Os)));
+        assert!(r.detail.contains("may still be down"), "{}", r.detail);
+    }
+}
+
+#[test]
+fn a_drag_is_kept_inside_its_bounds_all_the_way() {
+    let (fake, d, _) = editor_with_plain();
+    let step = drag(at(50, 50), at(300, 50));
+    // Its way crosses ground it may not touch: it never starts.
+    let r = d.act_within(&step, &Where(|x, _| x < 200)).unwrap();
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::OutOfScope))
+    );
+    assert!(fake.sent().is_empty());
+
+    // The same ground is taken away while it is under way.
+    let desktop = Arc::clone(&fake);
+    let shrinking = Where(move |x, _| x < 200 || desktop.state().inputs.is_empty());
+    let r = d.act_within(&step, &shrinking).unwrap();
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::OutOfScope))
+    );
+    assert_eq!(fake.sent().last().unwrap(), "up Left 50,50");
+    assert!(!fake.sent().iter().any(|e| e.starts_with("to 2")));
+}
+
+#[test]
+fn a_drag_needs_both_its_ends_in_view() {
+    let below = Rect::new(100, 200, 50, 20);
+    // Bringing the start into view scrolls the end down once.
+    let (fake, d, plain) = editor_with_plain();
+    let save = Target::Ref(ref_of(&d, "Save"));
+    fake.state().into_view = vec![("Save", "Plain", below)];
+    let r = one(&d, drag(save.clone(), plain.clone()));
+    assert_eq!(r.error, None, "{r:?}");
+    assert_eq!(fake.sent().last().unwrap(), "up Left 125,210");
+
+    // They do not fit: each one pushes the other away.
+    fake.state().inputs.clear();
+    fake.state()
+        .into_view
+        .push(("Plain", "Plain", Rect::new(100, 100, 50, 20)));
+    let r = one(&d, drag(save, plain));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused))
+    );
+    assert!(r.detail.contains("do not show at the same time"));
+    assert!(fake.sent().is_empty());
+}
+
+#[test]
+fn a_drag_or_a_hold_that_makes_no_sense_presses_nothing() {
+    let (fake, d, _) = editor_with_plain();
+    for step in [
+        drag(at(50, 50), at(50, 50)),
+        drag(on("button"), at(50, 50)),
+        Step::Drag {
+            from: at(50, 50),
+            to: at(60, 60),
+            via: vec![(70, 70); 9],
+            button: MouseButton::Left,
+        },
+        hold("ctrl+a", 9),
+        hold("ctrl+a", 10_001),
+        hold("nokey", 50),
+        click_with(at(50, 50), "a"),
+    ] {
+        let r = one(&d, step);
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Refused, Some(ErrorCode::Invalid)),
+            "{}",
+            r.step
+        );
+    }
+    let gone = one(&d, drag(at(50, 50), on("e9999")));
+    assert_eq!(gone.error, Some(ErrorCode::NotFound));
+    assert!(fake.sent().is_empty());
+}
+
+#[test]
+fn a_button_the_person_holds_still_stops_every_step_with_the_mouse() {
+    let (fake, d, plain) = editor_with_plain();
+    fake.state().button_before = true;
+    for step in mouse_steps(&plain) {
+        let r = one(&d, step);
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Refused, Some(ErrorCode::Refused)),
+            "{r:?}"
+        );
+        assert!(r.detail.contains("already down"), "{}", r.detail);
+        assert!(fake.sent().is_empty(), "{}", r.step);
+    }
+}
+
+#[test]
+fn a_hold_keeps_its_keys_down_for_its_time() {
+    let (fake, d, _) = editor_with_plain();
+    let started = Instant::now();
+    let r = one(&d, hold("ctrl+shift+a", 60));
+    assert!(started.elapsed() >= Duration::from_millis(60));
+    assert_eq!(
+        (r.step.as_str(), r.route.as_str(), r.error),
+        ("hold ctrl+shift+a 60ms", "input", None)
+    );
+    assert_eq!(
+        fake.sent(),
+        [
+            "down key17",
+            "down key16",
+            "down key65",
+            "up key65",
+            "up key16",
+            "up key17"
+        ]
+    );
+}
+
+#[test]
+fn a_hold_that_ends_early_lets_go_at_once() {
+    for (then, code) in [
+        (Then::Person, ErrorCode::Paused),
+        (Then::Stop, ErrorCode::Stopped),
+    ] {
+        let (fake, d, _) = editor_with_plain();
+        fake.state().after = Some((2, then));
+        let r = one(&d, hold("shift+a", 9000));
+        assert_eq!((r.effect, r.error), (Effect::Failed, Some(code)), "{r:?}");
+        assert!(r.detail.contains("of 9000 ms"), "{}", r.detail);
+        assert_eq!(
+            fake.sent(),
+            ["down key16", "down key65", "up key65", "up key16"]
+        );
+    }
+    // The keyboard leaves the bounds.
+    let (fake, d, _) = editor_with_plain();
+    let desktop = Arc::clone(&fake);
+    let shrinking = Where(move |_, _| desktop.state().inputs.is_empty());
+    let r = d.act_within(&hold("a", 9000), &shrinking).unwrap();
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::OutOfScope))
+    );
+    assert_eq!(fake.sent(), ["down key65", "up key65"]);
+}
+
+#[test]
+fn the_persons_own_keys_are_left_to_them() {
+    let (fake, d, _) = editor_with_plain();
+    fake.state().persons_keys = vec![VK_SHIFT];
+    // Shift is down already: it is neither pressed nor let go.
+    assert_eq!(one(&d, hold("ctrl+shift+a", 20)).error, None);
+    assert_eq!(one(&d, click_with(at(50, 50), "ctrl+shift")).error, None);
+    assert_eq!(
+        fake.sent(),
+        [
+            "down key17",
+            "down key65",
+            "up key65",
+            "up key17",
+            "down key17",
+            "click 50,50 Left x1",
+            "up key17"
+        ]
+    );
+
+    // The person presses the very key that a hold has down.
+    fake.state().inputs.clear();
+    fake.state().after = Some((1, Then::PersonsKey(VK_CONTROL)));
+    let r = one(&d, hold("ctrl", 9000));
+    assert_eq!(r.error, Some(ErrorCode::Paused));
+    assert_eq!(fake.sent(), ["down key17"], "it comes up when they let go");
+}
+
+#[test]
+fn a_key_one_call_holds_does_not_change_what_another_sends() {
+    let run = |step: Step| {
+        let (fake, d, _) = editor_with_plain();
+        std::thread::scope(|calls| {
+            let first = calls.spawn(|| one(&d, hold("ctrl", 200)).error);
+            while fake.sent().is_empty() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let r = one(&d, step);
+            assert_eq!(r.error, None, "{r:?}");
+            assert_eq!(first.join().unwrap(), None);
+        });
+        let sent = fake.sent();
+        assert_eq!(sent[..2], ["down key17", "up key17"], "{sent:?}");
+        assert!(sent.len() > 2);
+    };
+    // Each has a desktop of its own, so they can all run at once.
+    std::thread::scope(|all| {
+        for step in [
+            Step::Key { chord: "w".into() },
+            Step::Type {
+                text: "w".into(),
+                into: None,
+            },
+            Step::Scroll {
+                target: at(5, 5),
+                dx: 0,
+                dy: 1,
+            },
+            Step::Hover { target: at(5, 5) },
+            click_with(at(5, 5), "shift"),
+            drag(at(5, 5), at(50, 50)),
+            hold("a", 20),
+        ] {
+            all.spawn(move || run(step));
+        }
+    });
+}
+
+#[test]
+fn a_person_who_begins_while_a_step_gets_ready_comes_first() {
+    for step in [
+        Step::Hover { target: at(5, 5) },
+        drag(at(5, 5), at(50, 50)),
+        hold("ctrl+a", 50),
+        click_with(at(5, 5), "ctrl"),
+    ] {
+        // Nobody has looked yet, so the step reads the window itself.
+        let fake = editor();
+        let d = fake.desktop();
+        fake.state().person_at_read = true;
+        let r = one(&d, step);
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Refused, Some(ErrorCode::Paused)),
+            "{r:?}"
+        );
+        assert!(fake.sent().is_empty(), "{:?}", fake.sent());
+    }
+}
+
+/// A window of the program `pid` that comes up by itself, over all of the
+/// pretend editor, and takes the keys.
+fn chat(pid: u32) -> WindowInfo {
+    WindowInfo {
+        pid,
+        ..window(2, "Chat", true)
+    }
+}
+
+/// Such a window got nothing, and the refusal does not name it.
+fn kept_from_chat(fake: &Fake, r: &StepResult) {
+    let got = (r.effect, r.error);
+    let want = (Effect::Refused, Some(ErrorCode::Refused));
+    assert_eq!(got, want, "{r:?}");
+    assert!(r.detail.starts_with("another window "), "{r:?}");
+    assert!(!format!("{r:?}").contains("Chat"), "{r:?}");
+    assert!(fake.sent().is_empty(), "{:?}", fake.sent());
+}
+
+#[test]
+fn a_window_that_comes_while_the_step_reads_gets_nothing_meant_for_a_ref() {
+    let steps: [fn(&LinuxDesktop, Target) -> Step; 5] = [
+        |_, plain| click_with(plain, ""),
+        |_, plain| Step::Hover { target: plain },
+        |_, plain| drag(plain, at(50, 50)),
+        |_, target| Step::Scroll {
+            target,
+            dx: 0,
+            dy: 1,
+        },
+        |d, _| key_steps(&ref_of(d, "Name")).swap_remove(0),
+    ];
+    for step in steps {
+        // The editor's own dialog is not what the step is for either.
+        for pid in [200, 100] {
+            let (fake, d, plain) = editor_with_plain();
+            let step = step(&d, plain);
+            fake.state().up_at_read = Some(chat(pid));
+            kept_from_chat(&fake, &one(&d, step));
+        }
+    }
+}
+
+#[test]
+fn a_window_that_comes_while_the_step_asks_about_the_focus_gets_no_keys() {
+    for step in key_steps("").split_off(1) {
+        let (fake, d, _) = editor_with_plain();
+        fake.state().up_at_read = Some(chat(200));
+        kept_from_chat(&fake, &one(&d, step));
+    }
+}
+
+#[test]
+fn a_window_that_comes_while_a_step_waits_gets_nothing_from_it() {
+    let mut steps = mouse_steps(&at(125, 110));
+    steps.extend(key_steps("").split_off(1));
+    // The step waits for its turn, or for the person, who is soon done.
+    for person in [false, true] {
+        let mut fake = editor();
+        Arc::get_mut(&mut fake).unwrap().hub = Hub::new(1000, 4096);
+        let d = fake.desktop();
+        if person {
+            fake.hub.guard.note_user_input();
+        }
+        let come = || fake.state().windows.insert(0, chat(200));
+        for r in in_line(&d, steps.clone(), |step| one(&d, step), come) {
+            kept_from_chat(&fake, &r);
+        }
+    }
+}
+
+#[test]
+fn a_window_that_a_hold_brings_up_does_not_end_it() {
+    let (fake, d, _) = editor_with_plain();
+    fake.state().after = Some((2, Then::Window(chat(200))));
+    let r = one(&d, hold("alt+tab", 60));
+    assert_eq!(r.error, None, "{r:?}");
+    assert_eq!(fake.sent().len(), 4);
+}
+
+#[test]
+fn a_step_that_waited_for_its_turn_asks_the_person_and_the_stop_again() {
+    for stop in [false, true] {
+        let (fake, d, plain) = editor_with_plain();
+        let mut steps = mouse_steps(&plain);
+        steps.extend(key_steps(&ref_of(&d, "Name")));
+        steps.push(Step::Focus {
+            window: WindowSel::Id(1),
+        });
+        steps.push(Step::Open {
+            target: "https://example.com".into(),
+        });
+        let come = || {
+            if stop {
+                d.stop("asked");
+            } else {
+                fake.hub.guard.note_user_input();
+            }
+        };
+        let code = if stop {
+            ErrorCode::Stopped
+        } else {
+            ErrorCode::Paused
+        };
+        for r in in_line(&d, steps, |step| one(&d, step), come) {
+            let got = (r.effect, r.error);
+            assert_eq!(got, (Effect::Refused, Some(code)), "{}", r.step);
+        }
+        let s = fake.state();
+        assert!(s.inputs.is_empty(), "sent, or brought to the front");
+        assert!(s.ops.is_empty() && s.opened.is_empty());
+    }
+}
+
+#[test]
+fn a_step_that_waited_for_its_turn_asks_the_limit_again() {
+    let (fake, d, plain) = editor_with_plain();
+    let mut steps = mouse_steps(&plain);
+    steps.extend(key_steps(&ref_of(&d, "Name")));
+    let inside = AtomicBool::new(true);
+    let limit = Where(|_, _| inside.load(Ordering::SeqCst));
+    let run = |step: Step| d.act_within(&step, &limit).unwrap();
+    for r in in_line(&d, steps, run, || inside.store(false, Ordering::SeqCst)) {
+        let got = (r.effect, r.error);
+        let want = (Effect::Refused, Some(ErrorCode::OutOfScope));
+        assert_eq!(got, want, "{}", r.step);
+    }
+    assert!(fake.sent().is_empty());
+
+    // The modifiers of a click go to the window that has the keyboard.
+    let no_keys = Where(|x, y| (x, y) != (0, 0));
+    let click = |with| d.act_within(&click_with(at(5, 5), with), &no_keys);
+    assert_eq!(click("").unwrap().error, None);
+    assert_eq!(click("ctrl").unwrap().error, Some(ErrorCode::OutOfScope));
+}
+
+#[test]
+fn the_new_steps_are_refused_like_all_real_input() {
+    let (fake, d, _) = editor_with_plain();
+    let refused = |code| {
+        // Each may wait seconds for the person, so they all do at once.
+        std::thread::scope(|all| {
+            for step in [
+                Step::Hover { target: at(5, 5) },
+                drag(at(5, 5), at(50, 50)),
+                hold("ctrl+a", 50),
+                click_with(at(5, 5), "ctrl"),
+            ] {
+                let d = &d;
+                all.spawn(move || {
+                    let r = one(d, step);
+                    let got = (r.effect, r.error);
+                    assert_eq!(got, (Effect::Refused, Some(code)), "{}", r.step);
+                });
+            }
+        });
+        assert!(fake.sent().is_empty());
+    };
+    fake.hub.guard.note_user_input();
+    refused(ErrorCode::Paused);
+    d.stop("asked");
+    refused(ErrorCode::Stopped);
+    // The same on the way that a limit takes, and it is not even asked.
+    let never = Where(|_, _| panic!("asked after a stop"));
+    for step in [drag(at(5, 5), at(50, 50)), hold("ctrl+a", 50)] {
+        let r = d.act_within(&step, &never).unwrap();
+        assert_eq!(r.error, Some(ErrorCode::Stopped), "{r:?}");
+    }
 }

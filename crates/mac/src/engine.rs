@@ -23,6 +23,7 @@ use deskhawk_core::{
     ChangeKind, Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status,
     WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
+use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
 use deskhawk_scene::timeline::Timeline;
 
@@ -120,6 +121,8 @@ pub(crate) struct Engine {
     pub signals: Arc<Signals>,
     pub scene: Mutex<Scene>,
     pub guard: Arc<Guard>,
+    /// The step that sends real input now has this.
+    pub turn: Turn,
     /// The last window list, for the window entries of the timeline.
     tracker: Mutex<WindowTracker>,
     poke: Mutex<Poke>,
@@ -177,6 +180,7 @@ impl Engine {
             signals: Arc::new(Signals::new()),
             scene: Mutex::new(Scene::default()),
             guard,
+            turn: Turn::default(),
             tracker: Mutex::new(WindowTracker::new()),
             poke: Mutex::new(Poke::default()),
             poke_wake: Condvar::new(),

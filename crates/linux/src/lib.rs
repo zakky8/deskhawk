@@ -54,9 +54,10 @@ mod os;
 mod fake;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use deskhawk_core::{
-    Change, Desktop, FindHit, Look, LookTarget, Query, SeeOptions, Snapshot, Status, Step,
+    Bounds, Change, Desktop, FindHit, Look, LookTarget, Query, SeeOptions, Snapshot, Status, Step,
     StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 
@@ -192,6 +193,10 @@ impl Desktop for LinuxDesktop {
         self.engine.act(steps, stop_on_error)
     }
 
+    fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
+        Ok(self.engine.act_within(step, bounds))
+    }
+
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
         self.engine.timeline.changes_since(since)
     }
@@ -209,5 +214,9 @@ impl Desktop for LinuxDesktop {
 
     fn stop(&self, reason: &str) {
         self.engine.stop(reason)
+    }
+
+    fn end_input(&self, most: Duration) {
+        self.engine.turn.end(most)
     }
 }

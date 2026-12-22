@@ -44,7 +44,7 @@ Under the window line, `see` then prints:
   p3 text "Start" [408,368 82x30] pixels click fill #1973E8 blue ink #FFFFFE white
 ```
 
-This example was printed with `--colors`. A picture item can be clicked, scrolled and typed into. Every other step on it is refused. Its ref stays the same while the item stays in place. Its changes enter the change list like the changes of controls. Without a text recogniser on the PC, picture items have no names. When a window has no controls and no picture items, `see` prints `no accessibility data in this window: use look`.
+This example was printed with `--colors`. A picture item takes `click`, `hover`, `drag`, `scroll` and `type`. Every other step on it is refused. Its ref stays the same while the item stays in place. Its changes enter the change list like the changes of controls. Without a text recogniser on the PC, picture items have no names. When a window has no controls and no picture items, `see` prints `no accessibility data in this window: use look`.
 
 ### `deskhawk windows`
 
@@ -83,18 +83,37 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 | `toggle <ref> [on\|off]` | Set a checkbox or switch |
 | `select <ref>` | Select a list item, tab or radio button |
 | `expand <ref>`, `collapse <ref>` | Open or close a menu, tree node or combo box |
-| `click <ref \| X,Y> [--right\|--middle] [--double\|--triple]` | Real mouse click |
+| `click <ref \| X,Y> [--right\|--middle] [--double\|--triple] [--with KEYS]` | Real mouse click. `--with ctrl+shift` holds these keys down during it: `ctrl`, `shift`, `alt`, `win` (`cmd` on macOS), joined with `+` |
+| `hover <ref \| X,Y>` | Rest the pointer on a control or a point and leave it there. The changes list what that brought up |
+| `drag <ref \| X,Y> to <ref \| X,Y> [via X,Y]... [--right]` | Press at the start, move to the end in small steps, let go there. At most 8 `via` points |
 | `type <text> [--into <ref>]` | Real keystrokes. At most 10,000 characters per step |
 | `key <chord>` | A key or chord: `enter`, `tab`, `ctrl+s`, `alt+f4` |
+| `hold <chord> <ms>` | Keep a key or chord down for 10 to 10,000 ms, then let go |
 | `scroll <ref \| X,Y> <dy> [<dx>]` | Wheel notches. Positive `dy` scrolls down |
 | `focus <window>` | Bring a window to the front |
 | `open <target>` | Open an app, file, folder or URL with the system's default handler. Network and device paths, URL schemes outside a short list, and script files are refused; see [safety.md](safety.md) |
 | `wait <ms>` | Pause |
 | `wait-for <condition> [--timeout MS]` | Pause until a condition holds |
 
-`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `type`, `key` and `scroll` send real input. They are refused with `paused` while the person at the PC is using the mouse or keyboard. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. On a picture item only `click`, `scroll` and `type` run.
+`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. A `drag` or a `hold` then lets go at once and says how long it lasted. A step that was cut short lists no changes, though there may be some: read the window again.
 
-`invoke` and `click` are refused on a control with the state word `closes_window`, because it closes the whole window. On Windows a button in a top corner is also refused when the window does not say in time whether it is its close button; try again. `invoke` on a button of a standard title bar is the exception: that button is known by its id. To close a window on purpose, bring it to the front with `focus`, then press `key alt+f4` (on macOS `key cmd+w`, or `key cmd+shift+w` in an app with tabs, where `cmd+w` closes only the tab).
+`key`, `hold`, `type` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `type --into`, to the front.
+
+`invoke`, `click` and `drag` are refused on a control with the state word `closes_window`, because it closes the whole window. So are a click at a point or a picture item on such a button and a drag that would start or end there. On Windows a button in a top corner is also refused when the window does not say in time whether it is its close button, and so is a point or a picture item near a top corner; try again. `invoke` on a button of a standard title bar is the exception: that button is known by its id. To close a window on purpose, use `focus` and `key alt+f4` in one call (on macOS `key cmd+w`, or `key cmd+shift+w` in an app with tabs, where `cmd+w` closes only the tab).
+
+#### Hover, drag and hold
+
+`hover` rests the pointer on the middle of a control, or on a point, and leaves it there. The step then waits up to 1.2 seconds (1.8 on macOS and Linux) for something to show. Its changes list what did: a control that appeared or changed and, on Windows, the text of a tooltip or menu that is a window of its own, as a note. On macOS and Linux such a window can be missed. The step is `confirmed` only when something changed meanwhile.
+
+`drag` takes about half a second for a short way and under four seconds for a long one; one that is held up ends after five, or later when macOS or Linux is slow to list the windows. Both ends must be on screen at the same time: a ref is scrolled into view and its window brought to the front. `via` names points to pass on the way, for example to go around another window. A drag that starts on a title bar moves the window. A drag that has to end early lets go where it began, so that nothing is dropped on the way; [safety.md](safety.md#keys-and-buttons-that-are-held-down) says more.
+
+`hold` is one long press. Whether the key repeats meanwhile is up to the system; to press a key several times, send several `key` steps.
+
+A modifier the person holds down already is neither pressed nor let go. A `hold` whose key, in a chord the last one, is already down is refused. On Wayland `hover`, `drag`, `hold` and `click --with` are refused as `unsupported`.
+
+The holds, drags and waits of an `act` that has a `hold` or a `drag` in it may take 45 seconds together, where a drag counts as 5. A longer one is refused before anything runs.
+
+#### What each step reports
 
 After a step the engine waits until the screen has been quiet for 120 ms, or for 600 ms in a window read from its picture, so that the reply holds what the step caused.
 
@@ -104,12 +123,14 @@ Each step reports an effect:
 |---|---|
 | `confirmed` | The step ran and the screen changed. For `set`: the field now holds the text, as written or as the field tidied it |
 | `no_change` | The step ran and nothing changed. For `set`: the field kept the value it had |
-| `unverified` | The step ran on a surface that reports no changes. For `set`: the field now holds something else, which the reply shows, or cannot be read |
+| `unverified` | The step ran on a surface that reports no changes, in a password field or where no window is. For `set`: the field now holds something else, which the reply shows, or cannot be read |
 | `refused` | The engine did not run it: stopped, paused, outside the app limit (`out_of_scope`), or not allowed |
 | `failed` | The step could not run. The text says why |
 | `skipped` | An earlier step failed |
 
-For text that is hard to quote in a shell, write the steps as a JSON array and pass the file: `deskhawk act --json steps.json`, or `--json -` for standard input. Step objects look like `{"set":"e5","text":"..."}`. `--as-json` prints the reply as JSON.
+Every change in the step's window counts for `confirmed`, and every window that opens, closes or comes to the front; during a long `hold` a clock is enough.
+
+For text that is hard to quote in a shell, write the steps as a JSON array and pass the file: `deskhawk act --json steps.json`, or `--json -` for standard input. Step objects look like `{"set":"e5","text":"..."}`, `{"click":"e12","with":"ctrl"}`, `{"hover":"e12"}`, `{"drag":"e3","to":"e9","via":[{"x":400,"y":300}],"button":"right"}` and `{"hold":"space","ms":800}`; a point is `{"x":400,"y":300}` in place of a ref. `--as-json` prints the reply as JSON.
 
 ### `deskhawk wait`
 
@@ -170,7 +191,7 @@ A `SEL` that picks no window ends with code 1 and says to open the app first or 
 
 - `windows` lists only the windows inside it, then `+N windows outside the limit`; the JSON has `"windows_hidden": N`.
 - `see`, `find`, `look` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back. A window that was inside the limit and has closed is reported as gone (`not_found`), its refs as `stale_ref`.
-- Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `type` without `--into` and `key` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given.
+- Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click`, `hover` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `drag` needs the whole way inside it, from its start past every `via` point to its end; `type` without `--into`, `key`, `hold` and `click X,Y --with` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given. Real input is checked again right before it goes out. A `drag` and a `hold` are checked until they end: when a window outside the limit comes under the pointer of a `drag`, or takes the keyboard during a `hold`, the step lets go and reports `failed` with `out_of_scope`.
 - `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS 14 or later `look` works the same way, from a capture of the one window; marked pictures and `see --colors` are not available there. On Linux, `look` and `see --colors` are refused for every target while a limit is set.
 - `wait` conditions on windows, controls and text see only the windows inside the limit, and any other window counts as absent. A wait for a control or text on the focused window looks at that window and, on Windows, the windows that own it, each only when it is inside the limit. When the window in front is outside it or not in the window list, the wait looks at its owners inside the limit alone. It reads nothing of the window in front and names nothing of it; a wait that is met does show that the window in front is owned by a window inside the limit; with no such owner the control or text counts as absent, so the wait ends unmet (or, with `--gone`, is met). `change` and `quiet` count only the changes inside it.
 - Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `none` narrow further.

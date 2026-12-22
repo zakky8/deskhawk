@@ -6,7 +6,7 @@
 use std::time::Instant;
 
 use deskhawk_core::{Error, ErrorCode, Rect, Result};
-use deskhawk_scene::scene::RawNode;
+use deskhawk_scene::scene::{self, RawNode};
 use windows::core::{Interface, BSTR};
 use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
@@ -210,6 +210,35 @@ pub(crate) fn in_top_corner(b: &Rect, window: &Rect) -> bool {
     !b.is_empty()
         && b.y.abs_diff(window.y) <= b.h as u32
         && (b.x.abs_diff(window.x) <= b.w as u32 || right(b).abs_diff(right(window)) <= b.w as u32)
+}
+
+/// What a popup shows, in one line: what it is, then the texts in it.
+/// `None` when it has none.
+pub(crate) fn popup_line(nodes: &[RawNode]) -> Option<String> {
+    const MOST: usize = 12;
+    const LONGEST: usize = 120;
+    let kind = nodes
+        .iter()
+        .map(|n| scene::role_name(n.control_type))
+        .find(|role| matches!(*role, "tooltip" | "menu" | "list"))
+        .unwrap_or("popup");
+    // The popup's own name only when nothing in it has one.
+    let mut names: Vec<&str> = Vec::new();
+    for n in nodes.iter().skip(1).chain(nodes.first()) {
+        let name = n.name.trim();
+        let own = n.depth == 0 && !names.is_empty();
+        if !name.is_empty() && !own && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let more = if names.len() > MOST { ", ..." } else { "" };
+    names.truncate(MOST);
+    let cut = |name: &str| name.chars().take(LONGEST).collect::<String>();
+    let names: Vec<String> = names.into_iter().map(cut).collect();
+    Some(format!("{kind}: {}{more}", names.join(", ")))
 }
 
 /// What the window says is at a point of the screen. `None` when it does
@@ -672,6 +701,40 @@ mod tests {
         ];
         mark_own_close(&mut nodes, |_, _| Some(HTCLOSE as usize));
         assert_eq!(marked(&nodes), [3]);
+    }
+
+    #[test]
+    fn a_popup_is_told_by_its_kind_and_the_texts_in_it() {
+        let named = |kind: UIA_CONTROLTYPE_ID, name: &str, depth: u16| {
+            let mut n = node(kind, "", depth, Rect::new(0, 0, 90, 20));
+            n.name = name.into();
+            n
+        };
+        let tip = [named(UIA_ToolTipControlTypeId, "Save (Ctrl+S)", 0)];
+        assert_eq!(popup_line(&tip).as_deref(), Some("tooltip: Save (Ctrl+S)"));
+        // Its own name says nothing more than its items do.
+        let menu = [
+            named(UIA_MenuControlTypeId, "Context", 0),
+            named(UIA_MenuItemControlTypeId, "Cut", 1),
+            named(UIA_SeparatorControlTypeId, "", 1),
+            named(UIA_MenuItemControlTypeId, "Copy", 1),
+            named(UIA_TextControlTypeId, "Copy", 2),
+        ];
+        assert_eq!(popup_line(&menu).as_deref(), Some("menu: Cut, Copy"));
+        // A tooltip an app draws in a window of its own.
+        let drawn = [
+            named(UIA_PaneControlTypeId, "", 0),
+            named(UIA_ToolTipControlTypeId, "Back", 1),
+        ];
+        assert_eq!(popup_line(&drawn).as_deref(), Some("tooltip: Back"));
+        let long: Vec<RawNode> = (0..20)
+            .map(|i| named(UIA_ListItemControlTypeId, &format!("{i}").repeat(200), 1))
+            .collect();
+        let line = popup_line(&long).unwrap();
+        assert!(line.ends_with(", ...") && line.chars().count() < 12 * 123 + 20);
+        // The shadow of a menu, for one, has nothing to say.
+        assert_eq!(popup_line(&[named(UIA_PaneControlTypeId, " ", 0)]), None);
+        assert_eq!(popup_line(&[]), None);
     }
 
     #[test]

@@ -11,13 +11,13 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::POINT;
 use windows::Win32::Foundation::{
     CloseHandle, LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE,
     ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
     ERROR_PIPE_NOT_CONNECTED, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAGS,
     HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -45,8 +45,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, MessageBoxW, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, IDYES, MB_DEFBUTTON2,
-    MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
+    GetAncestor, GetForegroundWindow, MessageBoxW, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, IDYES,
+    MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
 };
 
 /// Every DeskHawk pipe name starts with this.
@@ -623,17 +623,26 @@ pub fn ask_yes_no(title: &str, question: &str) -> bool {
 /// and the top of its owner chain (a menu's or a dialog's main window), as
 /// window ids. 0 when there is none.
 pub fn window_at(x: i32, y: i32) -> (u64, u64) {
-    // SAFETY: WindowFromPoint takes a plain point; GetAncestor accepts any
-    // handle value.
+    // SAFETY: takes a plain point.
+    with_owner(unsafe { WindowFromPoint(POINT { x, y }) })
+}
+
+/// The same for the window in front, which has the keyboard.
+pub fn window_in_front() -> (u64, u64) {
+    // SAFETY: a plain call without arguments.
+    with_owner(unsafe { GetForegroundWindow() })
+}
+
+fn with_owner(window: HWND) -> (u64, u64) {
+    if window.is_invalid() {
+        return (0, 0);
+    }
+    let id = |h: HWND| h.0 as usize as u64;
+    // SAFETY: GetAncestor accepts any handle value.
     unsafe {
-        let hit = WindowFromPoint(POINT { x, y });
-        if hit.is_invalid() {
-            return (0, 0);
-        }
-        let id = |h: windows::Win32::Foundation::HWND| h.0 as usize as u64;
         (
-            id(GetAncestor(hit, GA_ROOT)),
-            id(GetAncestor(hit, GA_ROOTOWNER)),
+            id(GetAncestor(window, GA_ROOT)),
+            id(GetAncestor(window, GA_ROOTOWNER)),
         )
     }
 }

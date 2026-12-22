@@ -81,6 +81,29 @@ fn modifier_flag(vk: u16) -> Option<(u16, u64)> {
     })
 }
 
+/// The flag a modifier key sets while it is down, 0 for any other key. A
+/// keyboard has each of them twice.
+pub fn flag_of(code: u16) -> u64 {
+    match code {
+        KC_SHIFT | 0x3C => FLAG_SHIFT,
+        KC_CONTROL | 0x3E => FLAG_CONTROL,
+        KC_OPTION | 0x3D => FLAG_OPTION,
+        KC_COMMAND | 0x36 => FLAG_COMMAND,
+        _ => 0,
+    }
+}
+
+/// Both keys of a modifier, the left one first. Any other key twice.
+pub fn both_sides(code: u16) -> [u16; 2] {
+    match code {
+        KC_SHIFT => [KC_SHIFT, 0x3C],
+        KC_CONTROL => [KC_CONTROL, 0x3E],
+        KC_OPTION => [KC_OPTION, 0x3D],
+        KC_COMMAND => [KC_COMMAND, 0x36],
+        other => [other, other],
+    }
+}
+
 /// The macOS key code of a key that is not a modifier.
 fn key_code(vk: u16) -> Option<u16> {
     Some(match vk {
@@ -162,6 +185,14 @@ pub fn parse_chord(chord: &str) -> Result<Vec<MacKey>> {
         .collect()
 }
 
+/// Parse the modifiers of a click, such as "cmd+shift".
+pub fn parse_modifiers(text: &str) -> Result<Vec<MacKey>> {
+    keys::parse_modifiers(&with_shared_names(text))?
+        .into_iter()
+        .map(mac_key)
+        .collect()
+}
+
 /// A stop key: the key code and the exact set of modifier flags held with it.
 pub fn hotkey(chord: &str) -> Result<(u16, u64)> {
     let keys = parse_chord(chord)?;
@@ -212,6 +243,37 @@ mod tests {
         assert_eq!(codes("option+a"), codes("alt+a"));
         assert_eq!(codes("opt+a"), codes("alt+a"));
         assert_eq!(codes("control+a"), codes("ctrl+a"));
+    }
+
+    #[test]
+    fn a_click_takes_modifiers_by_their_mac_names_too() {
+        let codes = |text: &str| -> Vec<u16> {
+            let keys = parse_modifiers(text).unwrap();
+            keys.iter().map(|k| k.code).collect()
+        };
+        assert_eq!(codes("win+shift"), [KC_COMMAND, KC_SHIFT]);
+        assert_eq!(codes("command+option"), [KC_COMMAND, KC_OPTION]);
+        for bad in ["", "cmd+a", "cmd+", "enter"] {
+            assert_eq!(
+                parse_modifiers(bad).unwrap_err().code,
+                ErrorCode::Invalid,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_modifier_has_two_keys_with_one_flag() {
+        for modifier in parse_modifiers("ctrl+shift+alt+cmd").unwrap() {
+            let [left, right] = both_sides(modifier.code);
+            assert!(left == modifier.code && right != left);
+            assert_eq!(
+                (flag_of(left), flag_of(right)),
+                (modifier.flag, modifier.flag)
+            );
+        }
+        assert_eq!(both_sides(KC_RETURN), [KC_RETURN, KC_RETURN]);
+        assert_eq!(flag_of(KC_RETURN), 0);
     }
 
     #[test]

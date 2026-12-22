@@ -7,6 +7,7 @@ DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; 
 | Part | Folder | What it does |
 |---|---|---|
 | Contract | `crates/core` | The shared types (windows, elements, changes, steps, effects, colours) and the `Desktop` trait. No operating-system code |
+| Shared model | `crates/scene` | What the three backends have in common: refs, the timeline, `find`, key names, and the loops of `drag` and `hold`, which let go of everything however they end. No operating-system code |
 | Windows backend | `crates/win` | The `Desktop` on Windows: UI Automation, WinEvents, the timeline, actions, picture items and `look` |
 | macOS backend | `crates/mac` | The `Desktop` on macOS: the accessibility API, Quartz window lists and events, ScreenCaptureKit. Not run on a Mac yet |
 | Linux backend | `crates/linux` | The `Desktop` on Linux: AT-SPI over D-Bus, input and `look` on X11. Not run on Linux yet |
@@ -23,7 +24,7 @@ The cargo feature `engine`, on by default, builds the backend of the target syst
 
 ## The contract
 
-`crates/core` holds the `Desktop` trait. Its methods are `status`, `windows`, `see`, `find`, `act`, `changes_since`, `wait`, `look` and `stop`, plus two optional ones, `colors` and `look_marked`, that return `unsupported` on a backend that lacks them, and `owner_of` and `front`, that return nothing there. There is no `resume` on the trait: only the person at the PC can resume.
+`crates/core` holds the `Desktop` trait. Its methods are `status`, `windows`, `see`, `find`, `act`, `changes_since`, `wait`, `look` and `stop`, plus three optional ones that return `unsupported` on a backend that lacks them: `colors`, `look_marked` and `act_within`, which runs one step with real input and asks right before the input goes out, and all through a `drag` or a `hold`, whether it is still inside the app limit. `owner_of` and `front` are optional as well, and return nothing on a backend that lacks them. `end_input` makes a host that is ending wait, for a limited time, until no key or button is down. There is no `resume` on the trait: only the person at the PC can resume.
 
 All rectangles and points in the contract are physical screen pixels. The macOS backend uses screen points instead, the unit its system APIs share, and on Wayland the Linux backend reports element positions relative to their window.
 
@@ -33,7 +34,7 @@ All rectangles and points in the contract are physical screen pixels. The macOS 
 2. The program parses the command line. A mistake ends it with exit code 2 before anything is sent.
 3. It connects to the engine host. If no host is running, it starts one in the background and waits up to 5 seconds for it. With `DESKHAWK_NO_AUTOSTART=1` it does not start one. A host that cannot be reached ends the command with exit code 3. So does a host that would run as administrator (Windows) or root (macOS, Linux): it refuses to start.
 4. It sends one call with the caller's name (`--client`, default `cli`).
-5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `type` and `key` are real input. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input the guard checks that the person is not using the mouse or keyboard. After the step the engine waits for the screen to settle and collects the changes the step caused.
+5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `hover`, `drag`, `type`, `key` and `hold` are real input. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input, and all through a `drag` or a `hold`, the guard checks that the person is not using the mouse or keyboard. Right before the input goes out the engine also checks that the window which gets it is still the one the step was meant for. After the step the engine waits for the screen to settle and collects the changes the step caused.
 6. The host writes one audit line per step, then replies with the changes since this caller's last call and the result of each step.
 7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error.
 
@@ -67,13 +68,13 @@ Values of password fields never enter the timeline.
 A ref names one element for as long as it exists.
 
 - `eN`: a control read through the accessibility API. A ref stays with its control while the control exists; a step that uses the ref of a control that is gone reports `stale_ref`.
-- `pN`: a picture item, read from the live picture of a window whose accessibility tree is empty. It has the role `text` or `image` and the state word `pixels`. Its ref stays the same while the item stays in place. It can be clicked, scrolled and typed into, nothing else.
+- `pN`: a picture item, read from the live picture of a window whose accessibility tree is empty. It has the role `text` or `image` and the state word `pixels`. Its ref stays the same while the item stays in place. It takes `click`, `hover`, `drag`, `scroll` and `type`, nothing else.
 
 Refs come only from `see` and `find`.
 
 ## The window's own close button
 
-The button that closes the whole window has the state word `closes_window`, so that it is not mistaken for a "Close" inside the window. `find` lists it after the other matches in the window, and `invoke` and `click` on its ref are refused. On Windows a standard title bar is known by its accessibility elements; for a bar the app draws itself, as in Chrome or Electron, the window is asked what is under the buttons in its top corners (`WM_NCHITTEST`, at most 100 ms). On macOS it is the button with the subrole `AXCloseButton`. On Linux nothing marks it. Not recognised: a bar drawn in a child window or in a web page, a minimized window that draws its own bar, and, in a read, a window that does not answer in time. So on Windows `invoke` and `click` on an unmarked button in a top corner ask the window once more, for at most 250 ms, and are refused when it says "close" or does not answer. `invoke` on a button of the standard title bar is not asked about: that button is known by its id, and an app that draws over the bar leaves it a place where another button is now.
+The button that closes the whole window has the state word `closes_window`, so that it is not mistaken for a "Close" inside the window. `find` lists it after the other matches in the window, and `invoke`, `click` and `drag` on its ref are refused, as is a click or an end of a drag at a point or a picture item on it. On Windows a standard title bar is known by its accessibility elements; for a bar the app draws itself, as in Chrome or Electron, the window is asked what is under the buttons in its top corners (`WM_NCHITTEST`, at most 100 ms). On macOS it is the button with the subrole `AXCloseButton`. On Linux nothing marks it. Not recognised: a bar drawn in a child window or in a web page, a minimized window that draws its own bar, and, in a read, a window that does not answer in time. So on Windows `invoke`, `click` and `drag` on an unmarked button in a top corner ask the window once more, for at most 250 ms, and are refused when it says "close" or does not answer. On macOS such a window is not asked again. `invoke` on a button of the standard title bar is not asked about: that button is known by its id, and an app that draws over the bar leaves it a place where another button is now. A click or an end of a drag at a point or a picture item asks the window as well, wherever that is. When no answer comes it is refused only near a top corner, at most 96 pixels from both edges on a screen at the normal scale.
 
 ## Picture items
 

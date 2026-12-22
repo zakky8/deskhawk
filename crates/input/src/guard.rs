@@ -2,7 +2,8 @@
 //!
 //! One thread with a message loop owns the stop hotkey and two low-level
 //! hooks. The hooks only note the time of input that did not come from
-//! software; everything else happens on the callers' threads.
+//! software, and which keys it holds down; everything else happens on the
+//! callers' threads.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -29,6 +30,30 @@ static LAST_USER_INPUT: AtomicU64 = AtomicU64::new(0);
 /// sent them. A number that grows proves the hooks are alive.
 static EVENTS_SEEN: AtomicU64 = AtomicU64::new(0);
 
+/// The keys the person holds down, by the virtual-key code the hook gives
+/// (left and right modifiers apart). Written by the hook. A key-up can be
+/// missed, on the lock screen for one, so it is only good for a key that was
+/// forgotten just before: see [`forget_key`].
+static PERSONS_KEYS: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
+
+fn note_key(vk: u32, down: bool) {
+    if let Some(key) = PERSONS_KEYS.get(vk as usize) {
+        key.store(down, Ordering::SeqCst);
+    }
+}
+
+/// From now on, [`persons_key`] tells about this key.
+pub(crate) fn forget_key(vk: u16) {
+    note_key(u32::from(vk), false);
+}
+
+/// Has the person pressed this key since [`forget_key`], and not let go?
+pub(crate) fn persons_key(vk: u16) -> bool {
+    PERSONS_KEYS
+        .get(usize::from(vk))
+        .is_some_and(|key| key.load(Ordering::SeqCst))
+}
+
 /// Milliseconds on a clock that only moves forward. Never 0.
 fn now_ms() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -37,7 +62,7 @@ fn now_ms() -> u64 {
 
 /// How long ago the person last used the mouse or keyboard, if ever.
 fn idle_ms() -> Option<u64> {
-    match LAST_USER_INPUT.load(Ordering::Relaxed) {
+    match LAST_USER_INPUT.load(Ordering::Acquire) {
         0 => None,
         last => Some(now_ms().saturating_sub(last)),
     }
@@ -244,11 +269,12 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
-        MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY, WM_QUIT, WM_USER,
+        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY,
+        WM_QUIT, WM_USER,
     };
 
-    use super::{now_ms, Shared, EVENTS_SEEN, LAST_USER_INPUT, STOP_KEY_REASON};
+    use super::{note_key, now_ms, Shared, EVENTS_SEEN, LAST_USER_INPUT, STOP_KEY_REASON};
     use crate::{debug, winerr, Error, Result};
 
     const HOTKEY_ID: i32 = 0x5047; // "PG"
@@ -406,18 +432,24 @@ mod imp {
     type HookFn = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
 
     // The two callbacks below run for every key and every mouse event on the
-    // PC, and all input waits for them. They count the event, read one flag,
-    // store one number and pass the event on. Nothing else belongs here.
+    // PC, and all input waits for them. They count the event, read its flags,
+    // store one or two numbers and pass the event on. Nothing else belongs here.
 
     unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             // SAFETY: for HC_ACTION the system passes a KBDLLHOOKSTRUCT in lparam.
-            let flags = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags };
+            let (vk, flags) = unsafe {
+                let key = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+                (key.vkCode, key.flags)
+            };
             EVENTS_SEEN.fetch_add(1, Ordering::Relaxed);
             // Input sent by software is flagged as injected: DeskHawk's own
             // (which also carries INPUT_TAG) and anyone else's. Neither is the person.
             if flags.0 & LLKHF_INJECTED.0 == 0 {
-                LAST_USER_INPUT.store(now_ms(), Ordering::Relaxed);
+                // The key first: a step that ends because of the person must
+                // find it.
+                note_key(vk, flags.0 & LLKHF_UP.0 == 0);
+                LAST_USER_INPUT.store(now_ms(), Ordering::Release);
             }
         }
         // SAFETY: passing on the event exactly as it was given.
@@ -489,6 +521,25 @@ mod tests {
         shared.stop("second");
         assert!(shared.stopped.load(Ordering::SeqCst));
         assert_eq!(shared.reason().as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn a_key_is_the_persons_from_its_press_to_its_release() {
+        // F24, which no other test and hardly any keyboard has.
+        let vk = 0x87;
+        forget_key(vk);
+        assert!(!persons_key(vk));
+        note_key(u32::from(vk), true);
+        assert!(persons_key(vk));
+        note_key(u32::from(vk), false);
+        assert!(!persons_key(vk));
+        // Down from before counts for nothing once it is forgotten.
+        note_key(u32::from(vk), true);
+        forget_key(vk);
+        assert!(!persons_key(vk));
+        // A code that is no key is no trouble.
+        note_key(70_000, true);
+        assert!(!persons_key(700));
     }
 
     #[test]

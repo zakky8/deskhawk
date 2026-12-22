@@ -11,6 +11,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT}
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
@@ -19,6 +20,7 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
@@ -166,6 +168,23 @@ pub(crate) fn window_rect(hwnd: HWND) -> Rect {
         }
     }
     Rect::default()
+}
+
+/// The scale of the screen that shows this window, in dots per inch: 96 is
+/// the normal one. The window's own answer would be 96 for an old program,
+/// also where the system enlarges it.
+pub(crate) fn screen_dpi(hwnd: HWND) -> u32 {
+    let (mut dpi, mut dpi_y) = (96, 96);
+    // SAFETY: both calls only ask; the pointers are to locals that outlive them.
+    let asked = unsafe {
+        let screen = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y)
+    };
+    if asked.is_ok() {
+        dpi.max(96)
+    } else {
+        96
+    }
 }
 
 /// Which windows are listed: visible, not cloaked, titled, not a tool window;
@@ -382,6 +401,32 @@ pub(crate) fn any_title_contains(needle: &str) -> bool {
     top_level()
         .into_iter()
         .any(|h| passes_filter(h) && title(h).to_lowercase().contains(&needle))
+}
+
+/// Every top-level window that is shown, in the list or not. A minimized one
+/// and one on another virtual desktop count too: they can come back at once.
+pub(crate) fn shown_handles() -> Vec<u64> {
+    top_level()
+        .into_iter()
+        // SAFETY: IsWindowVisible accepts any handle value.
+        .filter(|h| unsafe { IsWindowVisible(*h) }.as_bool())
+        .map(id_of)
+        .collect()
+}
+
+/// The small windows an app shows over one of its own, and where: tooltips,
+/// menus, the lists of combo boxes. They pass no filter, so no list names
+/// them.
+pub(crate) fn popups_of(window: u64) -> Vec<(u64, Rect)> {
+    let pid = pid_of(hwnd_of(window));
+    top_level()
+        .into_iter()
+        .filter(|h| id_of(*h) != window && pid_of(*h) == pid && !passes_filter(*h))
+        // SAFETY: IsWindowVisible accepts any handle value.
+        .filter(|h| unsafe { IsWindowVisible(*h) }.as_bool() && !is_cloaked(*h))
+        .map(|h| (id_of(h), window_rect(h)))
+        .filter(|(_, rect)| !rect.is_empty())
+        .collect()
 }
 
 /// Resolve a selector to one window. `All` is not one window.

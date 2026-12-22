@@ -308,6 +308,7 @@ impl Probe {
                     target,
                     button,
                     count,
+                    with: String::new(),
                 });
             }
             "invoke" => self.act(Step::Invoke {

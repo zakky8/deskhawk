@@ -11,6 +11,7 @@ use deskhawk_core::{
     Status, WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
 use deskhawk_input::Guard;
+use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
 use deskhawk_scene::timeline::Timeline;
 use windows::Win32::UI::Accessibility::IUIAutomationElement;
@@ -94,6 +95,8 @@ pub(crate) struct Engine {
     pub signals: Arc<Signals>,
     pub scene: Mutex<Scene>,
     pub guard: Option<Arc<Guard>>,
+    /// The step that sends real input now has this.
+    pub turn: Turn,
     /// The windows whose picture is read because their tree says nothing.
     pub surfaces: Arc<Surfaces>,
     /// Stop reason when there is no guard to hold it.
@@ -105,6 +108,26 @@ pub(crate) struct Engine {
 pub(crate) struct Threads {
     win_events: WinEvents,
     refresher_done: mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl Engine {
+    /// An engine without hooks and events. It keeps a stop by itself.
+    pub fn bare() -> Engine {
+        let timeline = Arc::new(Timeline::new(64));
+        Engine {
+            cfg: WinConfig::default(),
+            pool: Pool::start(1500).unwrap(),
+            signals: Arc::new(Signals::new()),
+            scene: Mutex::new(Scene::default()),
+            guard: None,
+            turn: Turn::default(),
+            surfaces: Surfaces::new(Arc::clone(&timeline)),
+            timeline,
+            halted: Mutex::new(None),
+            uia_events: Mutex::new(None),
+        }
+    }
 }
 
 impl Engine {
@@ -145,6 +168,7 @@ impl Engine {
             signals,
             scene: Mutex::new(Scene::default()),
             guard,
+            turn: Turn::default(),
             surfaces,
             halted: Mutex::new(None),
             uia_events: Mutex::new(uia_events),

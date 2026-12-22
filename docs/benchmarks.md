@@ -74,7 +74,7 @@ Text in the picture is read with the text recogniser built into Windows. Without
 | Item | Size |
 |---|---|
 | Skill description, loaded in every session | 275 characters |
-| Skill file, loaded when the skill is used | 6,499 bytes |
+| Skill file, loaded when the skill is used | 6,497 bytes |
 | `see` reply for the test window, text | 1,099 bytes |
 | The same reply as JSON | 2,595 bytes |
 
@@ -94,7 +94,7 @@ The CI job prints the first two lines on every run ([windows-tasks.ps1](https://
 
 In tokens these are estimates, because no tokenizer was run: at four bytes a token the three tasks come to about 820, 380 and 1,220 tokens, and at three bytes a token to about 1,090, 510 and 1,620. Replies are full of numbers and punctuation, so the higher figure may be the closer one.
 
-For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` visual tokens and lists a 1920×1080 image at 2,691 tokens on Claude 4.7 and later models ([source](https://platform.claude.com/docs/en/build-with-claude/vision), read 2026-12-20). Tools that work from screenshots often send a smaller image: by the same formula 1280×800 is `46 × 29` = 1,334 tokens. So the replies of each whole task above come to about what one screenshot costs: less than a full-HD one, and for the Calculator task about the same as a 1280×800 one. With the skill file counted (6,499 bytes, about 1,600 to 2,200 tokens, read once in a session), a session's first task comes to about as much as one such screenshot, or more. How many screenshots a screenshot-based agent would need for the same tasks was not measured, and no other tool was run, so none of this is a measured saving.
+For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` visual tokens and lists a 1920×1080 image at 2,691 tokens on Claude 4.7 and later models ([source](https://platform.claude.com/docs/en/build-with-claude/vision), read 2026-12-20). Tools that work from screenshots often send a smaller image: by the same formula 1280×800 is `46 × 29` = 1,334 tokens. So the replies of each whole task above come to about what one screenshot costs: less than a full-HD one, and for the Calculator task about the same as a 1280×800 one. With the skill file counted (6,497 bytes, about 1,600 to 2,200 tokens, read once in a session), a session's first task comes to about as much as one such screenshot, or more. How many screenshots a screenshot-based agent would need for the same tasks was not measured, and no other tool was run, so none of this is a measured saving.
 
 ## What is not measured here
 

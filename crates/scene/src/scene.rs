@@ -370,15 +370,25 @@ pub fn closes_window(e: &Element) -> bool {
 /// window, most likely in place of something inside it. `chord` is the
 /// system's own for closing a window on purpose.
 pub fn close_refusal(step: &Step, e: &Element, window: u64, chord: &str) -> Option<String> {
-    let presses = matches!(step, Step::Invoke { .. } | Step::Click { .. });
+    let presses = matches!(
+        step,
+        Step::Invoke { .. } | Step::Click { .. } | Step::Drag { .. }
+    );
     (presses && closes_window(e)).then(|| close_note(&e.r, window, chord))
 }
 
-/// Says that the element of a ref closes its window, and how to do that.
-pub fn close_note(r: &str, window: u64, chord: &str) -> String {
+/// Says that `what`, the ref of an element or a point, closes its window,
+/// and how to do that on purpose.
+pub fn close_note(what: &str, window: u64, chord: &str) -> String {
     format!(
-        "{r} closes the whole window; to do that on purpose: focus 0x{window:x}, then key {chord}"
+        "{what} closes the whole window; to do that on purpose: focus 0x{window:x}, then key {chord}"
     )
+}
+
+/// The element that closes the whole window, when this point lies on it.
+pub fn close_at(all: &[Element], x: i32, y: i32) -> Option<&Element> {
+    all.iter()
+        .find(|e| closes_window(e) && !e.offscreen && e.rect.contains(x, y))
 }
 
 /// Does the element count as interactive by itself?
@@ -911,6 +921,16 @@ mod tests {
             target: Target::Ref(own.r.clone()),
             button: MouseButton::Left,
             count: 1,
+            with: String::new(),
+        };
+        let drag = Step::Drag {
+            from: Target::Ref("e1".into()),
+            to: Target::Ref(own.r.clone()),
+            via: vec![],
+            button: MouseButton::Left,
+        };
+        let hover = Step::Hover {
+            target: Target::Ref(own.r.clone()),
         };
         let expand = Step::Expand {
             target: own.r.clone(),
@@ -922,9 +942,28 @@ mod tests {
             Some("e2 closes the whole window; to do that on purpose: focus 0x110608, then key alt+f4")
         );
         assert_eq!(why(&click, own), why(&invoke, own));
+        assert_eq!(why(&drag, own), why(&invoke, own));
+        // Resting on it closes nothing: it shows what the button is for.
+        assert_eq!(why(&hover, own), None);
         assert_eq!(why(&expand, own), None);
         assert_eq!(why(&invoke, page), None);
         assert_eq!(why(&click, page), None);
+    }
+
+    #[test]
+    fn a_point_on_the_own_close_button_is_found_and_no_other() {
+        let mut close = node(&[1], 50000, "Close", 2);
+        close.rect = deskhawk_core::Rect::new(760, 0, 40, 30);
+        let page = build_elements(&[close.clone()], &[8]);
+        close.closes_window = true;
+        let own = build_elements(&[close.clone()], &[2]);
+        assert_eq!(close_at(&own, 760, 0).map(|e| e.r.as_str()), Some("e2"));
+        assert_eq!(close_at(&own, 799, 29).map(|e| e.r.as_str()), Some("e2"));
+        assert_eq!(close_at(&own, 800, 10), None);
+        assert_eq!(close_at(&own, 759, 10), None);
+        assert_eq!(close_at(&page, 770, 10), None);
+        close.offscreen = true;
+        assert_eq!(close_at(&build_elements(&[close], &[2]), 770, 10), None);
     }
 
     #[test]

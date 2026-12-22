@@ -8,11 +8,22 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::time::Duration;
 
 /// Most steps one `act` call may carry.
 pub const MAX_STEPS: usize = 32;
 /// Longest a single `wait` may block, so it fits every client's tool timeout.
+/// The steps of one `act` that hold something down, with its waits, keep
+/// within it together.
 pub const MAX_WAIT_MS: u64 = 45_000;
+/// Most points a `drag` may pass on its way.
+pub const MAX_DRAG_VIA: usize = 8;
+/// Longest a `drag` keeps the button down.
+pub const MAX_DRAG_MS: u64 = 5_000;
+/// Shortest time a `hold` keeps its keys down.
+pub const MIN_HOLD_MS: u64 = 10;
+/// Longest time a `hold` keeps its keys down.
+pub const MAX_HOLD_MS: u64 = 10_000;
 /// Most characters one `type` step may carry. Typing is slow and goes to
 /// whatever has focus, so a longer text is sent in several steps.
 pub const MAX_TYPE_CHARS: usize = 10_000;
@@ -434,7 +445,25 @@ pub enum Step {
         target: Target,
         button: MouseButton,
         count: u8,
+        /// Modifiers held down around the click, such as "ctrl+shift". Empty
+        /// for none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        with: String,
     },
+    /// Move the real pointer to the middle of a ref or to a point and leave
+    /// it there.
+    Hover { target: Target },
+    /// Press the button at `from`, move past every point of `via` in small
+    /// steps, let go at `to`. A drag that ends early lets go where it began.
+    Drag {
+        from: Target,
+        to: Target,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        via: Vec<(i32, i32)>,
+        button: MouseButton,
+    },
+    /// Press a chord, keep it down for `ms`, let go.
+    Hold { chord: String, ms: u64 },
     /// Press a control through its accessibility action only. No pointer.
     Invoke { target: String },
     /// Replace the text of an edit control.
@@ -459,6 +488,23 @@ pub enum Step {
     Wait { ms: u64 },
     /// Block on the PC until the condition holds or the timeout passes.
     WaitFor { until: WaitUntil, timeout_ms: u64 },
+}
+
+/// The echo of a `drag`, from the echoes of its two ends.
+pub fn drag_echo(from: &str, to: &str, via: &[(i32, i32)], button: MouseButton) -> String {
+    let mut s = format!("drag {from} to {to}");
+    if !via.is_empty() {
+        s.push_str(" via");
+        for (x, y) in via {
+            s.push_str(&format!(" {x},{y}"));
+        }
+    }
+    match button {
+        MouseButton::Left => {}
+        MouseButton::Right => s.push_str(" right"),
+        MouseButton::Middle => s.push_str(" middle"),
+    }
+    s
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,6 +633,29 @@ pub struct Status {
 
 // ------------------------------------------------------------------- trait
 
+/// Where a step with real input may go. Every such step asks right before
+/// its input goes out, a `drag` before every move as well, and a `hold` again
+/// and again while its keys are down: windows move and come to the front in
+/// that time. An error ends the step.
+pub trait Bounds: Sync {
+    /// Every one of these screen points must lie on a window that may be used.
+    fn points(&self, points: &[(i32, i32)]) -> Result<()>;
+    /// The window that has the keyboard must be one that may be used.
+    fn keyboard(&self) -> Result<()>;
+}
+
+/// No bounds: the whole desktop may be used.
+pub struct Anywhere;
+
+impl Bounds for Anywhere {
+    fn points(&self, _points: &[(i32, i32)]) -> Result<()> {
+        Ok(())
+    }
+    fn keyboard(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// A desktop the engine can see and drive.
 ///
 /// Every method may be called from any thread. Methods that touch the OS
@@ -620,6 +689,14 @@ pub trait Desktop: Send + Sync {
     /// length as `steps`: after a failure with `stop_on_error`, the rest are
     /// `Effect::Skipped`.
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult>;
+
+    /// Run one step with real input and keep it inside `bounds` for as long
+    /// as it lasts. A backend that cannot ask on the way must not run it.
+    fn act_within(&self, _step: &Step, _bounds: &dyn Bounds) -> Result<StepResult> {
+        Err(Error::unsupported(
+            "this backend cannot keep real input inside the app limit",
+        ))
+    }
 
     /// Timeline entries with `seq > since`, and the latest position.
     /// Never blocks.
@@ -678,6 +755,11 @@ pub trait Desktop: Send + Sync {
 
     /// Stop all actions. There is no `resume` on this trait on purpose.
     fn stop(&self, reason: &str);
+
+    /// The program is about to end, and every step with it. Wait, at most
+    /// this long, until no step has a key or a button down, and let none send
+    /// input after that.
+    fn end_input(&self, _most: Duration) {}
 }
 
 #[cfg(test)]
@@ -787,6 +869,61 @@ mod tests {
         assert_eq!(back, ErrorCode::OutOfScope);
         let e = Error::new(ErrorCode::OutOfScope, "outside the app limit");
         assert_eq!(serde_json::to_value(&e).unwrap()["code"], "out_of_scope");
+    }
+
+    #[test]
+    fn a_click_without_modifiers_reads_and_writes_as_it_always_did() {
+        let old = r#"{"click":{"target":{"ref":"e1"},"button":"left","count":1}}"#;
+        let plain: Step = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&plain).unwrap(), old);
+        let Step::Click { with, .. } = &plain else {
+            panic!("{plain:?}");
+        };
+        assert_eq!(with, "");
+        let held = Step::Click {
+            target: Target::Ref("e1".into()),
+            button: MouseButton::Left,
+            count: 1,
+            with: "ctrl+shift".into(),
+        };
+        let v = serde_json::to_value(&held).unwrap();
+        assert_eq!(v["click"]["with"], "ctrl+shift");
+        assert_eq!(serde_json::from_value::<Step>(v).unwrap(), held);
+    }
+
+    #[test]
+    fn a_drag_travels_as_json_with_and_without_points_on_the_way() {
+        let straight =
+            r#"{"drag":{"from":{"ref":"e3"},"to":{"point":{"x":5,"y":6}},"button":"left"}}"#;
+        let step: Step = serde_json::from_str(straight).unwrap();
+        assert_eq!(serde_json::to_string(&step).unwrap(), straight);
+        let around = Step::Drag {
+            from: Target::Ref("e3".into()),
+            to: Target::Point { x: 5, y: 6 },
+            via: vec![(10, 20), (-3, 4)],
+            button: MouseButton::Right,
+        };
+        let v = serde_json::to_value(&around).unwrap();
+        assert_eq!(v["drag"]["via"], serde_json::json!([[10, 20], [-3, 4]]));
+        assert_eq!(serde_json::from_value::<Step>(v).unwrap(), around);
+    }
+
+    #[test]
+    fn the_echo_of_a_drag_names_both_ends_and_the_way() {
+        assert_eq!(
+            drag_echo("e3", "e9", &[], MouseButton::Left),
+            "drag e3 to e9"
+        );
+        assert_eq!(
+            drag_echo("e3", "5,6", &[(10, 20), (-3, 4)], MouseButton::Right),
+            "drag e3 to 5,6 via 10,20 -3,4 right"
+        );
+    }
+
+    #[test]
+    fn a_call_can_hold_the_longest_drag_and_the_longest_hold() {
+        const { assert!(MAX_DRAG_MS + MAX_HOLD_MS <= MAX_WAIT_MS) };
+        const { assert!(MIN_HOLD_MS < MAX_HOLD_MS) };
     }
 
     #[test]

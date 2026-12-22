@@ -6,7 +6,7 @@
 
 use deskhawk_core::{
     LookTarget, MouseButton, Query, Rect, Step, Target, WaitUntil, WindowInfo, WindowSel,
-    MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
+    MAX_DRAG_MS, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
 use serde_json::{Map, Value};
 
@@ -76,9 +76,39 @@ pub fn check_type_lengths(steps: &[Step]) -> Result<(), String> {
     }
 }
 
+/// In a call that holds something down, its holds, its drags and its waits
+/// together stay within [`MAX_WAIT_MS`], each counted with the longest it may
+/// take.
+/// In a call without a `hold` or a `drag` every wait has that time for
+/// itself. The error is the message to return.
+pub fn check_time(steps: &[Step]) -> Result<(), String> {
+    let mut held = false;
+    let mut most: u64 = 0;
+    for step in steps {
+        most += match step {
+            Step::Hold { ms, .. } => {
+                held = true;
+                (*ms).min(MAX_HOLD_MS)
+            }
+            Step::Drag { .. } => {
+                held = true;
+                MAX_DRAG_MS
+            }
+            Step::Wait { ms } | Step::WaitFor { timeout_ms: ms, .. } => (*ms).min(MAX_WAIT_MS),
+            _ => 0,
+        };
+    }
+    if held && most > MAX_WAIT_MS {
+        return Err(format!(
+            "the holds, drags and waits of one act may take {MAX_WAIT_MS} ms together (a drag counts as {MAX_DRAG_MS}), not {most}; send them in several calls"
+        ));
+    }
+    Ok(())
+}
+
 const VERBS: &[&str] = &[
-    "click", "invoke", "set", "type", "key", "scroll", "toggle", "select", "expand", "collapse",
-    "focus", "open", "wait", "wait_for",
+    "click", "invoke", "set", "type", "key", "hover", "drag", "hold", "scroll", "toggle", "select",
+    "expand", "collapse", "focus", "open", "wait", "wait_for",
 ];
 
 /// A malformed argument: which field, what is wrong, and one correct example.
@@ -359,6 +389,36 @@ pub fn target(v: &Value, field: &str, example: &str) -> Parsed<Target> {
     }
 }
 
+/// The points a drag passes on its way.
+fn via(v: &Value, field: &str, example: &str) -> Parsed<Vec<(i32, i32)>> {
+    let list = v.as_array().filter(|list| list.len() <= MAX_DRAG_VIA);
+    let list = list.ok_or_else(|| {
+        let got = v.as_array().map_or(kind(v).into(), |l| l.len().to_string());
+        ArgError::new(
+            field,
+            format!("must be a list of at most {MAX_DRAG_VIA} points, got {got}"),
+            example,
+        )
+    })?;
+    let point = |(i, v): (usize, &Value)| {
+        let field = format!("{field}[{i}]");
+        match target(v, &field, example)? {
+            Target::Point { x, y } => Ok((x, y)),
+            Target::Ref(_) => Err(ArgError::new(field, "must be a point, not a ref", example)),
+        }
+    };
+    list.iter().enumerate().map(point).collect()
+}
+
+/// A key or a chord. What it names is for the engine to read.
+fn chord(v: &Value, field: &str, example: &str) -> Parsed<String> {
+    let chord = string(v, field, example)?.trim();
+    if chord.is_empty() {
+        return Err(ArgError::new(field, "must name a key or chord", example));
+    }
+    Ok(chord.to_string())
+}
+
 pub fn role(v: &Value, field: &str, example: &str) -> Parsed<String> {
     let s = string(v, field, example)?.trim().to_ascii_lowercase();
     if ROLES.contains(&s.as_str()) {
@@ -546,7 +606,7 @@ pub fn step(v: &Value, index: usize) -> Parsed<Step> {
     match verb {
         "click" => {
             const EX: &str = r#"{"click":"e12"}"#;
-            keys(&["click", "button", "count"], EX)?;
+            keys(&["click", "button", "count", "with"], EX)?;
             let target = target(val, &field, EX)?;
             let button = match opt(map, "button") {
                 None => MouseButton::Left,
@@ -573,10 +633,60 @@ pub fn step(v: &Value, index: usize) -> Parsed<Step> {
                     r#"{"click":"e12","count":2}"#,
                 )? as u8,
             };
+            let with = match opt(map, "with") {
+                None => String::new(),
+                Some(w) => chord(w, &format!("{at}.with"), r#"{"click":"e12","with":"ctrl"}"#)?,
+            };
             Ok(Step::Click {
                 target,
                 button,
                 count,
+                with,
+            })
+        }
+        "hover" => {
+            const EX: &str = r#"{"hover":"e12"}"#;
+            keys(&["hover"], EX)?;
+            Ok(Step::Hover {
+                target: target(val, &field, EX)?,
+            })
+        }
+        "drag" => {
+            const EX: &str = r#"{"drag":"e3","to":"e9"}"#;
+            keys(&["drag", "to", "via", "button"], EX)?;
+            let from = target(val, &field, EX)?;
+            let to = map.get("to").ok_or_else(|| {
+                ArgError::new(
+                    format!("{at}.to"),
+                    "is missing; a drag needs the ref or the point where it ends",
+                    EX,
+                )
+            })?;
+            let to = target(to, &format!("{at}.to"), EX)?;
+            let via = match opt(map, "via") {
+                None => Vec::new(),
+                Some(v) => via(
+                    v,
+                    &format!("{at}.via"),
+                    r#"{"drag":"e3","to":"e9","via":[{"x":10,"y":20}]}"#,
+                )?,
+            };
+            let button = match opt(map, "button").map(Value::as_str) {
+                None | Some(Some("left")) => MouseButton::Left,
+                Some(Some("right")) => MouseButton::Right,
+                _ => {
+                    return Err(ArgError::new(
+                        format!("{at}.button"),
+                        "must be \"left\" or \"right\"",
+                        r#"{"drag":"e3","to":"e9","button":"right"}"#,
+                    ))
+                }
+            };
+            Ok(Step::Drag {
+                from,
+                to,
+                via,
+                button,
             })
         }
         "invoke" => {
@@ -624,13 +734,24 @@ pub fn step(v: &Value, index: usize) -> Parsed<Step> {
         "key" => {
             const EX: &str = r#"{"key":"ctrl+s"}"#;
             keys(&["key"], EX)?;
-            let chord = string(val, &field, EX)?.trim();
-            if chord.is_empty() {
-                return Err(ArgError::new(&field, "must name a key or chord", EX));
-            }
             Ok(Step::Key {
-                chord: chord.to_string(),
+                chord: chord(val, &field, EX)?,
             })
+        }
+        "hold" => {
+            const EX: &str = r#"{"hold":"space","ms":800}"#;
+            keys(&["hold", "ms"], EX)?;
+            let chord = chord(val, &field, EX)?;
+            let ms = map.get("ms").ok_or_else(|| {
+                ArgError::new(
+                    format!("{at}.ms"),
+                    "is missing; hold needs the time in milliseconds",
+                    EX,
+                )
+            })?;
+            let (min, max) = (MIN_HOLD_MS as i64, MAX_HOLD_MS as i64);
+            let ms = int_in(ms, &format!("{at}.ms"), min, max, EX)? as u64;
+            Ok(Step::Hold { chord, ms })
         }
         "scroll" => {
             const EX: &str = r#"{"scroll":"e9","dy":3}"#;
@@ -755,7 +876,10 @@ pub fn steps(v: Option<&Value>) -> Parsed<Vec<Step>> {
             EX,
         ));
     }
-    list.iter().enumerate().map(|(i, s)| step(s, i)).collect()
+    let steps: Parsed<Vec<Step>> = list.iter().enumerate().map(|(i, s)| step(s, i)).collect();
+    let steps = steps?;
+    check_time(&steps).map_err(|why| ArgError::new("steps", why, EX))?;
+    Ok(steps)
 }
 
 /// The `target` argument of `look`: a ref, `{"window":..}`, `{"region":..}`
@@ -865,7 +989,8 @@ mod tests {
             Step::Click {
                 target: r("e12"),
                 button: MouseButton::Left,
-                count: 1
+                count: 1,
+                with: String::new(),
             }
         );
         assert_eq!(
@@ -873,7 +998,8 @@ mod tests {
             Step::Click {
                 target: Target::Point { x: 10, y: 20 },
                 button: MouseButton::Left,
-                count: 1
+                count: 1,
+                with: String::new(),
             }
         );
         assert_eq!(
@@ -881,7 +1007,8 @@ mod tests {
             Step::Click {
                 target: r("e12"),
                 button: MouseButton::Right,
-                count: 2
+                count: 2,
+                with: String::new(),
             }
         );
         assert_eq!(
@@ -889,7 +1016,8 @@ mod tests {
             Step::Click {
                 target: r("e1"),
                 button: MouseButton::Middle,
-                count: 3
+                count: 3,
+                with: String::new(),
             }
         );
         // Points from clients that only pass strings.
@@ -898,7 +1026,8 @@ mod tests {
             Step::Click {
                 target: Target::Point { x: 10, y: -20 },
                 button: MouseButton::Left,
-                count: 1
+                count: 1,
+                with: String::new(),
             }
         );
         assert_eq!(
@@ -906,7 +1035,60 @@ mod tests {
             Step::Click {
                 target: Target::Point { x: 5, y: 6 },
                 button: MouseButton::Left,
-                count: 1
+                count: 1,
+                with: String::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn pointer_and_hold_forms() {
+        let point = |x, y| Target::Point { x, y };
+        assert_eq!(
+            ok(json!({"click": "e12", "with": "ctrl+shift"})),
+            Step::Click {
+                target: r("e12"),
+                button: MouseButton::Left,
+                count: 1,
+                with: "ctrl+shift".into()
+            }
+        );
+        assert_eq!(
+            ok(json!({"hover": "e12"})),
+            Step::Hover { target: r("e12") }
+        );
+        assert_eq!(
+            ok(json!({"hover": {"x": 10, "y": 20}})),
+            Step::Hover {
+                target: point(10, 20)
+            }
+        );
+        assert_eq!(
+            ok(json!({"drag": "e3", "to": "e9"})),
+            Step::Drag {
+                from: r("e3"),
+                to: r("e9"),
+                via: Vec::new(),
+                button: MouseButton::Left
+            }
+        );
+        assert_eq!(
+            ok(json!({
+                "drag": {"x": 1, "y": 2}, "to": "30,40",
+                "via": [{"x": 10, "y": 20}, "-5,6"], "button": "right"
+            })),
+            Step::Drag {
+                from: point(1, 2),
+                to: point(30, 40),
+                via: vec![(10, 20), (-5, 6)],
+                button: MouseButton::Right
+            }
+        );
+        assert_eq!(
+            ok(json!({"hold": " ctrl+space ", "ms": 800})),
+            Step::Hold {
+                chord: "ctrl+space".into(),
+                ms: 800
             }
         );
     }
@@ -1281,6 +1463,75 @@ mod tests {
     }
 
     #[test]
+    fn pointer_and_hold_mistakes() {
+        for (step, field) in [
+            (json!({"click": "e1", "with": ""}), "with"),
+            (json!({"click": "e1", "with": ["ctrl"]}), "with"),
+            (json!({"hover": "Save"}), "hover"),
+            (json!({"hover": "e1", "ms": 500}), "ms"),
+            (json!({"drag": "e1"}), "to"),
+            (json!({"drag": "e1", "to": "the bin"}), "to"),
+            (json!({"drag": ["e1", "e2"], "to": "e2"}), "drag"),
+            (json!({"drag": "e1", "to": "e2", "via": "10,20"}), "via"),
+            (json!({"drag": "e1", "to": "e2", "via": ["e3"]}), "via[0]"),
+            (
+                json!({"drag": "e1", "to": "e2", "button": "middle"}),
+                "button",
+            ),
+            (json!({"drag": "e1", "to": "e2", "with": "ctrl"}), "with"),
+            (json!({"hold": "", "ms": 500}), "hold"),
+            (json!({"hold": "space"}), "ms"),
+            (json!({"hold": "space", "ms": "long"}), "ms"),
+        ] {
+            assert_eq!(bad(step).field, format!("steps[2].{field}"));
+        }
+        // As many points as a drag may pass, and as short and as long as a
+        // hold may be; no more and no less.
+        let through = |n: usize| json!({"drag": "e1", "to": "e2", "via": vec!["1,2"; n]});
+        ok(through(MAX_DRAG_VIA));
+        assert_eq!(bad(through(MAX_DRAG_VIA + 1)).field, "steps[2].via");
+        let lasting = |ms: u64| json!({"hold": "space", "ms": ms});
+        for ms in [10, 10_000] {
+            ok(lasting(ms));
+        }
+        for ms in [9, 10_001] {
+            assert_eq!(bad(lasting(ms)).field, "steps[2].ms");
+        }
+    }
+
+    #[test]
+    fn a_call_that_holds_something_down_ends_within_45_seconds() {
+        let hold = |ms: u64| json!({"hold": "space", "ms": ms});
+        let drag = || json!({"drag": "e1", "to": "e2"});
+        let taken = |list: Vec<Value>| steps(Some(&Value::Array(list)));
+        let four = || vec![hold(10_000); 4];
+        // 40 s of holds and one drag are 45 s.
+        assert!(taken([four(), vec![drag()]].concat()).is_ok());
+        for more in [
+            hold(10),
+            json!({"wait": 1}),
+            json!({"wait_for": {"text": "x"}, "timeout_ms": 1}),
+        ] {
+            let e = taken([four(), vec![drag(), more]].concat()).unwrap_err();
+            assert_eq!(e.field, "steps");
+            assert!(e.problem.contains("not 450"), "{}", e.problem);
+            assert!(e.problem.contains("several calls"), "{}", e.problem);
+        }
+        // Clicks and typing count for nothing, and waits alone each have
+        // their own time, as ever.
+        assert!(taken([four(), vec![drag(), json!({"click": "e1"})]].concat()).is_ok());
+        assert!(taken(vec![json!({"wait": 45_000}); 32]).is_ok());
+        // Core types from the engine's own door are counted the same way.
+        let core = |ms: u64| Step::Hold {
+            chord: "a".into(),
+            ms,
+        };
+        assert_eq!(check_time(&vec![core(1000); 32]), Ok(()));
+        assert!(check_time(&vec![core(u64::MAX); 5]).is_err());
+        assert_eq!(check_time(&[]), Ok(()));
+    }
+
+    #[test]
     fn text_mistakes() {
         assert_eq!(bad(json!({"set": "e5"})).field, "steps[2].text");
         assert_eq!(bad(json!({"set": "e5", "text": 5})).field, "steps[2].text");
@@ -1455,6 +1706,12 @@ mod tests {
             r#"{"click":"e12"}"#,
             r#"{"click":"e12","button":"right"}"#,
             r#"{"click":"e12","count":2}"#,
+            r#"{"click":"e12","with":"ctrl"}"#,
+            r#"{"hover":"e12"}"#,
+            r#"{"drag":"e3","to":"e9"}"#,
+            r#"{"drag":"e3","to":"e9","via":[{"x":10,"y":20}]}"#,
+            r#"{"drag":"e3","to":"e9","button":"right"}"#,
+            r#"{"hold":"space","ms":800}"#,
             r#"{"invoke":"e3"}"#,
             r#"{"set":"e5","text":"hello"}"#,
             r#"{"type":"hello","into":"e5"}"#,

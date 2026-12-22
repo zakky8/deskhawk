@@ -14,6 +14,7 @@ use deskhawk_core::{Rect, Result, WindowInfo};
 use deskhawk_scene::scene::RawNode;
 
 use crate::guard::{Guard, Watch};
+use crate::keycodes::MacKey;
 use crate::open::OpenTarget;
 use crate::plan::InputEvent;
 
@@ -122,6 +123,12 @@ pub(crate) trait Sys: Send + Sync {
 
     /// Post real input, tagged as the engine's own.
     fn send(&self, events: &[InputEvent]) -> Result<()>;
+
+    /// Is this key down now, whoever pressed it?
+    fn key_down(&self, key: MacKey) -> bool;
+
+    /// Is a mouse button down now, whoever pressed it?
+    fn button_down(&self) -> bool;
 
     /// Open an app, a file or an address through the workspace.
     fn open(&self, target: &OpenTarget) -> Result<()>;

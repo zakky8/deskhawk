@@ -78,6 +78,14 @@ pub fn vk_keysym(vk: u16) -> Option<u32> {
     })
 }
 
+/// The keysym of the same modifier on the right side of the keyboard.
+pub fn right_side(keysym: u32) -> Option<u32> {
+    match keysym {
+        XK_SHIFT_L | XK_CONTROL_L | XK_ALT_L | XK_SUPER_L => Some(keysym + 1),
+        _ => None,
+    }
+}
+
 /// The keysyms a keyboard mapping may use for a character, most likely
 /// first. Latin-1 characters are their own keysym; every other character is
 /// its code point plus 0x01000000. Layouts for other scripts often still

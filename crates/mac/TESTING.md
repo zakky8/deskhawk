@@ -191,6 +191,29 @@ seconds after Return.
   in a row all print `route=input` with no `Paused` error. If they pause, the
   tag on the product's events is not being seen by its own watch.
 
+The probe has no commands for the steps that rest the pointer or keep
+something down. Check them with the `deskhawk` program, again with your hands
+off after Return. `deskhawk see` gives the refs and the points.
+
+- `deskhawk act hover <a toolbar button>`: the pointer rests on it and its
+  tooltip shows. Say whether the reply lists the tooltip and says
+  `confirmed`, or says `no_change`.
+- `deskhawk act drag <a point on the title bar> to <a point further down>`:
+  the window goes along and stays there, and the reply says `confirmed` and
+  lists its move.
+- `deskhawk act drag <a point before a word> to <a point behind it>`: the word
+  is selected.
+- `deskhawk act hold a 1000`: the letter appears. Say how many times.
+- In Finder, click one file by hand, then `deskhawk act click <another file>
+  --with cmd`: both are selected.
+- `deskhawk act hold shift 8000`, and press a letter key after two seconds:
+  the step ends at once with `paused` and says how long it lasted. The next
+  letter you type is a small one, so nothing stays down.
+- Drag the window a long way, and move the mouse meanwhile: the window goes
+  back to where it was, and the reply says that the button was let go there.
+  The same with Control+Option+Shift+X in place of the mouse; then
+  `deskhawk resume`.
+
 ### 10. Scroll direction
 
 Put fifty lines into the document, scroll to the top by hand, then

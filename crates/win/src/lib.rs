@@ -39,7 +39,11 @@ mod uia;
 mod winlist;
 
 use std::sync::Arc;
+#[cfg(windows)]
+use std::time::Duration;
 
+#[cfg(windows)]
+use deskhawk_core::Bounds;
 use deskhawk_core::{
     Change, Desktop, ElementColors, FindHit, Look, LookTarget, MarkedLook, Query, Result,
     SeeOptions, Snapshot, Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
@@ -154,6 +158,10 @@ impl Desktop for WinDesktop {
         self.engine.act(steps, stop_on_error)
     }
 
+    fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
+        Ok(self.engine.act_within(step, bounds))
+    }
+
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
         self.engine.timeline.changes_since(since)
     }
@@ -193,6 +201,10 @@ impl Desktop for WinDesktop {
 
     fn stop(&self, reason: &str) {
         self.engine.stop(reason)
+    }
+
+    fn end_input(&self, most: Duration) {
+        self.engine.turn.end(most)
     }
 }
 

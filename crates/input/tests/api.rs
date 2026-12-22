@@ -27,7 +27,23 @@ fn the_tag_and_the_default_configuration_are_as_published() {
 
 #[cfg(windows)]
 mod windows_only {
+    use std::time::Duration;
+
+    use deskhawk_core::{Anywhere, Bounds, Error, Result};
+    use deskhawk_scene::held::{Cut, Way};
+
     use super::*;
+
+    /// Nothing may be pressed in a test that runs on its own, so whatever
+    /// else goes wrong, this answer ends it.
+    fn never() -> Result<()> {
+        Err(Error::new(ErrorCode::Stopped, "not in a test"))
+    }
+
+    fn nothing_was_pressed(done: std::result::Result<(), Cut>, code: ErrorCode) {
+        let cut = done.unwrap_err();
+        assert_eq!((cut.why.code, cut.after), (code, None), "{}", cut.why);
+    }
 
     #[test]
     fn a_bad_chord_is_invalid_and_presses_nothing() {
@@ -72,15 +88,74 @@ mod windows_only {
     }
 
     #[test]
+    fn a_click_with_modifiers_is_checked_like_one_without() {
+        let ctrl = &input::parse_chord("ctrl+a").unwrap()[..1];
+        for count in [0u8, 4] {
+            let err = input::click_with(10, 10, MouseButton::Left, count, ctrl).unwrap_err();
+            assert_eq!(err.code, ErrorCode::Invalid, "count {count}");
+        }
+        let err = input::click_with(1_000_000, 5, MouseButton::Left, 1, ctrl).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn a_hover_or_drag_with_a_point_on_no_screen_is_invalid_and_presses_nothing() {
+        let far = (1_000_000, 1_000_000);
+        assert_eq!(
+            input::hover(far, (10, 10)).unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        for (from, via, to) in [
+            (far, vec![], (10, 10)),
+            ((10, 10), vec![far], (20, 20)),
+            ((10, 10), vec![], far),
+        ] {
+            let way = Way::new(from, &via, to).unwrap();
+            let done = input::drag(&way, MouseButton::Left, &never, &Anywhere, &never, &never);
+            nothing_was_pressed(done, ErrorCode::Invalid);
+        }
+    }
+
+    #[test]
+    fn a_hold_that_may_not_begin_presses_nothing() {
+        struct Outside;
+        impl Bounds for Outside {
+            fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+                Err(Error::new(ErrorCode::OutOfScope, "outside"))
+            }
+            fn keyboard(&self) -> Result<()> {
+                self.points(&[])
+            }
+        }
+        // A key that hardly any keyboard has and nothing listens to.
+        let keys = input::parse_chord("f24").unwrap();
+        let time = Duration::from_millis(10);
+        nothing_was_pressed(
+            input::hold(&keys, time, &never, &Anywhere, &never),
+            ErrorCode::Stopped,
+        );
+        nothing_was_pressed(
+            input::hold(&keys, time, &never, &Outside, &never),
+            ErrorCode::OutOfScope,
+        );
+        let other_window = || Err(Error::refused("another window came to the front"));
+        nothing_was_pressed(
+            input::hold(&keys, time, &never, &Anywhere, &other_window),
+            ErrorCode::Refused,
+        );
+    }
+
+    #[test]
     fn a_huge_scroll_is_invalid() {
-        assert_eq!(
-            input::scroll_at(10, 10, 0, 1001).unwrap_err().code,
-            ErrorCode::Invalid
-        );
-        assert_eq!(
-            input::scroll_at(10, 10, -1001, 0).unwrap_err().code,
-            ErrorCode::Invalid
-        );
+        // The last one has no positive twin.
+        for much in [1001, -1001, i32::MIN] {
+            for (dx, dy) in [(0, much), (much, 0)] {
+                assert_eq!(
+                    input::scroll_at(10, 10, dx, dy).unwrap_err().code,
+                    ErrorCode::Invalid
+                );
+            }
+        }
     }
 
     #[test]

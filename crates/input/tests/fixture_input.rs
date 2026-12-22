@@ -21,14 +21,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::{Anywhere, Error, Result};
 use deskhawk_input as input;
 use deskhawk_input::{ErrorCode, Guard, GuardConfig, MouseButton};
+use deskhawk_scene::held::Way;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetCursorPos, GetDlgItem, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, SendMessageTimeoutW, SetCursorPos, GUITHREADINFO,
@@ -133,6 +137,23 @@ impl Fixture {
     fn ctl(&self, id: i32) -> HWND {
         // SAFETY: GetDlgItem takes any handle and id and reports failure.
         unsafe { GetDlgItem(Some(self.hwnd), id) }.unwrap_or_else(|e| panic!("control {id}: {e}"))
+    }
+
+    /// The window's place on the screen: left, top, right, bottom.
+    fn place(&self) -> (i32, i32, i32, i32) {
+        let mut r = RECT::default();
+        // SAFETY: `r` outlives the call.
+        unsafe { GetWindowRect(self.hwnd, &mut r) }.expect("fixture rect");
+        (r.left, r.top, r.right, r.bottom)
+    }
+
+    /// The middle of the window's title bar, where it can be dragged.
+    fn title_bar(&self) -> (i32, i32) {
+        let (left, top, right, _) = self.place();
+        let mut inside = POINT::default();
+        // SAFETY: `inside` outlives the call.
+        assert!(unsafe { ClientToScreen(self.hwnd, &mut inside) }.as_bool());
+        ((left + right) / 2, (top + inside.y) / 2)
     }
 
     /// The middle of a control, in physical screen pixels.
@@ -297,6 +318,10 @@ mod spy {
         pub scan: u32,
         /// Wheel delta for wheel events, 0 otherwise.
         pub wheel: i32,
+        /// Where a mouse event was, `(0, 0)` for keyboard events.
+        pub at: (i32, i32),
+        /// The system's time of the event, in milliseconds.
+        pub time: u32,
     }
 
     static TAGGED: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -383,6 +408,8 @@ mod spy {
                     vk: info.vkCode,
                     scan: info.scanCode,
                     wheel: 0,
+                    at: (0, 0),
+                    time: info.time,
                 });
             } else {
                 OTHER_SOFTWARE.fetch_add(1, Ordering::SeqCst);
@@ -411,6 +438,8 @@ mod spy {
                     vk: 0,
                     scan: 0,
                     wheel,
+                    at: (info.pt.x, info.pt.y),
+                    time: info.time,
                 });
             } else {
                 OTHER_SOFTWARE.fetch_add(1, Ordering::SeqCst);
@@ -425,6 +454,7 @@ use spy::Spy;
 
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
+const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
@@ -512,6 +542,271 @@ fn click_at_presses_the_add_button() {
     assert_eq!(count(&events, WM_LBUTTONUP), 3);
     assert_eq!(count(&events, WM_RBUTTONDOWN), 1);
     assert_eq!(count(&events, WM_MBUTTONDOWN), 1);
+    report_bystanders();
+}
+
+/// The answer to every question a drag or a hold asks on its way.
+fn go_on() -> Result<()> {
+    Ok(())
+}
+
+/// Says yes for this long, then that DeskHawk was stopped.
+fn stop_after(time: Duration) -> impl Fn() -> Result<()> {
+    let start = Instant::now();
+    move || {
+        if start.elapsed() < time {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorCode::Stopped, "stopped by the test"))
+        }
+    }
+}
+
+/// Where the events of this kind were.
+fn places(events: &[spy::Event], message: u32) -> Vec<(i32, i32)> {
+    let of_kind = events.iter().filter(|e| e.message == message);
+    of_kind.map(|e| e.at).collect()
+}
+
+fn near(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs() <= 2 && (a.1 - b.1).abs() <= 2
+}
+
+/// Is a mouse button, or one of these keys, down as far as the system says?
+fn anything_down(keys: &[i32]) -> bool {
+    const BUTTONS: [i32; 3] = [0x01, 0x02, 0x04];
+    // SAFETY: a plain query; no pointers.
+    let down = |vk: &i32| unsafe { GetAsyncKeyState(*vk) } < 0;
+    BUTTONS.iter().chain(keys).any(down)
+}
+
+#[test]
+#[ignore = "sends real input to the fixture window"]
+fn hover_rests_the_pointer_and_presses_nothing() {
+    let _serial = one_at_a_time();
+    let _home = PointerHome::save();
+    let fx = Fixture::start();
+    let _spy = Spy::start();
+    let at = fx.center(ID_ADD);
+    // The second time the pointer is there already and has to move all the same.
+    for round in 1..=2 {
+        if !fx.in_front() {
+            println!("{SKIPPED}");
+            return;
+        }
+        input::hover(at, (at.0 - 1, at.1)).expect("hover");
+        assert!(near(pointer(), at));
+        assert!(seen(WM_MOUSEMOVE, 2 * round), "round {round}");
+    }
+    let events = spy::events();
+    assert_eq!(events.len(), count(&events, WM_MOUSEMOVE), "{events:?}");
+    assert_eq!(fx.caption(ID_COUNT), "Count: 0");
+}
+
+#[test]
+#[ignore = "sends real input to the fixture window"]
+fn drag_moves_the_window_by_its_title_bar() {
+    let _serial = one_at_a_time();
+    let _home = PointerHome::save();
+    let fx = Fixture::start();
+    let _spy = Spy::start();
+    let before = fx.place();
+    let from = fx.title_bar();
+    let corner = (from.0 - 120, from.1);
+    let to = (from.0 - 120, from.1 - 80);
+    let way = Way::new(from, &[corner], to).expect("a way");
+
+    if !fx.in_front() {
+        println!("{SKIPPED}");
+        return;
+    }
+    let done = input::drag(&way, MouseButton::Left, &go_on, &Anywhere, &go_on, &go_on);
+    done.expect("drag");
+    let moved = || {
+        let now = fx.place();
+        near((now.0 - before.0, now.1 - before.1), (-120, -80))
+    };
+    assert!(wait_for(SOON, moved), "from {before:?} to {:?}", fx.place());
+
+    assert!(seen(WM_LBUTTONUP, 1));
+    let events = spy::events();
+    let (down, up) = (
+        places(&events, WM_LBUTTONDOWN),
+        places(&events, WM_LBUTTONUP),
+    );
+    assert!(down.len() == 1 && near(down[0], from), "{down:?}");
+    assert!(up.len() == 1 && near(up[0], to), "{up:?}");
+    let moves = places(&events, WM_MOUSEMOVE);
+    println!("{} moves in {} ms", moves.len(), way.time().as_millis());
+    assert!(moves.iter().any(|at| near(*at, corner)), "{moves:?}");
+    assert!(!anything_down(&[]));
+    report_bystanders();
+}
+
+#[test]
+#[ignore = "sends real input to the fixture window"]
+fn a_drag_that_ends_early_lets_go_where_it_began() {
+    let _serial = one_at_a_time();
+    let _home = PointerHome::save();
+    let fx = Fixture::start();
+    let _spy = Spy::start();
+    let before = fx.place();
+    let from = fx.title_bar();
+    let way = Way::new(from, &[], (from.0 - 300, from.1 - 150)).expect("a way");
+
+    // A stop on the way: the window is back where it was.
+    if !fx.in_front() {
+        println!("{SKIPPED}");
+        return;
+    }
+    let stop = stop_after(Duration::from_millis(250));
+    let done = input::drag(&way, MouseButton::Left, &stop, &Anywhere, &go_on, &go_on);
+    let cut = done.unwrap_err();
+    println!("{}", cut.of_drag(&way));
+    assert_eq!(cut.why.code, ErrorCode::Stopped);
+    assert_eq!((cut.at, cut.stuck), (Some(from), false));
+    assert!(seen(WM_LBUTTONUP, 1));
+    let up = places(&spy::events(), WM_LBUTTONUP);
+    assert!(up.len() == 1 && near(up[0], from), "{up:?}");
+    assert!(!anything_down(&[]));
+    assert!(wait_for(SOON, || fx.place() == before));
+
+    // A bug on the way: the same.
+    if !fx.in_front() {
+        println!("{SKIPPED}");
+        return;
+    }
+    spy::clear();
+    let started = Instant::now();
+    let breaks = || {
+        assert!(started.elapsed() < Duration::from_millis(250), "a bug");
+        Ok(())
+    };
+    let broke = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        input::drag(&way, MouseButton::Left, &breaks, &Anywhere, &go_on, &go_on)
+    }));
+    assert!(broke.is_err());
+    assert!(seen(WM_LBUTTONUP, 1));
+    let up = places(&spy::events(), WM_LBUTTONUP);
+    assert!(up.len() == 1 && near(up[0], from), "{up:?}");
+    assert!(!anything_down(&[]));
+    assert!(wait_for(SOON, || fx.place() == before));
+    report_bystanders();
+}
+
+#[test]
+#[ignore = "sends real input to the fixture window"]
+fn hold_keeps_a_chord_down_for_its_time_and_no_longer() {
+    const SHIFT: i32 = 0xA0;
+    const A: i32 = 0x41;
+    let _serial = one_at_a_time();
+    let _home = PointerHome::save();
+    let fx = Fixture::start();
+    let _spy = Spy::start();
+    let (x, y) = fx.center(ID_NAME);
+    let keys = input::parse_chord("shift+a").expect("a chord");
+
+    if !fx.in_front() {
+        println!("{SKIPPED}");
+        return;
+    }
+    input::click_at(x, y, MouseButton::Left, 1).expect("click the edit");
+    assert!(
+        wait_for(SOON, || fx.focus() == fx.ctl(ID_NAME)),
+        "the click did not put the keyboard on the edit"
+    );
+
+    if !fx.has_keyboard(ID_NAME) {
+        println!("{SKIPPED}");
+        return;
+    }
+    let time = Duration::from_millis(400);
+    input::hold(&keys, time, &go_on, &Anywhere, &go_on).expect("hold");
+    assert!(seen(WM_KEYUP, 2));
+    // One press that lasts: the letter is there once.
+    assert!(
+        wait_for(SOON, || fx.text(ID_NAME).eq_ignore_ascii_case("a")),
+        "edit holds {:?}",
+        fx.text(ID_NAME)
+    );
+    let events: Vec<spy::Event> = spy::events().into_iter().filter(|e| e.vk != 0).collect();
+    let order: Vec<(u32, i32)> = events.iter().map(|e| (e.message, e.vk as i32)).collect();
+    assert_eq!(
+        order,
+        [
+            (WM_KEYDOWN, SHIFT),
+            (WM_KEYDOWN, A),
+            (WM_KEYUP, A),
+            (WM_KEYUP, SHIFT)
+        ]
+    );
+    let lasted = events[2].time.wrapping_sub(events[1].time);
+    println!(
+        "the key was down for {lasted} ms of {} asked",
+        time.as_millis()
+    );
+    assert!((380..900).contains(&lasted));
+    assert!(!anything_down(&[SHIFT, A]));
+
+    // A stop on the way ends it at once.
+    if !fx.has_keyboard(ID_NAME) {
+        println!("{SKIPPED}");
+        return;
+    }
+    spy::clear();
+    let long = Duration::from_secs(5);
+    let stop = stop_after(Duration::from_millis(200));
+    let cut = input::hold(&keys, long, &stop, &Anywhere, &go_on).unwrap_err();
+    println!("{}", cut.of_hold(long));
+    assert_eq!((cut.why.code, cut.stuck), (ErrorCode::Stopped, false));
+    assert!(cut.after.is_some_and(|t| t < Duration::from_secs(1)));
+    assert!(seen(WM_KEYUP, 2));
+    assert!(!anything_down(&[SHIFT, A]));
+    report_bystanders();
+}
+
+#[test]
+#[ignore = "sends real input to the fixture window"]
+fn click_with_a_modifier_has_it_down_around_the_click() {
+    let _serial = one_at_a_time();
+    let _home = PointerHome::save();
+    let fx = Fixture::start();
+    let _spy = Spy::start();
+    let (x, y) = fx.center(ID_ADD);
+    for (round, (chord, vk)) in [("ctrl+a", 0xA2), ("shift+a", 0xA0)]
+        .into_iter()
+        .enumerate()
+    {
+        let modifier = &input::parse_chord(chord).expect("a chord")[..1];
+        if !fx.in_front() {
+            println!("{SKIPPED}");
+            return;
+        }
+        spy::clear();
+        input::click_with(x, y, MouseButton::Left, 1, modifier).expect("click_with");
+        let clicked = format!("Count: {}", round + 1);
+        assert!(
+            wait_for(SOON, || fx.caption(ID_COUNT) == clicked),
+            "count is {:?}",
+            fx.caption(ID_COUNT)
+        );
+        assert!(seen(WM_KEYUP, 1));
+        let order: Vec<(u32, u32)> = spy::events()
+            .iter()
+            .filter(|e| e.message != WM_MOUSEMOVE)
+            .map(|e| (e.message, e.vk))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (WM_KEYDOWN, vk),
+                (WM_LBUTTONDOWN, 0),
+                (WM_LBUTTONUP, 0),
+                (WM_KEYUP, vk)
+            ]
+        );
+        assert!(!anything_down(&[vk as i32]));
+    }
     report_bystanders();
 }
 

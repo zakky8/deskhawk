@@ -336,6 +336,11 @@ fn mistakes_end_with_code_2_before_anything_is_sent() {
         &["--fake", "act", "click", "e1", "key", "enter"],
         &["--fake", "act", "invoke", "Save"],
         &["--fake", "act", "type", "hello", "world"],
+        &["--fake", "act", "hover"],
+        &["--fake", "act", "drag", "e8", "e9"],
+        &["--fake", "act", "hold", "space"],
+        &["--fake", "act", "hold", "space", "5"],
+        &["--fake", "act", "click", "e1", "--with"],
         &["--fake", "act", "click", "e1", "--json", "steps.json"],
         &["--fake", "act", "--json", missing.to_str().unwrap()],
         &["--fake", "act", "--json", "-"],
@@ -979,6 +984,78 @@ fn act_takes_words_or_json_and_reports_each_step() {
 }
 
 #[test]
+fn hover_drag_and_hold_through_the_command_line() {
+    let mut bed = Bed::new("pointer");
+    bed.start_host(&[]);
+    let (code, out, err) = bed.run(&[
+        "--fake",
+        "act",
+        "hover",
+        "e1",
+        "then",
+        "drag",
+        "e8",
+        "to",
+        "e9",
+        "via",
+        "300,300",
+        "--right",
+        "then",
+        "hold",
+        "ctrl+space",
+        "50",
+        "then",
+        "click",
+        "e1",
+        "--with",
+        "ctrl+shift",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let text = untimed(&out);
+    for line in [
+        "1. hover e1 -> no_change (input, N ms)",
+        "2. drag e8 to e9 via 300,300 right -> no_change (input, N ms)",
+        "3. hold ctrl+space 50ms -> no_change (input, N ms)",
+        "4. click e1 with ctrl+shift -> ",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    // The same as JSON.
+    let steps = r#"[{"hover":{"x":120,"y":150}},
+        {"drag":"e8","to":"e9","via":[{"x":300,"y":300}],"button":"right"},
+        {"hold":"ctrl+space","ms":50},{"click":"e1","with":"ctrl+shift"}]"#;
+    let (code, out, err) =
+        bed.run_with_input(&["--fake", "act", "--json", "-", "--as-json"], steps);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let data = json_of(&out);
+    assert_eq!(data["steps"][0]["step"], "hover 120,150");
+    assert_eq!(data["steps"][1]["step"], "drag e8 to e9 via 300,300 right");
+    assert_eq!(data["steps"][2]["route"], "input");
+    assert_eq!(data["steps"][3]["step"], "click e1 with ctrl+shift");
+
+    // More than 45 seconds of it in one call never reach the host.
+    let long = r#"[{"hold":"a","ms":10000},{"hold":"a","ms":10000},{"wait":30000}]"#;
+    let (code, _, err) = bed.run_with_input(&["--fake", "act", "--json", "-"], long);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("not 50000"), "{err}");
+
+    // After a stop none of them runs.
+    let (code, _, _) = bed.run(&["--fake", "stop"]);
+    assert_eq!(code, 0);
+    for step in [
+        &["hover", "e1"][..],
+        &["drag", "e8", "to", "e9"],
+        &["hold", "space", "50"],
+        &["click", "e1", "--with", "ctrl"],
+    ] {
+        let (code, out, _) = bed.run(&[&["--fake", "act"], step].concat());
+        assert_eq!(code, 1, "{step:?}: {out}");
+        assert!(out.contains(" -> refused"), "{step:?}: {out}");
+        assert!(out.contains("stopped"), "{step:?}: {out}");
+    }
+}
+
+#[test]
 fn two_client_names_keep_separate_cursors() {
     let mut bed = Bed::new("cursors");
     bed.start_host(&[]);
@@ -1589,6 +1666,9 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
         &["--fake", "see", "--window", "0x1002"][..],
         &["--fake", "find", "e", "--window", "0x1002"],
         &["--fake", "act", "click", "960,560"],
+        &["--fake", "act", "hover", "960,560"],
+        &["--fake", "act", "drag", "e1", "to", "960,560"],
+        &["--fake", "act", "drag", "e8", "to", "e9", "via", "960,560"],
         &["--fake", "act", "focus", "0x1002"],
         &["--fake", "look", "screen"],
         &["--fake", "look", "window", "0x1002"],

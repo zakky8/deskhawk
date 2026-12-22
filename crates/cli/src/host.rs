@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use deskhawk_core::{Desktop, RunState};
+use deskhawk_core::{Desktop, RunState, MAX_HOLD_MS};
 use serde_json::{json, Value};
 
 use crate::audit::Audit;
@@ -42,6 +42,9 @@ pub const IDLE_VAR: &str = "DESKHAWK_IDLE_EXIT_S";
 const TICK_MS: u32 = 250;
 /// A host that was told to shut down waits this long for calls in flight.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(50);
+/// Then the longest `hold`, and some more, for a key or a button that is
+/// still down.
+const LAST_INPUT_GRACE: Duration = Duration::from_millis(MAX_HOLD_MS + 2_000);
 /// The reason the guard of every engine gives for a stop made with the stop
 /// key. A caller can give any reason, this one too, so a stop counts as the
 /// person's only when no stop call was running when it was first seen.
@@ -337,6 +340,16 @@ impl Drop for Connected {
     }
 }
 
+/// The threads of this program end with it, wherever they are. So however
+/// [`run`] ends, no step may have a key or a button down by then.
+struct InputEnds(Arc<dyn Desktop>);
+
+impl Drop for InputEnds {
+    fn drop(&mut self) {
+        self.0.end_input(LAST_INPUT_GRACE);
+    }
+}
+
 pub struct Options {
     /// Full pipe name.
     pub pipe: String,
@@ -395,6 +408,7 @@ pub fn run(
             return 1;
         }
     };
+    let _input_ends = InputEnds(desktop.clone());
     let first = desktop.status();
     if format::stop_key_inactive(&first) {
         crate::warn(format::STOP_KEY_INACTIVE);
@@ -521,6 +535,29 @@ mod tests {
 
     fn reason(desktop: &FakeDesktop) -> Option<String> {
         desktop.status().reason
+    }
+
+    #[test]
+    fn a_host_that_ends_leaves_nothing_down() {
+        let desktop = Arc::new(FakeDesktop::new());
+        let engine = desktop.clone();
+        let suffix = format!("unit-host-ends-{}", std::process::id());
+        let pipe = crate::pipe::name_for(&suffix).unwrap();
+        let options = Options {
+            pipe: pipe.clone(),
+            idle_exit_s: 1,
+            state_dir: None,
+            audit: Audit::off(),
+            fake: true,
+        };
+        assert_eq!(desktop.input_ended(), None);
+        assert_eq!(run(options, || Ok(engine)), 0);
+        // On macOS and Linux a host leaves its lock file.
+        let _ = fs::remove_file(format!("{pipe}.lock"));
+        let most = desktop.input_ended().expect("asked at the end");
+        assert!(most > Duration::from_millis(MAX_HOLD_MS));
+        // The command that ends a host waits longer than the host does.
+        assert!(crate::cli::HOST_EXIT_WAIT > SHUTDOWN_GRACE + LAST_INPUT_GRACE);
     }
 
     #[test]

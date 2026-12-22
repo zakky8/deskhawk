@@ -110,6 +110,23 @@ pub fn parse_chord(chord: &str) -> Result<Vec<Key>> {
     }
 }
 
+/// Parse the modifiers of `click --with`: one or more of ctrl, shift, alt
+/// and win, joined by `+`.
+pub fn parse_modifiers(text: &str) -> Result<Vec<Key>> {
+    let mut modifiers: Vec<Key> = Vec::new();
+    for name in text.split('+') {
+        let Some(vk) = modifier_vk(&name.trim().to_ascii_lowercase()) else {
+            return Err(Error::invalid(format!(
+                "a click can hold ctrl, shift, alt and win, joined by +, not {text:?}"
+            )));
+        };
+        if !modifiers.iter().any(|m| m.vk == vk) {
+            modifiers.push(Key { vk, modifier: true });
+        }
+    }
+    Ok(modifiers)
+}
+
 fn modifier_vk(name: &str) -> Option<u16> {
     Some(match name {
         "ctrl" | "control" => VK_CONTROL,
@@ -368,6 +385,23 @@ mod tests {
     fn modifiers_without_a_key_are_invalid() {
         invalid("ctrl+shift");
         invalid("ctrl+alt+shift+win");
+    }
+
+    #[test]
+    fn the_modifiers_of_a_click() {
+        let held = |text: &str| -> Vec<u16> {
+            let keys = parse_modifiers(text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+            assert!(keys.iter().all(|k| k.modifier));
+            keys.iter().map(|k| k.vk).collect()
+        };
+        assert_eq!(held("ctrl"), [0x11]);
+        assert_eq!(held(" Shift + ALT "), [0x10, 0x12]);
+        assert_eq!(held("cmd"), held("win"));
+        assert_eq!(held("ctrl+control+shift"), [0x11, 0x10]);
+        for wrong in ["", "+", "ctrl+", "ctrl+a", "a", "enter", "ctrl shift"] {
+            let e = parse_modifiers(wrong).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Invalid, "{wrong:?}");
+        }
     }
 
     #[test]

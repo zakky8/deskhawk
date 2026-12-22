@@ -36,6 +36,7 @@
 
 mod actions;
 mod axnames;
+mod down;
 mod engine;
 mod find;
 mod guard;
@@ -57,9 +58,10 @@ mod engine_tests;
 mod fake;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use deskhawk_core::{
-    Change, Desktop, FindHit, Look, LookTarget, Query, SeeOptions, Snapshot, Status, Step,
+    Bounds, Change, Desktop, FindHit, Look, LookTarget, Query, SeeOptions, Snapshot, Status, Step,
     StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 pub use deskhawk_core::{Error, ErrorCode, Result};
@@ -203,6 +205,10 @@ impl Desktop for MacDesktop {
         self.engine.act(steps, stop_on_error)
     }
 
+    fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
+        Ok(self.engine.act_within(step, bounds))
+    }
+
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
         self.engine.timeline.changes_since(since)
     }
@@ -221,6 +227,10 @@ impl Desktop for MacDesktop {
 
     fn stop(&self, reason: &str) {
         self.engine.stop(reason)
+    }
+
+    fn end_input(&self, most: Duration) {
+        self.engine.turn.end(most)
     }
 }
 

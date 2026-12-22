@@ -321,7 +321,9 @@ fn door_steps_allowed(params: &Value) -> Result<(), String> {
         return Ok(());
     };
     match serde_json::from_value::<Vec<deskhawk_core::Step>>(given.clone()) {
-        Ok(steps) => crate::steps::check_type_lengths(&steps),
+        Ok(steps) => {
+            crate::steps::check_type_lengths(&steps).and_then(|()| crate::steps::check_time(&steps))
+        }
         Err(_) => Ok(()),
     }
 }
@@ -2271,6 +2273,13 @@ mod tests {
             Ok(())
         );
         assert_eq!(door_steps_allowed(&json!({ "op": "act" })), Ok(()));
+        // Nor does it let one call hold keys for longer than 45 seconds.
+        let holds = |n: usize| {
+            let hold = json!({ "hold": { "chord": "a", "ms": 10_000 } });
+            door_steps_allowed(&json!({ "op": "act", "steps": vec![hold; n] }))
+        };
+        assert_eq!(holds(4), Ok(()));
+        assert!(holds(5).unwrap_err().contains("not 50000"));
     }
 
     #[cfg(feature = "mcp")]

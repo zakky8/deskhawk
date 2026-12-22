@@ -399,7 +399,7 @@ fn parse_step(v: &Value, marks: &MarkTable) -> Result<Step> {
                 Some(n) if (1..=3).contains(&n) => n as u8,
                 Some(n) => return Err(Error::invalid(format!("count must be 1 to 3, not {n}"))),
             };
-            Ok(Step::Click { target, button, count })
+            Ok(Step::Click { target, button, count, with: String::new() })
         }
         "invoke" | "press" => Ok(Step::Invoke { target: need_target(f, marks, "invoke")? }),
         "set" => Ok(Step::Set {
@@ -620,7 +620,8 @@ mod tests {
                     Step::Click {
                         target: Target::Ref("e12".into()),
                         button: MouseButton::Left,
-                        count: 1
+                        count: 1,
+                        with: String::new(),
                     }
                 );
                 assert_eq!(
@@ -701,7 +702,8 @@ mod tests {
                 steps: vec![Step::Click {
                     target: Target::Ref("p3".into()),
                     button: MouseButton::Left,
-                    count: 1
+                    count: 1,
+                    with: String::new(),
                 }],
                 stop_on_error: true
             }

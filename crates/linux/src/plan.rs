@@ -16,7 +16,7 @@ use crate::keysyms::{self, NO_SYMBOL, XK_ISO_LEVEL3_SHIFT, XK_RETURN, XK_SHIFT_L
 use crate::Key;
 
 /// Most wheel notches in one scroll, as in the Windows backend.
-pub const MAX_NOTCHES: i32 = 1000;
+pub const MAX_NOTCHES: u32 = 1000;
 /// The pointer rests this long at a point before a button or the wheel.
 const HOVER_MS: u16 = 12;
 /// Between the clicks of a double or triple click.
@@ -285,10 +285,17 @@ pub fn text_plan(text: &str, map: &Keymap, state: KeyState) -> Result<Vec<Ev>> {
     Ok(out)
 }
 
-/// The events for a parsed chord: every key down in order (modifiers come
-/// first in a parsed chord), then every key up in reverse.
-pub fn chord_plan(keys: &[Key], map: &Keymap, state: KeyState) -> Result<Vec<Ev>> {
-    let mut codes = Vec::with_capacity(keys.len());
+/// A key of a chord, and for a modifier the key of the same one on the
+/// right side of the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChordKey {
+    pub code: u8,
+    pub right: Option<u8>,
+}
+
+/// The keys of a parsed chord on this keyboard, in its order.
+pub fn chord_keys(keys: &[Key], map: &Keymap, state: KeyState) -> Result<Vec<ChordKey>> {
+    let mut found = Vec::with_capacity(keys.len());
     for key in keys {
         let keysym = keysyms::vk_keysym(key.vk)
             .ok_or_else(|| Error::invalid("the chord has a key this system has no name for"))?;
@@ -300,16 +307,26 @@ pub fn chord_plan(keys: &[Key], map: &Keymap, state: KeyState) -> Result<Vec<Ev>
                 .map(|h| h.code)
                 .or_else(|| map.code_of(keysym))
         };
-        codes.push(code.ok_or_else(|| {
-            Error::refused("the keyboard layout has no key for a key of the chord")
-        })?);
+        found.push(ChordKey {
+            code: code.ok_or_else(|| {
+                Error::refused("the keyboard layout has no key for a key of the chord")
+            })?,
+            right: keysyms::right_side(keysym).and_then(|right| map.code_of(right)),
+        });
     }
-    let downs = codes.iter().map(|c| Ev::Key {
-        code: *c,
+    Ok(found)
+}
+
+/// The events for a parsed chord: every key down in order (modifiers come
+/// first in a parsed chord), then every key up in reverse.
+pub fn chord_plan(keys: &[Key], map: &Keymap, state: KeyState) -> Result<Vec<Ev>> {
+    let keys = chord_keys(keys, map, state)?;
+    let downs = keys.iter().map(|k| Ev::Key {
+        code: k.code,
         down: true,
     });
-    let ups = codes.iter().rev().map(|c| Ev::Key {
-        code: *c,
+    let ups = keys.iter().rev().map(|k| Ev::Key {
+        code: k.code,
         down: false,
     });
     Ok(downs.chain(ups).collect())
@@ -330,7 +347,8 @@ pub fn still_down(events: &[Ev], sent: usize) -> Vec<Ev> {
     held.into_iter().rev().collect()
 }
 
-fn point(x: i32, y: i32) -> Result<Ev> {
+/// The move to a point, when it is on the screen.
+pub fn point(x: i32, y: i32) -> Result<Ev> {
     match (i16::try_from(x), i16::try_from(y)) {
         (Ok(x), Ok(y)) if x >= 0 && y >= 0 => Ok(Ev::Move { x, y }),
         _ => Err(Error::invalid("the point is not on the screen")),
@@ -339,12 +357,17 @@ fn point(x: i32, y: i32) -> Result<Ev> {
 
 /// The X button of a mouse button. Buttons are numbered from one; left,
 /// middle, right are 1, 2, 3.
-fn button_number(button: MouseButton) -> u8 {
+pub fn button_number(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 1,
         MouseButton::Middle => 2,
         MouseButton::Right => 3,
     }
+}
+
+/// The events that take the pointer to a point, where it rests a moment.
+pub fn go_plan(x: i32, y: i32) -> Result<Vec<Ev>> {
+    Ok(vec![point(x, y)?, Ev::Pause(HOVER_MS)])
 }
 
 /// The events for a click: move, rest, then press and release `count` times.
@@ -355,7 +378,7 @@ pub fn click_plan(x: i32, y: i32, button: MouseButton, count: u8) -> Result<Vec<
         )));
     }
     let b = button_number(button);
-    let mut out = vec![point(x, y)?, Ev::Pause(HOVER_MS)];
+    let mut out = go_plan(x, y)?;
     for i in 0..count {
         if i > 0 {
             out.push(Ev::Pause(CLICK_GAP_MS));
@@ -372,6 +395,23 @@ pub fn click_plan(x: i32, y: i32, button: MouseButton, count: u8) -> Result<Vec<
     Ok(out)
 }
 
+/// The events that begin a drag where the pointer is by now. A press goes
+/// where the pointer is, so it is put on the point once more.
+pub fn press_plan(x: i32, y: i32, button: MouseButton) -> Result<Vec<Ev>> {
+    let button = button_number(button);
+    Ok(vec![point(x, y)?, Ev::Button { button, down: true }])
+}
+
+/// The events that rest the pointer on a point. It comes from `beside`, a
+/// point next to it, so that the app sees it move even if it was there
+/// already.
+pub fn hover_plan(at: (i32, i32), beside: (i32, i32)) -> Result<Vec<Ev>> {
+    let at = point(at.0, at.1)?;
+    // A point at the edge of the screen may have none beside it.
+    let beside = point(beside.0, beside.1).unwrap_or(at);
+    Ok(vec![beside, Ev::Pause(HOVER_MS), at])
+}
+
 /// The events for turning the wheel at a point. Positive `dy` scrolls down,
 /// positive `dx` scrolls right; the unit is one notch.
 ///
@@ -379,7 +419,7 @@ pub fn click_plan(x: i32, y: i32, button: MouseButton, count: u8) -> Result<Vec<
 /// notch is a press and release of button 4 (up), 5 (down), 6 (left) or
 /// 7 (right).
 pub fn scroll_plan(x: i32, y: i32, dx: i32, dy: i32) -> Result<Vec<Ev>> {
-    if dx.abs() > MAX_NOTCHES || dy.abs() > MAX_NOTCHES {
+    if dx.unsigned_abs() > MAX_NOTCHES || dy.unsigned_abs() > MAX_NOTCHES {
         return Err(Error::invalid(format!(
             "scroll of more than {MAX_NOTCHES} notches"
         )));
@@ -463,6 +503,44 @@ pub(crate) mod tests {
         group: 0,
         caps: false,
     };
+
+    #[test]
+    fn a_modifier_knows_the_key_on_the_right_side() {
+        let mut map = us_keymap();
+        let right_shift = 62u8;
+        let start = (right_shift - map.min_keycode) as usize * map.per;
+        map.syms[start] = XK_SHIFT_L + 1;
+        let chord = parse_chord("ctrl+shift+a").unwrap();
+        let keys = chord_keys(&chord, &map, PLAIN).unwrap();
+        let key = |code, right| ChordKey { code, right };
+        assert_eq!(
+            keys,
+            [key(37, None), key(50, Some(right_shift)), key(38, None)]
+        );
+    }
+
+    #[test]
+    fn a_drag_begins_like_a_click_and_a_hover_comes_from_beside() {
+        let press = press_plan(10, 20, MouseButton::Right).unwrap();
+        let click = click_plan(10, 20, MouseButton::Right, 1).unwrap();
+        assert_eq!(go_plan(10, 20).unwrap(), click[..2]);
+        assert_eq!(press, [click[0], click[2]]);
+        let up = Ev::Button {
+            button: 3,
+            down: false,
+        };
+        assert_eq!(still_down(&press, press.len()), [up]);
+
+        let (here, beside) = (Ev::Move { x: 10, y: 20 }, Ev::Move { x: 9, y: 20 });
+        assert_eq!(
+            hover_plan((10, 20), (9, 20)).unwrap(),
+            [beside, Ev::Pause(HOVER_MS), here]
+        );
+        // At the edge of the screen there is no point beside it.
+        assert!(hover_plan((0, 20), (-1, 20)).is_ok());
+        assert!(hover_plan((-1, 20), (0, 20)).is_err());
+        assert!(press_plan(-1, 20, MouseButton::Left).is_err());
+    }
 
     #[test]
     fn the_core_rules_read_a_keycode() {
@@ -795,6 +873,10 @@ pub(crate) mod tests {
         assert_eq!(
             scroll_plan(10, 10, 0, 0).unwrap(),
             vec![Ev::Move { x: 10, y: 10 }]
+        );
+        assert_eq!(
+            scroll_plan(10, 10, 0, i32::MIN).unwrap_err().code,
+            ErrorCode::Invalid
         );
         assert_eq!(
             scroll_plan(10, 10, 0, 1001).unwrap_err().code,

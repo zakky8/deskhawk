@@ -117,7 +117,7 @@ pub fn definitions() -> Value {
         }),
         json!({
             "name": "act",
-            "description": "Run 1 to 32 steps in order and report each step's effect and the screen changes it caused. Refs such as \"e12\" come from see and find; prefer invoke, set, toggle and select (the control's own action) to click, type, key and scroll (real input).",
+            "description": "Run 1 to 32 steps in order and report each step's effect and the screen changes it caused. Refs such as \"e12\" come from see and find; prefer invoke, set, toggle and select (the control's own action) to click, hover, drag, type, key, hold and scroll (real input).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -126,7 +126,7 @@ pub fn definitions() -> Value {
                         "minItems": 1,
                         "maxItems": 32,
                         "items": { "type": "object" },
-                        "description": "One action per step: {\"click\":\"e12\"} (or a point {\"x\":10,\"y\":20}; optional \"button\":\"right\" or \"middle\", \"count\":2), {\"invoke\":\"e3\"}, {\"set\":\"e5\",\"text\":\"hello\"}, {\"type\":\"hello\",\"into\":\"e5\"} (into is optional), {\"key\":\"ctrl+s\"}, {\"scroll\":\"e9\",\"dy\":3} (wheel notches, positive is down; also \"dx\"), {\"toggle\":\"e4\",\"to\":true} (without to it flips), {\"select\":\"e7\"}, {\"expand\":\"e8\"}, {\"collapse\":\"e8\"}, {\"focus\":\"Save As\"} (a window title or id), {\"open\":\"notepad\"} (an app, file or URL), {\"wait\":500} (ms), {\"wait_for\":{\"text\":\"Saved\"},\"timeout_ms\":5000} (a condition as in wait)."
+                        "description": "One action per step: {\"click\":\"e12\"} (or a point {\"x\":10,\"y\":20}; optional \"button\":\"right\" or \"middle\", \"count\":2, \"with\":\"ctrl+shift\"), {\"hover\":\"e12\"}, {\"drag\":\"e3\",\"to\":\"e9\"} (refs or points; optional \"via\":[up to 8 points], \"button\":\"right\"), {\"invoke\":\"e3\"}, {\"set\":\"e5\",\"text\":\"hello\"}, {\"type\":\"hello\",\"into\":\"e5\"} (into is optional), {\"key\":\"ctrl+s\"}, {\"hold\":\"space\",\"ms\":800} (10 to 10000), {\"scroll\":\"e9\",\"dy\":3} (wheel notches, positive is down; also \"dx\"), {\"toggle\":\"e4\",\"to\":true} (without to it flips), {\"select\":\"e7\"}, {\"expand\":\"e8\"}, {\"collapse\":\"e8\"}, {\"focus\":\"Save As\"} (a window title or id), {\"open\":\"notepad\"} (an app, file or URL), {\"wait\":500} (ms), {\"wait_for\":{\"text\":\"Saved\"},\"timeout_ms\":5000} (a condition as in wait). In a call with a hold or a drag, the holds, drags (5 s each) and waits may take 45 s together."
                     },
                     "stop_on_error": { "type": "boolean", "description": "Default true: skip the rest after a step fails or is refused." },
                     "since": since()

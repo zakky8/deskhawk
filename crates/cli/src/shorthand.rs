@@ -6,9 +6,10 @@
 //! that happens to be `then`, or that starts with `--`, is taken as text.
 //!
 //! ```text
-//! click <ref | X,Y> [--right | --middle] [--double | --triple]
+//! click <ref | X,Y> [--right | --middle] [--double | --triple] [--with <modifiers>]
+//! hover <ref | X,Y>       drag <ref | X,Y> to <ref | X,Y> [via X,Y]... [--right]
 //! invoke <ref>            set <ref> <text>        type <text> [--into <ref>]
-//! key <chord>             scroll <ref | X,Y> <dy> [<dx>]
+//! key <chord>             hold <chord> <ms>       scroll <ref | X,Y> <dy> [<dx>]
 //! toggle <ref> [on | off] select <ref>            expand <ref>    collapse <ref>
 //! focus <window>          open <target>           wait <ms>
 //! wait-for <condition> [--timeout MS]
@@ -25,7 +26,7 @@ use serde_json::{json, Map, Value};
 
 use crate::steps;
 
-pub const VERBS: &str = "click, invoke, set, type, key, scroll, toggle, select, expand, collapse, focus, open, wait, wait-for";
+pub const VERBS: &str = "click, invoke, set, type, key, hover, drag, hold, scroll, toggle, select, expand, collapse, focus, open, wait, wait-for";
 pub const CONDITIONS: &str = "change, quiet, element, text, window";
 
 /// Options of the command itself, which may stand before the first step and
@@ -238,7 +239,34 @@ fn step(c: &mut Cursor) -> Result<Value, String> {
         "click" => {
             let t = c.fixed("click", "a ref or a point X,Y", "click e12")?;
             m.insert("click".into(), target(t));
-            own = &["--right", "--middle", "--double", "--triple"];
+            own = &["--right", "--middle", "--double", "--triple", "--with"];
+        }
+        "hover" => {
+            let t = c.fixed("hover", "a ref or a point X,Y", "hover e12")?;
+            m.insert("hover".into(), target(t));
+        }
+        "drag" => {
+            const EX: &str = "drag e3 to e9";
+            let from = c.fixed("drag", "a ref or a point X,Y", EX)?;
+            m.insert("drag".into(), target(from));
+            let word = c.fixed("drag", "the word to and where it ends", EX)?;
+            if word != "to" {
+                return Err(format!(
+                    "drag needs the word to between its two ends, got `{word}`; for example: {EX}"
+                ));
+            }
+            let to = c.fixed("drag", "a ref or a point X,Y after the word to", EX)?;
+            m.insert("to".into(), target(to));
+            let mut via = Vec::new();
+            while c.peek() == Some("via") {
+                c.at += 1;
+                let point = c.fixed("via", "a point X,Y", "drag e3 to e9 via 400,300")?;
+                via.push(target(point));
+            }
+            if !via.is_empty() {
+                m.insert("via".into(), json!(via));
+            }
+            own = &["--right"];
         }
         "invoke" | "select" | "expand" | "collapse" => {
             let r = c.fixed(verb, "a ref", &format!("{verb} e12"))?;
@@ -258,6 +286,12 @@ fn step(c: &mut Cursor) -> Result<Value, String> {
         "key" => {
             let chord = c.fixed("key", "a key or chord", "key ctrl+s")?;
             m.insert("key".into(), json!(chord));
+        }
+        "hold" => {
+            let chord = c.fixed("hold", "a key or chord and the time", "hold space 800")?;
+            m.insert("hold".into(), json!(chord));
+            let ms: u64 = c.number("hold", "a number of milliseconds", "hold space 800")?;
+            m.insert("ms".into(), json!(ms));
         }
         "scroll" => {
             let t = c.fixed(
@@ -328,7 +362,16 @@ fn step(c: &mut Cursor) -> Result<Value, String> {
                 "--right" | "--middle" => {
                     c.at += 1;
                     if m.insert("button".into(), json!(&flag[2..])).is_some() {
-                        return Err("click takes one of --right and --middle, not both".into());
+                        return Err(match verb {
+                            "drag" => "--right is given twice".into(),
+                            _ => "click takes one of --right and --middle, not both".into(),
+                        });
+                    }
+                }
+                "--with" => {
+                    let keys = c.value("--with", "click e12 --with ctrl")?;
+                    if m.insert("with".into(), json!(keys)).is_some() {
+                        return Err("--with is given twice; join the keys, as in ctrl+shift".into());
                     }
                 }
                 "--double" | "--triple" => {
@@ -368,11 +411,14 @@ pub fn act(tokens: &[String], outer: &Outer) -> Result<(Vec<Value>, Vec<Found>),
         found: Vec::new(),
     };
     let mut list = Vec::new();
+    let mut checked = Vec::new();
     while c.outer_option()? {}
     while c.peek().is_some() {
         let value = step(&mut c)?;
         let number = list.len() + 1;
-        steps::step(&value, list.len()).map_err(|e| format!("step {number}: {}", e.message()))?;
+        let step = steps::step(&value, list.len())
+            .map_err(|e| format!("step {number}: {}", e.message()))?;
+        checked.push(step);
         list.push(value);
         if c.peek() == Some("then") {
             c.at += 1;
@@ -388,6 +434,7 @@ pub fn act(tokens: &[String], outer: &Outer) -> Result<(Vec<Value>, Vec<Found>),
             deskhawk_core::MAX_STEPS
         ));
     }
+    steps::check_time(&checked)?;
     Ok((list, c.found))
 }
 
@@ -453,6 +500,30 @@ mod tests {
         assert_eq!(
             one(&["click", "e12", "--triple", "--middle"]),
             json!({"click": "e12", "button": "middle", "count": 3})
+        );
+        assert_eq!(
+            one(&["click", "e12", "--with", "ctrl+shift", "--right"]),
+            json!({"click": "e12", "button": "right", "with": "ctrl+shift"})
+        );
+        assert_eq!(one(&["hover", "e12"]), json!({"hover": "e12"}));
+        assert_eq!(
+            one(&["hover", "120,300"]),
+            json!({"hover": {"x": 120, "y": 300}})
+        );
+        assert_eq!(
+            one(&["drag", "e3", "to", "e9"]),
+            json!({"drag": "e3", "to": "e9"})
+        );
+        assert_eq!(
+            one(&["drag", "10,20", "to", "e9", "via", "30,40", "via", "-5,6", "--right"]),
+            json!({
+                "drag": {"x": 10, "y": 20}, "to": "e9",
+                "via": [{"x": 30, "y": 40}, {"x": -5, "y": 6}], "button": "right"
+            })
+        );
+        assert_eq!(
+            one(&["hold", "ctrl+space", "800"]),
+            json!({"hold": "ctrl+space", "ms": 800})
         );
         assert_eq!(one(&["invoke", "e3"]), json!({"invoke": "e3"}));
         assert_eq!(
@@ -680,6 +751,28 @@ mod tests {
             .contains("unexpected `--gone` after `wait-for text`"));
         assert!(mistake(&["click", "e1", "--right", "--middle"]).contains("not both"));
         assert!(mistake(&["click", "e1", "--double", "--triple"]).contains("not both"));
+        assert!(mistake(&["click", "e1", "--with"]).starts_with("--with needs a value"));
+        assert!(mistake(&["click", "e1", "--with", "ctrl", "--with", "alt"])
+            .starts_with("--with is given twice"));
+        assert!(mistake(&["hover"]).starts_with("hover needs a ref or a point X,Y"));
+        assert!(mistake(&["hover", "e1", "--right"]).starts_with("unexpected `--right`"));
+        assert!(mistake(&["drag", "e1"]).starts_with("drag needs the word to"));
+        assert!(mistake(&["drag", "e1", "e2"]).contains("got `e2`"));
+        assert!(mistake(&["drag", "e1", "to"]).starts_with("drag needs a ref or a point X,Y after"));
+        assert!(mistake(&["drag", "e1", "to", "e2", "via"]).starts_with("via needs a point X,Y"));
+        assert!(mistake(&["drag", "e1", "to", "e2", "via", "e3"])
+            .starts_with("step 1: steps[0].via[0]: must be a point"));
+        assert!(mistake(&["drag", "e1", "to", "e2", "--middle"])
+            .starts_with("unexpected `--middle` after the drag step"));
+        assert!(mistake(&["drag", "e1", "to", "e2", "--right", "--right"])
+            .contains("--right is given twice"));
+        assert!(mistake(&["hold", "space"]).starts_with("hold needs a number of milliseconds"));
+        assert!(mistake(&["hold", "space", "10001"]).starts_with("step 1: steps[0].ms"));
+        // Together they take too long.
+        let holds: Vec<&str> = std::iter::repeat_n(["hold", "space", "10000", "then"], 5)
+            .flatten()
+            .collect();
+        assert!(mistake(&holds[..holds.len() - 1]).contains("not 50000"));
         // Two steps without `then`, and a text of several words without quotes.
         assert!(mistake(&["click", "e1", "key", "enter"])
             .starts_with("unexpected `key` after the click step"));

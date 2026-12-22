@@ -188,6 +188,22 @@ Wayland: every command of this table must print `effect Refused, error
 Some(Unsupported)` with a detail that names the RemoteDesktop portal and
 says the route is not built. Nothing may move or be typed.
 
+`linux_probe` has no commands for the steps that rest the pointer or keep
+something down. Check them with the `deskhawk` program, on X11 and with your
+hands off after Return. `deskhawk see` gives the refs and the points.
+
+| Command | Expected |
+|---|---|
+| `deskhawk act hover <a toolbar button>` | its tooltip shows. Say whether the reply lists it and says `confirmed`, or says `no_change` |
+| `deskhawk act drag <a point on a title bar> to <another point>` | the window goes along and stays there; `confirmed`, with its move |
+| `deskhawk act drag <a point before a word> to <a point behind it>` | the word is selected |
+| `deskhawk act hold a 1000` | the letter appears. Say how many times |
+| `deskhawk act click <a second list item> --with ctrl` | it is selected as well as the first |
+| `deskhawk act hold shift 8000`, and press a letter key after two seconds | the step ends at once with `paused`; the next letter you type is a small one |
+| a long drag of a window, and move the mouse meanwhile | the window goes back to where it was, and the reply says so |
+
+On Wayland each of them is refused as `unsupported`, and nothing moves.
+
 ## 8. The guard (X11 only)
 
 `guard 30`, then:

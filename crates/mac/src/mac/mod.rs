@@ -28,6 +28,7 @@ use objc2_core_graphics::{CGPreflightListenEventAccess, CGPreflightScreenCapture
 
 use crate::engine::{lock, NO_ACCESSIBILITY};
 use crate::guard::{Guard, Watch};
+use crate::keycodes::MacKey;
 use crate::open::OpenTarget;
 use crate::plan::InputEvent;
 use crate::sys::{EventSink, Handle, PatternOp, Permissions, ReadOut, Shot, Sys};
@@ -173,6 +174,14 @@ impl Sys for MacSys {
         let sent = input::send(events);
         self.stale.store(true, Ordering::SeqCst);
         sent
+    }
+
+    fn key_down(&self, key: MacKey) -> bool {
+        input::key_down(key)
+    }
+
+    fn button_down(&self) -> bool {
+        input::button_down()
     }
 
     fn open(&self, target: &OpenTarget) -> Result<()> {

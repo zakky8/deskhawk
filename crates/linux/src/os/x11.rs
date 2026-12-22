@@ -11,8 +11,10 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use deskhawk_core::{Error, ErrorCode, Rect, Result};
+use deskhawk_core::{Bounds, Error, ErrorCode, MouseButton, Rect, Result};
+use deskhawk_scene::held::{self, Cut, Keyboard, Mouse, Point, RealTime, Way};
 use x11rb::connection::Connection;
+use x11rb::cookie::VoidCookie;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
 };
@@ -20,9 +22,11 @@ use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
 use crate::engine::lock;
-use crate::plan::{self, Ev, KeyState, Keymap};
+use crate::guard::GuardState;
+use crate::plan::{self, ChordKey, Ev, KeyState, Keymap};
 use crate::session::{self, PixelFormat};
 use crate::winlog::XWin;
+use crate::Key;
 
 /// How long the window manager gets to bring a window to the front.
 const ACTIVATE_WAIT: Duration = Duration::from_millis(700);
@@ -30,6 +34,10 @@ const ACTIVATE_WAIT: Duration = Duration::from_millis(700);
 const BAND_BYTES: usize = 4 << 20;
 /// Most windows taken from the window manager's list.
 const MAX_WINDOWS: usize = 512;
+/// How often letting go of a key or a button is tried.
+const RELEASE_TRIES: usize = 3;
+/// The bits of the pointer's state for its first three buttons.
+const BUTTONS: u16 = 0b111 << 8;
 
 pub(super) fn x_error<E>(_: E) -> Error {
     Error::os("the X server did not answer")
@@ -321,15 +329,24 @@ impl X {
         Ok((map, state))
     }
 
-    fn fake(&self, kind: u8, detail: u8, root: u32, x: i16, y: i16) -> Result<()> {
+    fn fake(
+        &self,
+        kind: u8,
+        detail: u8,
+        root: u32,
+        x: i16,
+        y: i16,
+    ) -> Result<Option<VoidCookie<'_, RustConnection>>> {
         // Time 0 is "now"; device 0 is the server's own XTEST device.
         self.conn
             .xtest_fake_input(kind, detail, 0, root, x, y, 0)
-            .map_err(x_error)?;
-        Ok(())
+            .map(Some)
+            .map_err(x_error)
     }
 
-    fn one(&self, ev: &Ev) -> Result<()> {
+    /// Ask for one event. The server's answer can be asked for afterwards;
+    /// a pause has none.
+    fn one(&self, ev: &Ev) -> Result<Option<VoidCookie<'_, RustConnection>>> {
         match *ev {
             Ev::Key { code, down } => self.fake(
                 if down {
@@ -358,9 +375,58 @@ impl X {
             Ev::Pause(ms) => {
                 self.conn.flush().map_err(x_error)?;
                 std::thread::sleep(Duration::from_millis(ms as u64));
-                Ok(())
+                Ok(None)
             }
         }
+    }
+
+    /// Send the events of a step that keeps something down between two
+    /// calls. The server says for each that it took it. After an error what
+    /// these events pressed is let go.
+    fn sure(&self, events: &[Ev]) -> Result<()> {
+        for (sent, ev) in events.iter().enumerate() {
+            let taken = self.one(ev).and_then(|asked| match asked {
+                Some(asked) => asked.check().map_err(x_error),
+                None => Ok(()),
+            });
+            if let Err(e) = taken {
+                // The one that failed may have gone out all the same.
+                for up in plan::still_down(events, sent + 1) {
+                    let _ = self.one(&up);
+                }
+                let _ = self.conn.flush();
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Let go, and try again when the server does not take it.
+    fn let_go(&self, up: Ev) -> Result<()> {
+        let mut done = self.sure(&[up]);
+        for _ in 1..RELEASE_TRIES {
+            if done.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            done = self.sure(&[up]);
+        }
+        done
+    }
+
+    pub fn a_button_is_down(&self) -> Result<bool> {
+        let pointer = self.conn.query_pointer(self.root).map_err(x_error)?;
+        let mask = u16::from(pointer.reply().map_err(x_error)?.mask);
+        Ok(mask & BUTTONS != 0)
+    }
+
+    /// Is one of these keys down now, whoever pressed it?
+    fn key_is_down(&self, codes: impl IntoIterator<Item = u8>) -> Result<bool> {
+        let asked = self.conn.query_keymap().map_err(x_error)?;
+        let keys = asked.reply().map_err(x_error)?.keys;
+        Ok(codes
+            .into_iter()
+            .any(|code| keys[usize::from(code / 8)] & (1 << (code % 8)) != 0))
     }
 
     /// Send a plan of input events. `go_on` is asked before every event;
@@ -373,6 +439,10 @@ impl X {
             ));
         }
         let _turn = lock(&self.sending);
+        self.send_in_turn(events, go_on)
+    }
+
+    fn send_in_turn(&self, events: &[Ev], go_on: &dyn Fn() -> Result<()>) -> Result<()> {
         for (sent, ev) in events.iter().enumerate() {
             if let Err(e) = go_on().and_then(|()| self.one(ev)) {
                 for up in plan::still_down(events, sent) {
@@ -406,13 +476,69 @@ impl X {
 
     pub fn click(
         &self,
-        x: i32,
-        y: i32,
-        button: deskhawk_core::MouseButton,
+        (x, y): Point,
+        button: MouseButton,
         count: u8,
+        with: &[Key],
+        guard: &GuardState,
         go_on: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
-        self.send(&plan::click_plan(x, y, button, count)?, go_on)
+        let clicks = plan::click_plan(x, y, button, count)?;
+        if with.is_empty() {
+            return self.send(&clicks, go_on);
+        }
+        let keys = self.keys(with)?;
+        let _turn = lock(&self.sending);
+        let board = Board { x: self, guard };
+        held::with_modifiers(&board, &keys, &RealTime::new(), || {
+            self.send_in_turn(&clicks, go_on)
+        })
+    }
+
+    pub fn hover(&self, at: Point, beside: Point, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+        self.send(&plan::hover_plan(at, beside)?, go_on)
+    }
+
+    /// See [`held::drag`].
+    pub fn drag(
+        &self,
+        way: &Way,
+        button: MouseButton,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+        lands: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut> {
+        for (x, y) in way.points() {
+            plan::point(*x, *y).map_err(Cut::before)?;
+        }
+        let _turn = lock(&self.sending);
+        let mouse = Button { x: self, button };
+        let time = RealTime::new();
+        held::drag(&mouse, way, &time, clear, bounds, begins, lands)
+    }
+
+    /// See [`held::hold`].
+    pub fn hold(
+        &self,
+        keys: &[Key],
+        time: Duration,
+        guard: &GuardState,
+        clear: &dyn Fn() -> Result<()>,
+        bounds: &dyn Bounds,
+        begins: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Cut> {
+        let keys = self.keys(keys).map_err(Cut::before)?;
+        let _turn = lock(&self.sending);
+        let board = Board { x: self, guard };
+        let clock = RealTime::new();
+        held::hold(&board, &keys, time, &clock, clear, bounds, begins)
+    }
+
+    /// The keys of a chord on this keyboard.
+    fn keys(&self, chord: &[Key]) -> Result<Vec<ChordKey>> {
+        let (map, state) = self.keyboard()?;
+        plan::chord_keys(chord, &map, state)
     }
 
     pub fn scroll(
@@ -431,7 +557,7 @@ impl X {
         self.send(&plan::text_plan(text, &map, state)?, go_on)
     }
 
-    pub fn press(&self, keys: &[crate::Key], go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    pub fn press(&self, keys: &[Key], go_on: &dyn Fn() -> Result<()>) -> Result<()> {
         let (map, state) = self.keyboard()?;
         self.send(&plan::chord_plan(keys, &map, state)?, go_on)
     }
@@ -508,5 +634,72 @@ impl X {
             .conn
             .send_event(false, window, EventMask::NO_EVENT, event);
         let _ = self.conn.flush();
+    }
+}
+
+/// The mouse button of a drag.
+struct Button<'a> {
+    x: &'a X,
+    button: MouseButton,
+}
+
+impl Mouse for Button<'_> {
+    fn go_to(&self, at: Point) -> Result<()> {
+        self.x.sure(&plan::go_plan(at.0, at.1)?)
+    }
+
+    fn press(&self, at: Point) -> Result<()> {
+        self.x.sure(&plan::press_plan(at.0, at.1, self.button)?)
+    }
+
+    fn drag_to(&self, at: Point) -> Result<()> {
+        self.x.sure(&[plan::point(at.0, at.1)?])
+    }
+
+    fn release(&self, at: Point) -> Result<()> {
+        // The pointer goes there in one move. The release is right behind
+        // it, and goes out whatever became of the move.
+        if let Ok(there) = plan::point(at.0, at.1) {
+            let _ = self.x.one(&there);
+        }
+        self.x.let_go(Ev::Button {
+            button: plan::button_number(self.button),
+            down: false,
+        })
+    }
+}
+
+/// The keyboard, key by key.
+struct Board<'a> {
+    x: &'a X,
+    guard: &'a GuardState,
+}
+
+impl Keyboard for Board<'_> {
+    type Key = ChordKey;
+
+    fn is_down(&self, key: ChordKey) -> bool {
+        self.x
+            .key_is_down([key.code].into_iter().chain(key.right))
+            .unwrap_or(false)
+    }
+
+    fn press(&self, key: ChordKey) -> Result<()> {
+        self.guard.forget_key(key.code);
+        self.x.sure(&[Ev::Key {
+            code: key.code,
+            down: true,
+        }])
+    }
+
+    fn release(&self, key: ChordKey) -> Result<()> {
+        self.x.let_go(Ev::Key {
+            code: key.code,
+            down: false,
+        })
+    }
+
+    fn persons(&self, key: ChordKey) -> bool {
+        self.guard.persons_key(key.code)
     }
 }

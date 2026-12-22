@@ -32,20 +32,25 @@ pub const WHEEL_RIGHT_SIGN: i32 = -1;
 pub enum InputEvent {
     /// Move the pointer.
     Move { x: i32, y: i32 },
+    /// Move the pointer while this button is down.
+    Drag { x: i32, y: i32, button: MouseButton },
     /// A mouse button goes down. `clicks` is 1 for a first press, 2 for the
-    /// press that makes a double click, 3 for a triple click.
+    /// press that makes a double click, 3 for a triple click. `flags` are
+    /// the modifiers that go with the click; an app reads them here.
     Down {
         x: i32,
         y: i32,
         button: MouseButton,
         clicks: u8,
+        flags: u64,
     },
-    /// The button comes up again, with the same `clicks`.
+    /// The button comes up again, with the same `clicks` and `flags`.
     Up {
         x: i32,
         y: i32,
         button: MouseButton,
         clicks: u8,
+        flags: u64,
     },
     /// A key goes down or up. `flags` is the modifier mask in force.
     Key { code: u16, down: bool, flags: u64 },
@@ -89,29 +94,50 @@ pub fn chord_plan(keys: &[MacKey]) -> Vec<InputEvent> {
     out
 }
 
-/// The events for `count` clicks at a point: move there, rest a moment,
-/// then press and release, numbering the clicks so the app sees a double or
-/// triple click.
-pub fn click_plan(x: i32, y: i32, button: MouseButton, count: u8) -> Vec<InputEvent> {
-    let mut out = vec![
+/// The events that take the pointer to a point, where it rests a moment.
+pub fn go_plan(x: i32, y: i32) -> Vec<InputEvent> {
+    vec![
         InputEvent::Move { x, y },
         InputEvent::Pause { ms: HOVER_MS },
-    ];
+    ]
+}
+
+/// The events for `count` clicks at a point: move there, rest a moment,
+/// then press and release, numbering the clicks so the app sees a double or
+/// triple click. `flags` are the modifiers held around them.
+pub fn click_plan(x: i32, y: i32, button: MouseButton, count: u8, flags: u64) -> Vec<InputEvent> {
+    let mut out = go_plan(x, y);
     for clicks in 1..=count.clamp(1, 3) {
         out.push(InputEvent::Down {
             x,
             y,
             button,
             clicks,
+            flags,
         });
         out.push(InputEvent::Up {
             x,
             y,
             button,
             clicks,
+            flags,
         });
     }
     out
+}
+
+/// The events that rest the pointer on a point. It comes from `beside`, a
+/// point next to it, so that the app sees it move even if it was there
+/// already.
+pub fn hover_plan(at: (i32, i32), beside: (i32, i32)) -> Vec<InputEvent> {
+    vec![
+        InputEvent::Move {
+            x: beside.0,
+            y: beside.1,
+        },
+        InputEvent::Pause { ms: HOVER_MS },
+        InputEvent::Move { x: at.0, y: at.1 },
+    ]
 }
 
 /// The events for a wheel turn at a point. Positive `dy` scrolls down and
@@ -232,11 +258,13 @@ pub fn releases(events: &[InputEvent], sent: usize) -> Vec<InputEvent> {
                 y,
                 button,
                 clicks,
+                ..
             } => held.push(InputEvent::Up {
                 x: *x,
                 y: *y,
                 button: *button,
                 clicks: *clicks,
+                flags: 0,
             }),
             InputEvent::Up { button, .. } => {
                 held.retain(|h| !matches!(h, InputEvent::Up { button: b, .. } if b == button))
@@ -304,7 +332,7 @@ mod tests {
     #[test]
     fn a_click_moves_rests_presses_and_releases() {
         assert_eq!(
-            click_plan(100, 200, MouseButton::Left, 1),
+            click_plan(100, 200, MouseButton::Left, 1, FLAG_COMMAND),
             vec![
                 InputEvent::Move { x: 100, y: 200 },
                 InputEvent::Pause { ms: HOVER_MS },
@@ -312,21 +340,31 @@ mod tests {
                     x: 100,
                     y: 200,
                     button: MouseButton::Left,
-                    clicks: 1
+                    clicks: 1,
+                    flags: FLAG_COMMAND
                 },
                 InputEvent::Up {
                     x: 100,
                     y: 200,
                     button: MouseButton::Left,
-                    clicks: 1
+                    clicks: 1,
+                    flags: FLAG_COMMAND
                 },
             ]
         );
     }
 
     #[test]
+    fn a_hover_comes_from_beside() {
+        let hover = hover_plan((7, 8), (6, 8));
+        assert_eq!(hover[0], InputEvent::Move { x: 6, y: 8 });
+        assert_eq!(hover[2], InputEvent::Move { x: 7, y: 8 });
+        assert!(releases(&hover, hover.len()).is_empty());
+    }
+
+    #[test]
     fn a_double_click_numbers_its_clicks() {
-        let plan = click_plan(5, 6, MouseButton::Right, 2);
+        let plan = click_plan(5, 6, MouseButton::Right, 2, 0);
         let states: Vec<(bool, u8)> = plan
             .iter()
             .filter_map(|e| match e {
@@ -345,8 +383,8 @@ mod tests {
             .collect();
         assert_eq!(states, vec![(true, 1), (false, 1), (true, 2), (false, 2)]);
         // More than three is cut to three; zero still clicks once.
-        assert_eq!(click_plan(0, 0, MouseButton::Left, 9).len(), 2 + 6);
-        assert_eq!(click_plan(0, 0, MouseButton::Left, 0).len(), 2 + 2);
+        assert_eq!(click_plan(0, 0, MouseButton::Left, 9, 0).len(), 2 + 6);
+        assert_eq!(click_plan(0, 0, MouseButton::Left, 0, 0).len(), 2 + 2);
         assert!(releases(&plan, plan.len()).is_empty());
     }
 
@@ -489,14 +527,15 @@ mod tests {
         assert_eq!(releases(&plan, 1), vec![key(KC_COMMAND, false, 0)]);
         assert!(releases(&plan, 0).is_empty());
 
-        let click = click_plan(1, 2, MouseButton::Left, 1);
+        let click = click_plan(1, 2, MouseButton::Left, 1, FLAG_SHIFT);
         assert_eq!(
             releases(&click, 3),
             vec![InputEvent::Up {
                 x: 1,
                 y: 2,
                 button: MouseButton::Left,
-                clicks: 1
+                clicks: 1,
+                flags: 0
             }]
         );
     }

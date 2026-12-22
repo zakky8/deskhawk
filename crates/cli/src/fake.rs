@@ -6,24 +6,43 @@
 //! It touches nothing outside this process.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    Change, ChangeKind, ColorShare, Desktop, Effect, Element, ElementColors, Error, ErrorCode,
-    FindHit, Look, LookTarget, MouseButton, Query, Rect, Result, RunState, Scope, SeeOptions,
-    Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo, WindowSel,
-    MAX_STEPS, MAX_WAIT_MS,
+    drag_echo, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect, Element,
+    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Query, Rect, Result,
+    RunState, Scope, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil,
+    WindowInfo, WindowSel, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
 
 pub const EDITOR_ID: u64 = 0x1001;
 pub const NOTES_ID: u64 = 0x1002;
 
+/// How long the pretend pointer stays at each place of a drag, and how often
+/// a hold looks around.
+const TICK: Duration = Duration::from_millis(10);
+
 pub struct FakeDesktop {
     inner: Mutex<Inner>,
     changed: Condvar,
     started: Instant,
+    /// Happens once: in the middle of the next `drag` or `hold`, or before
+    /// the input of another step under a limit.
+    #[cfg(test)]
+    midway: Mutex<Option<Midway>>,
+    /// How many drags and holds got here.
+    #[cfg(test)]
+    long_steps: AtomicUsize,
+    /// Set by [`Desktop::end_input`].
+    #[cfg(test)]
+    input_ended: Mutex<Option<Duration>>,
 }
+
+#[cfg(test)]
+type Midway = Box<dyn FnOnce(&FakeDesktop) + Send>;
 
 struct FakeWindow {
     info: WindowInfo,
@@ -485,6 +504,16 @@ impl Inner {
         hits
     }
 
+    /// The middle of a ref, or the point itself.
+    fn spot(&self, target: &Target) -> Option<(i32, i32)> {
+        match target {
+            Target::Point { x, y } => Some((*x, *y)),
+            Target::Ref(r) => self
+                .locate(r)
+                .map(|(wi, ei)| self.windows[wi].elements[ei].rect.center()),
+        }
+    }
+
     fn is_password(&self, r: &str) -> bool {
         self.locate(r)
             .is_some_and(|(wi, ei)| self.windows[wi].elements[ei].password)
@@ -508,6 +537,7 @@ impl Inner {
                 target,
                 button,
                 count,
+                with,
             } => {
                 let mut s = format!("click {}", at(target));
                 match button {
@@ -518,8 +548,19 @@ impl Inner {
                 if *count > 1 {
                     s.push_str(&format!(" x{count}"));
                 }
+                if !with.is_empty() {
+                    s.push_str(&format!(" with {with}"));
+                }
                 s
             }
+            Step::Hover { target } => format!("hover {}", at(target)),
+            Step::Drag {
+                from,
+                to,
+                via,
+                button,
+            } => drag_echo(&at(from), &at(to), via, *button),
+            Step::Hold { chord, ms } => format!("hold {chord} {ms}ms"),
             Step::Invoke { target } => format!("invoke {target}"),
             Step::Set { target, text } => {
                 format!("set {target} {}", shown(text, self.is_password(target)))
@@ -678,6 +719,7 @@ impl Inner {
                 target: Target::Ref(r),
                 button,
                 count,
+                with,
             } => {
                 let Some(at) = self.locate(r) else {
                     return gone(r);
@@ -686,7 +728,7 @@ impl Inner {
                 if e.rect.is_empty() {
                     return Outcome::refused(ErrorCode::Refused, format!("{r} has no rectangle"));
                 }
-                let simple = *button == MouseButton::Left && *count == 1;
+                let simple = *button == MouseButton::Left && *count == 1 && with.is_empty();
                 if simple && e.actions.iter().any(|a| a == "invoke") {
                     return Outcome {
                         route: "input",
@@ -699,7 +741,16 @@ impl Inner {
                 target: Target::Point { .. },
                 ..
             }
+            | Step::Hover {
+                target: Target::Point { .. },
+            }
             | Step::Scroll { .. } => Outcome::done(Effect::NoChange, "input"),
+            Step::Hover {
+                target: Target::Ref(r),
+            } => match self.locate(r) {
+                Some(_) => Outcome::done(Effect::NoChange, "input"),
+                None => gone(r),
+            },
             Step::Set { target, text } => {
                 let Some(at) = self.locate(target) else {
                     return gone(target);
@@ -864,6 +915,7 @@ impl Inner {
             }
             // Handled by the caller, which must not hold the lock while it sleeps.
             Step::Wait { .. } | Step::WaitFor { .. } => Outcome::done(Effect::NoChange, "wait"),
+            Step::Drag { .. } | Step::Hold { .. } => Outcome::done(Effect::NoChange, "input"),
         }
     }
 }
@@ -884,6 +936,12 @@ impl FakeDesktop {
             }),
             changed: Condvar::new(),
             started: Instant::now(),
+            #[cfg(test)]
+            midway: Mutex::new(None),
+            #[cfg(test)]
+            long_steps: AtomicUsize::new(0),
+            #[cfg(test)]
+            input_ended: Mutex::new(None),
         }
     }
 
@@ -891,6 +949,144 @@ impl FakeDesktop {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Nothing goes on after a stop.
+    fn going_on(&self) -> Result<()> {
+        match self.lock().stopped {
+            None => Ok(()),
+            Some(_) => Err(Error::new(ErrorCode::Stopped, "the engine is stopped")),
+        }
+    }
+
+    /// A step with real input. Nothing is sent here, but it asks what a real
+    /// engine asks right before.
+    fn step_within(&self, step: &Step, bounds: &dyn Bounds) -> Outcome {
+        let (place, keys) = match step {
+            Step::Drag { .. } | Step::Hold { .. } => return self.long_step(step, bounds),
+            // A real engine has brought the window of a ref to the front by
+            // now. This one has not, so it asks about the keyboard only for
+            // a step without one.
+            Step::Click { target, with, .. } => {
+                let at_a_point = matches!(target, Target::Point { .. });
+                (Some(target), at_a_point && !with.is_empty())
+            }
+            Step::Hover { target } | Step::Scroll { target, .. } => (Some(target), false),
+            Step::Type { into, .. } => (None, into.is_none()),
+            _ => (None, true),
+        };
+        // It can wait for seconds before it asks.
+        #[cfg(test)]
+        self.happen();
+        let spot = place.and_then(|place| self.lock().spot(place));
+        let asked = self
+            .going_on()
+            .and_then(|()| spot.map_or(Ok(()), |spot| bounds.points(&[spot])))
+            .and_then(|()| if keys { bounds.keyboard() } else { Ok(()) });
+        if let Err(e) = asked {
+            return Outcome::refused(e.code, e.message);
+        }
+        let outcome = self.lock().step(self.started, step);
+        self.changed.notify_all();
+        outcome
+    }
+
+    /// A `drag` or a `hold`. Nothing is pressed here, but it takes its time
+    /// and asks on the way what a real engine asks.
+    fn long_step(&self, step: &Step, bounds: &dyn Bounds) -> Outcome {
+        #[cfg(test)]
+        self.long_steps.fetch_add(1, Ordering::SeqCst);
+        match step {
+            Step::Drag { from, to, via, .. } => self.drag([from, to], via, bounds),
+            Step::Hold { ms, .. } => self.hold(*ms, bounds),
+            _ => Outcome::refused(ErrorCode::Invalid, "not a drag or a hold"),
+        }
+    }
+
+    fn drag(&self, ends: [&Target; 2], via: &[(i32, i32)], bounds: &dyn Bounds) -> Outcome {
+        if via.len() > MAX_DRAG_VIA {
+            return Outcome::refused(ErrorCode::Invalid, "too many points on the way");
+        }
+        let spots = {
+            let g = self.lock();
+            ends.map(|end| g.spot(end))
+        };
+        let [Some(start), Some(end)] = spots else {
+            return Outcome::failed(ErrorCode::StaleRef, "an end of the drag is gone");
+        };
+        let way: Vec<_> = [&[start], via, &[end]].concat();
+        if let Err(e) = bounds.points(&way) {
+            return Outcome::refused(e.code, e.message);
+        }
+        for place in way {
+            if let Err(e) = self.going_on().and_then(|()| bounds.points(&[place])) {
+                let why = e.message;
+                return Outcome::failed(
+                    e.code,
+                    format!("the button was let go where the drag began: {why}"),
+                );
+            }
+            #[cfg(test)]
+            self.happen();
+            std::thread::sleep(TICK);
+        }
+        Outcome::done(Effect::NoChange, "input")
+    }
+
+    fn hold(&self, ms: u64, bounds: &dyn Bounds) -> Outcome {
+        if !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(&ms) {
+            return Outcome::refused(ErrorCode::Invalid, "it cannot be held for that long");
+        }
+        if let Err(e) = bounds.keyboard() {
+            return Outcome::refused(e.code, e.message);
+        }
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            if let Err(e) = self.going_on().and_then(|()| bounds.keyboard()) {
+                return Outcome::failed(e.code, format!("let go early: {}", e.message));
+            }
+            #[cfg(test)]
+            self.happen();
+            std::thread::sleep(TICK);
+        }
+        Outcome::done(Effect::NoChange, "input")
+    }
+
+    #[cfg(test)]
+    fn happen(&self) {
+        let what = self.midway.lock().unwrap().take();
+        if let Some(what) = what {
+            what(self);
+        }
+    }
+
+    /// How long the host gave the last input, once it asked for the end.
+    #[cfg(test)]
+    pub(crate) fn input_ended(&self) -> Option<Duration> {
+        *self.input_ended.lock().unwrap()
+    }
+
+    /// How many drags and holds got as far as this engine.
+    #[cfg(test)]
+    pub(crate) fn long_steps(&self) -> usize {
+        self.long_steps.load(Ordering::SeqCst)
+    }
+
+    /// Let this happen in the middle of the next `drag` or `hold`, or before
+    /// the input of another step under a limit.
+    #[cfg(test)]
+    pub(crate) fn midway(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
+        *self.midway.lock().unwrap() = Some(Box::new(what));
+    }
+
+    /// Put a window somewhere else and in front of the others.
+    #[cfg(test)]
+    pub(crate) fn place(&self, id: u64, rect: Rect) {
+        let mut g = self.lock();
+        let at = g.windows.iter().position(|w| w.info.id == id).unwrap();
+        let mut window = g.windows.remove(at);
+        window.info.rect = rect;
+        g.windows.insert(0, window);
     }
 
     /// Close a window. `app` is the app's name as it can still be read then.
@@ -1056,6 +1252,7 @@ impl Desktop for FakeDesktop {
                             },
                         }
                     }
+                    Step::Drag { .. } | Step::Hold { .. } => self.long_step(step, &Anywhere),
                     other => {
                         let outcome = self.lock().step(self.started, other);
                         self.changed.notify_all();
@@ -1078,6 +1275,25 @@ impl Desktop for FakeDesktop {
             });
         }
         results
+    }
+
+    fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
+        let begun = Instant::now();
+        let (echo, before) = {
+            let g = self.lock();
+            (g.echo(step), g.latest())
+        };
+        let outcome = self.step_within(step, bounds);
+        Ok(StepResult {
+            index: 0,
+            step: echo,
+            effect: outcome.effect,
+            route: outcome.route.to_string(),
+            detail: outcome.detail,
+            error: outcome.error,
+            changes: self.lock().since(before),
+            ms: begun.elapsed().as_secs_f64() * 1000.0,
+        })
     }
 
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
@@ -1235,6 +1451,11 @@ impl Desktop for FakeDesktop {
         if g.stopped.is_none() {
             g.stopped = Some(reason.to_string());
         }
+    }
+
+    #[cfg(test)]
+    fn end_input(&self, most: Duration) {
+        *self.input_ended.lock().unwrap() = Some(most);
     }
 }
 

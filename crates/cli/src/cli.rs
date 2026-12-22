@@ -22,8 +22,8 @@ use crate::{bench, help, host, parse, pipe, print, state, steps, usage, Common, 
 /// The steps file of `act --json FILE` may be this large.
 const MAX_STEPS_FILE: usize = 1024 * 1024;
 /// How long `serve --shutdown` and `resume` wait for a host to end. A host
-/// gives its calls in flight 50 s.
-const HOST_EXIT_WAIT: Duration = Duration::from_secs(55);
+/// gives its calls in flight 50 s, then 12 s to a key that is still down.
+pub(crate) const HOST_EXIT_WAIT: Duration = Duration::from_secs(65);
 
 pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> {
     match command {

@@ -15,6 +15,7 @@ use objc2_core_graphics::{
 };
 
 use crate::engine::NO_ACCESSIBILITY;
+use crate::keycodes::MacKey;
 use crate::plan::{self, InputEvent};
 use crate::INPUT_TAG;
 
@@ -36,6 +37,37 @@ fn button_parts(button: MouseButton, down: bool) -> (CGEventType, CGMouseButton)
     }
 }
 
+/// The kind of a move with this button down.
+fn drag_parts(button: MouseButton) -> (CGEventType, CGMouseButton) {
+    match button {
+        MouseButton::Left => (CGEventType::LeftMouseDragged, CGMouseButton::Left),
+        MouseButton::Right => (CGEventType::RightMouseDragged, CGMouseButton::Right),
+        MouseButton::Middle => (CGEventType::OtherMouseDragged, CGMouseButton::Center),
+    }
+}
+
+/// Is this key down now, on a keyboard or through a posted event? For a
+/// modifier either side counts.
+pub(crate) fn key_down(key: MacKey) -> bool {
+    const NOW: CGEventSourceStateID = CGEventSourceStateID::CombinedSessionState;
+    if key.flag == 0 {
+        CGEventSource::key_state(NOW, key.code)
+    } else {
+        CGEventSource::flags_state(NOW).0 & key.flag != 0
+    }
+}
+
+/// Is a mouse button down now?
+pub(crate) fn button_down() -> bool {
+    [
+        CGMouseButton::Left,
+        CGMouseButton::Right,
+        CGMouseButton::Center,
+    ]
+    .into_iter()
+    .any(|b| CGEventSource::button_state(CGEventSourceStateID::CombinedSessionState, b))
+}
+
 /// Build the Quartz event for one planned event. `None` for a pause, and
 /// when the system would not make the event.
 fn build(source: Option<&CGEventSource>, ev: &InputEvent) -> Option<CFRetained<CGEvent>> {
@@ -47,17 +79,23 @@ fn build(source: Option<&CGEventSource>, ev: &InputEvent) -> Option<CFRetained<C
             point(*x, *y),
             CGMouseButton::Left,
         ),
+        InputEvent::Drag { x, y, button } => {
+            let (kind, which) = drag_parts(*button);
+            CGEvent::new_mouse_event(source, kind, point(*x, *y), which)
+        }
         InputEvent::Down {
             x,
             y,
             button,
             clicks,
+            flags,
         }
         | InputEvent::Up {
             x,
             y,
             button,
             clicks,
+            flags,
         } => {
             let (kind, which) = button_parts(*button, matches!(ev, InputEvent::Down { .. }));
             let event = CGEvent::new_mouse_event(source, kind, point(*x, *y), which)?;
@@ -67,6 +105,10 @@ fn build(source: Option<&CGEventSource>, ev: &InputEvent) -> Option<CFRetained<C
                 CGEventField::MouseEventClickState,
                 *clicks as i64,
             );
+            if *flags != 0 {
+                let own = CGEvent::flags(Some(&event)).0;
+                CGEvent::set_flags(Some(&event), CGEventFlags(own | *flags));
+            }
             Some(event)
         }
         InputEvent::Key { code, down, flags } => {

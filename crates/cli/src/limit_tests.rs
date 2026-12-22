@@ -64,6 +64,40 @@ fn click_at(x: i32, y: i32) -> Step {
         target: Target::Point { x, y },
         button: MouseButton::Left,
         count: 1,
+        with: String::new(),
+    }
+}
+
+fn at(x: i32, y: i32) -> Target {
+    Target::Point { x, y }
+}
+
+fn on(r: &str) -> Target {
+    Target::Ref(r.into())
+}
+
+fn drag(from: Target, via: &[(i32, i32)], to: Target) -> Step {
+    Step::Drag {
+        from,
+        to,
+        via: via.to_vec(),
+        button: MouseButton::Left,
+    }
+}
+
+fn hold(ms: u64) -> Step {
+    Step::Hold {
+        chord: "space".into(),
+        ms,
+    }
+}
+
+fn click_with(target: Target, with: &str) -> Step {
+    Step::Click {
+        target,
+        button: MouseButton::Left,
+        count: 1,
+        with: with.into(),
     }
 }
 
@@ -892,7 +926,36 @@ fn rule_3_every_kind_of_step_is_checked() {
             dy: 3,
         },
     ));
+    // The pointer over a control or a point.
+    for inside in [on("e1"), at(120, 150)] {
+        let r = one(&lim, Step::Hover { target: inside });
+        assert_eq!(r.effect, Effect::NoChange, "{r:?}");
+    }
+    for outside in [on("e12"), on("e999"), at(960, 560), at(50, 50)] {
+        refused_out_of_scope(&one(&lim, Step::Hover { target: outside }));
+    }
+    // Both ends of a drag and every point on its way.
+    let inside = drag(on("e1"), &[(400, 300), (500, 500)], at(700, 600));
+    assert_eq!(one(&lim, inside).effect, Effect::NoChange);
+    for outside in [
+        drag(on("e1"), &[], on("e12")),
+        drag(on("e12"), &[], on("e1")),
+        drag(on("e1"), &[], at(960, 560)),
+        drag(at(960, 560), &[], on("e1")),
+        drag(at(120, 150), &[(400, 300), (960, 560)], at(700, 600)),
+        drag(at(120, 150), &[(50, 50)], at(700, 600)),
+        drag(on("e999"), &[], at(700, 600)),
+    ] {
+        refused_out_of_scope(&one(&lim, outside));
+    }
+    assert_eq!(desktop.long_steps(), 1, "only the first got to the engine");
+    // Modifiers around a click.
+    for (target, inside) in [(on("e1"), true), (at(120, 150), true), (on("e12"), false)] {
+        let r = one(&lim, click_with(target, "ctrl"));
+        assert_eq!(r.effect == Effect::Refused, !inside, "{r:?}");
+    }
     // Keys and typing go to the focused window.
+    assert_eq!(one(&lim, hold(20)).effect, Effect::NoChange);
     assert_ne!(
         one(
             &lim,
@@ -963,11 +1026,123 @@ fn rule_3_every_kind_of_step_is_checked() {
             into: None,
         },
     ));
+    let held = one(&lim, hold(20));
+    refused_out_of_scope(&held);
+    assert_eq!(held.step, "hold space 20ms");
+    assert_eq!(desktop.long_steps(), 2, "the first drag and the first hold");
+    // So would be the modifiers of a click at a point; the click alone is
+    // not.
+    let r = one(&lim, click_with(at(120, 150), "ctrl+shift"));
+    refused_out_of_scope(&r);
+    assert_eq!(r.step, "click 120,150 with ctrl+shift");
+    assert_ne!(one(&lim, click_at(120, 150)).effect, Effect::Refused);
     // The notes window was never changed.
     let notes = desktop.see(&WindowSel::Id(NOTES_ID), &see_all()).unwrap();
     assert_eq!(notes.window.title, "Fake Notes");
     assert_eq!(notes.elements[0].value.as_deref(), Some("hello world"));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_3_a_drag_and_a_hold_are_checked_until_they_end() {
+    let (desktop, lim, dir) = limited("on-the-way", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    let path = || drag(on("e1"), &[(400, 300)], at(700, 600));
+    assert_eq!(one(&lim, path()).error, None);
+    // The notes window slides under the way while the button is down.
+    desktop.midway(|d| d.place(NOTES_ID, Rect::new(650, 550, 640, 480)));
+    let r = one(&lim, path());
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::OutOfScope)),
+        "{r:?}"
+    );
+    assert!(
+        r.detail.contains("where the drag began"),
+        "it does not end on that window: {}",
+        r.detail
+    );
+    assert_eq!(r.step, "drag e1 to 700,600 via 400,300");
+    no_notes(&format!("{r:?}"));
+    // It lies there now, so the same drag does not even begin.
+    refused_out_of_scope(&one(&lim, path()));
+
+    // The notes window takes the keyboard while a key is down.
+    desktop.midway(focus_notes);
+    let began = Instant::now();
+    let r = one(&lim, hold(9_000));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::OutOfScope)),
+        "{r:?}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(5));
+    no_notes(&r.detail);
+
+    // Without a limit neither is asked, though all that is still so.
+    lim.store.save(None).unwrap();
+    assert_eq!(one(&lim, hold(20)).error, None);
+    assert_eq!(one(&lim, path()).error, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rule_3_real_input_is_checked_again_right_before_it_goes_out() {
+    let (desktop, lim, dir) = limited("right-before", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    let here = || at(700, 600);
+    let away = Rect::new(950, 120, 640, 480);
+    let on_top = Rect::new(650, 550, 640, 480);
+    let scroll = Step::Scroll {
+        target: here(),
+        dx: 0,
+        dy: 3,
+    };
+    let hover = Step::Hover { target: here() };
+    // While a step waits for the person and its turn, the notes window
+    // comes to lie at its point.
+    for step in [click_at(700, 600), hover, scroll] {
+        desktop.place(NOTES_ID, away);
+        assert_eq!(one(&lim, step.clone()).error, None);
+        desktop.midway(move |d| d.place(NOTES_ID, on_top));
+        let r = one(&lim, step);
+        refused_out_of_scope(&r);
+        no_notes(&format!("{r:?}"));
+    }
+    desktop.place(NOTES_ID, away);
+
+    // Or it takes the keyboard.
+    let key = Step::Key {
+        chord: "enter".into(),
+    };
+    let typing = Step::Type {
+        text: "x".into(),
+        into: None,
+    };
+    for step in [key, typing, click_with(here(), "ctrl")] {
+        let editor = WindowSel::Id(EDITOR_ID);
+        desktop.act(&[Step::Focus { window: editor }], true);
+        assert_eq!(one(&lim, step.clone()).error, None);
+        desktop.midway(focus_notes);
+        let r = one(&lim, step);
+        refused_out_of_scope(&r);
+        no_notes(&format!("{r:?}"));
+    }
+    // A click alone does not ask about it.
+    assert_eq!(one(&lim, click_at(700, 600)).error, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_popup_that_is_not_listed_counts_as_the_window_that_owns_it() {
+    let list = FakeDesktop::new().windows().unwrap();
+    let app = |root, owner| listed(&list, (root, owner)).map(|w| w.app.as_str());
+    assert_eq!(app(EDITOR_ID, EDITOR_ID), Some("fakeedit"));
+    assert_eq!(app(0x9999, NOTES_ID), Some("fakenotes"));
+    // A listed window is itself, whoever owns it.
+    assert_eq!(app(NOTES_ID, EDITOR_ID), Some("fakenotes"));
+    assert_eq!(app(0x9999, 0x9999), None);
+    assert_eq!(app(0, 0), None);
 }
 
 #[test]
@@ -1671,6 +1846,47 @@ impl Desktop for NoWindowCapture {
     fn stop(&self, reason: &str) {
         self.0.stop(reason)
     }
+}
+
+#[test]
+fn the_end_of_the_host_reaches_the_engine_behind_the_limit() {
+    let (desktop, lim, dir) = limited("ends", None);
+    lim.end_input(Duration::from_secs(12));
+    assert_eq!(desktop.input_ended(), Some(Duration::from_secs(12)));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_engine_that_cannot_ask_on_the_way_neither_drags_nor_holds_under_a_limit() {
+    let dir = scratch("cannot-ask");
+    write_limit(&dir, Some(&set(&["fakeedit"])), SystemTime::now()).unwrap();
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    // That wrapper has nothing but what a backend must have.
+    let engine = Arc::new(NoWindowCapture(Arc::new(FakeDesktop::new())));
+    let lim = Limited::new(engine, store, false);
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    // Nor does it send any other real input.
+    let steps = || {
+        [
+            drag(on("e1"), &[], at(700, 600)),
+            hold(20),
+            click_at(700, 600),
+            Step::Key { chord: "a".into() },
+        ]
+    };
+    for step in steps() {
+        let r = one(&lim, step);
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Refused, Some(ErrorCode::Unsupported)),
+            "{r:?}"
+        );
+    }
+    lim.store.save(None).unwrap();
+    for step in steps() {
+        assert_eq!(one(&lim, step).error, None);
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

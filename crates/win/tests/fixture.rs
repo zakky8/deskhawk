@@ -34,9 +34,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    Change, ChangeKind, Desktop, Effect, Element, ErrorCode, LookTarget, MouseButton, Query,
-    RunState, Scope, SeeOptions, Snapshot, Step, StepResult, Target, WaitUntil, WindowSel,
-    MAX_STEPS,
+    Bounds, Change, ChangeKind, Desktop, Effect, Element, Error, ErrorCode, LookTarget,
+    MouseButton, Query, Result, RunState, Scope, SeeOptions, Snapshot, Step, StepResult, Target,
+    WaitUntil, WindowSel, MAX_STEPS,
 };
 use deskhawk_win::{GuardConfig, WinConfig, WinDesktop};
 
@@ -224,6 +224,28 @@ fn one(d: &WinDesktop, step: Step) -> StepResult {
     results.remove(0)
 }
 
+fn drag(from: Target, to: Target) -> Step {
+    Step::Drag {
+        from,
+        to,
+        via: Vec::new(),
+        button: MouseButton::Left,
+    }
+}
+
+/// Bounds with nothing inside. A test that sends no input gives them to a
+/// drag, which then could not begin even if it was not refused before.
+struct Nowhere;
+
+impl Bounds for Nowhere {
+    fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+        Err(Error::new(ErrorCode::OutOfScope, "nothing is allowed here"))
+    }
+    fn keyboard(&self) -> Result<()> {
+        self.points(&[])
+    }
+}
+
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(|a, b| a.total_cmp(b));
     if values.is_empty() {
@@ -286,6 +308,19 @@ fn see_lists_the_fixture_controls() {
         "{}",
         shown(&r, &[f.hwnd])
     );
+    // A drag may neither begin nor end on it.
+    let (add_ref, close_ref) = (&add.r, &closing[0].r);
+    for (from, to) in [(add_ref, close_ref), (close_ref, add_ref)] {
+        let step = drag(Target::Ref(from.clone()), Target::Ref(to.clone()));
+        let r = d.act_within(&step, &Nowhere).expect("a result");
+        assert_eq!(
+            (r.effect, r.error, r.route.as_str()),
+            (Effect::Refused, Some(ErrorCode::Refused), "none"),
+            "{}",
+            shown(&r, &[f.hwnd])
+        );
+        assert!(r.detail.contains("closes the whole window"));
+    }
     let check = el(&s, "checkbox", "Enable extra");
     assert!(has(&check.actions, "toggle"));
     assert!(
@@ -1413,10 +1448,27 @@ fn limits_and_stop_are_enforced() {
     let status = d.status();
     assert_eq!(status.state, RunState::Stopped);
     assert_eq!(status.reason.as_deref(), Some("test stop"));
-    let results = d.act(
-        &[Step::Wait { ms: 1 }, Step::Key { chord: "a".into() }],
+    let at = |x, y| Target::Point { x, y };
+    let hold = Step::Hold {
+        chord: "a".into(),
+        ms: 10,
+    };
+    let mut results = d.act(
+        &[
+            Step::Wait { ms: 1 },
+            Step::Key { chord: "a".into() },
+            // On no screen: if the stop ever failed to hold, nothing is dragged.
+            Step::Hover {
+                target: at(1_000_000, 5),
+            },
+            drag(at(1_000_000, 5), at(1_000_050, 5)),
+            hold.clone(),
+        ],
         false,
     );
+    results.extend(d.act_within(&hold, &Nowhere));
+    results.extend(d.act_within(&drag(at(1_000_000, 5), at(1_000_050, 5)), &Nowhere));
+    assert_eq!(results.len(), 7);
     assert!(
         results
             .iter()
@@ -1580,6 +1632,7 @@ fn real_click_on_a_point_and_on_an_element() {
             target: Target::Point { x, y },
             button: MouseButton::Left,
             count: 1,
+            with: String::new(),
         },
     );
     assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
@@ -1600,6 +1653,7 @@ fn real_click_on_a_point_and_on_an_element() {
             target: Target::Ref(add.r.clone()),
             button: MouseButton::Left,
             count: 1,
+            with: String::new(),
         },
     );
     assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
@@ -1621,6 +1675,7 @@ fn real_click_on_a_point_and_on_an_element() {
             target: Target::Ref(edit.clone()),
             button: MouseButton::Left,
             count: 1,
+            with: String::new(),
         },
     );
     assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
@@ -1632,6 +1687,201 @@ fn real_click_on_a_point_and_on_an_element() {
         "the edit has the keyboard focus after the click"
     );
     eprintln!("second click: {}", shown(&r, &[f.hwnd]));
+}
+
+#[test]
+#[ignore = "sends real mouse clicks to the fixture"]
+fn real_click_with_a_modifier_and_none_on_the_own_close_button() {
+    let f = Fixture::start(&["--activate"]);
+    let d = guarded_desktop();
+    let s = see_all(&d, &f);
+    let add = el(&s, "button", "Add").r.clone();
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Click {
+            target: Target::Ref(add.clone()),
+            button: MouseButton::Left,
+            count: 1,
+            with: "ctrl".into(),
+        },
+    );
+    assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.step, format!("click {add} with ctrl"));
+    assert!(
+        changed_to(&r.changes, f.hwnd, "name", "Count: 1"),
+        "{}",
+        shown(&r, &[f.hwnd])
+    );
+
+    // A point on the window's own close button is refused like its ref.
+    let close = s
+        .elements
+        .iter()
+        .find(|e| has(&e.states, "closes_window"))
+        .expect("a close button");
+    let (x, y) = close.rect.center();
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Click {
+            target: Target::Point { x, y },
+            button: MouseButton::Left,
+            count: 1,
+            with: String::new(),
+        },
+    );
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused)),
+        "{}",
+        shown(&r, &[f.hwnd])
+    );
+    let (ax, ay) = el(&s, "button", "Add").rect.center();
+    let step = drag(Target::Point { x: ax, y: ay }, Target::Point { x, y });
+    let r = d.act_within(&step, &Nowhere).expect("a result");
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused)),
+        "{}",
+        shown(&r, &[f.hwnd])
+    );
+    see_all(&d, &f);
+}
+
+#[test]
+#[ignore = "moves the real pointer over the fixture"]
+fn real_hover_over_two_buttons() {
+    let f = Fixture::start(&["--activate"]);
+    let d = guarded_desktop();
+    let s = see_all(&d, &f);
+    let add = el(&s, "button", "Add").r.clone();
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Hover {
+            target: Target::Ref(add.clone()),
+        },
+    );
+    assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.step, format!("hover {add}"));
+    // The button has no tooltip, and nothing was pressed.
+    assert!(
+        matches!(r.effect, Effect::NoChange | Effect::Confirmed),
+        "{}",
+        shown(&r, &[f.hwnd])
+    );
+    assert_eq!(el(&see_all(&d, &f), "text", "Count: 0").name, "Count: 0");
+
+    // The system gives the buttons of a title bar a tooltip. The close
+    // button may be hovered: that presses nothing.
+    let close = s
+        .elements
+        .iter()
+        .find(|e| has(&e.states, "closes_window"))
+        .expect("a close button");
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Hover {
+            target: Target::Ref(close.r.clone()),
+        },
+    );
+    assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
+    eprintln!("hover over the close button: {}", shown(&r, &[f.hwnd]));
+    see_all(&d, &f);
+}
+
+#[test]
+#[ignore = "drags with the real mouse in the fixture"]
+fn real_drag_in_a_list_and_by_the_title_bar() {
+    let f = Fixture::start(&["--activate"]);
+    let d = guarded_desktop();
+    let s = see_all(&d, &f);
+    let (alpha, gamma) = (
+        el(&s, "listitem", "Alpha").r.clone(),
+        el(&s, "listitem", "Gamma").r.clone(),
+    );
+    // A list box selects the item under the pointer while the button is down.
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        drag(Target::Ref(alpha.clone()), Target::Ref(gamma.clone())),
+    );
+    assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.step, format!("drag {alpha} to {gamma}"));
+    let after = see_all(&d, &f);
+    assert!(has(&el(&after, "listitem", "Gamma").states, "selected"));
+    assert!(!has(&el(&after, "listitem", "Alpha").states, "selected"));
+
+    // The title bar, left of the middle: between the title and the buttons.
+    let window = s.window.rect;
+    let close = s
+        .elements
+        .iter()
+        .find(|e| has(&e.states, "closes_window"))
+        .expect("a close button");
+    let (x, y) = (window.x + window.w / 2, close.rect.center().1);
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        drag(
+            Target::Point { x, y },
+            Target::Point {
+                x: x - 120,
+                y: y - 80,
+            },
+        ),
+    );
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+    let moved = see_all(&d, &f).window.rect;
+    assert!(
+        (moved.x - window.x + 120).abs() <= 2 && (moved.y - window.y + 80).abs() <= 2,
+        "from {window:?} to {moved:?}"
+    );
+    eprintln!("drag by the title bar: {}", shown(&r, &[f.hwnd]));
+}
+
+#[test]
+#[ignore = "holds a real key down in the fixture"]
+fn real_hold_of_a_key() {
+    let f = Fixture::start(&["--activate"]);
+    let d = guarded_desktop();
+    let s = see_all(&d, &f);
+    let edit = el(&s, "edit", "Name:").r.clone();
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Click {
+            target: Target::Ref(edit),
+            button: MouseButton::Left,
+            count: 1,
+            with: String::new(),
+        },
+    );
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+
+    clear_to_send(&d, &f);
+    let r = one(
+        &d,
+        Step::Hold {
+            chord: "shift+a".into(),
+            ms: 300,
+        },
+    );
+    assert_eq!(r.route, "input", "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.step, "hold shift+a 300ms");
+    assert!(r.ms >= 300.0, "{}", shown(&r, &[f.hwnd]));
+    // One press that lasts.
+    let after = see_all(&d, &f);
+    let value = el(&after, "edit", "Name:")
+        .value
+        .clone()
+        .unwrap_or_default();
+    assert!(value.eq_ignore_ascii_case("a"), "the edit holds {value:?}");
 }
 
 #[test]
@@ -1700,6 +1950,7 @@ fn real_click_on_a_picture_item() {
             target: Target::Ref(start.clone()),
             button: MouseButton::Left,
             count: 1,
+            with: String::new(),
         },
     );
     assert_eq!(r.route, "input", "{}", shown(&r, &[c.hwnd]));
