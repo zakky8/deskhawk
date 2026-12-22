@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    Element, Error, ErrorCode, Query, Result, RunState, Scope, SeeOptions, Snapshot, Status,
-    WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    listed_owners, Element, Error, ErrorCode, Query, Result, RunState, Scope, SeeOptions, Snapshot,
+    Status, WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
 use deskhawk_input::Guard;
 use deskhawk_scene::scene::{self, RefState, Refs};
@@ -715,7 +715,9 @@ impl Engine {
     /// The windows a condition looks at. `All` means the tracked windows
     /// and the foreground window here: a wait re-reads them every time it
     /// checks, and reading every window on the desktop that often would
-    /// cost more than it finds.
+    /// cost more than it finds. `Focused` means the focused window and then
+    /// the listed windows that own it: the focus can be in a dialog or a
+    /// bubble while what the caller waits for is in the main window.
     fn probe_windows(&self, sel: &WindowSel) -> Vec<WindowInfo> {
         match sel {
             WindowSel::All => {
@@ -729,20 +731,31 @@ impl Engine {
                     .map(|id| winlist::window_info_one(winlist::hwnd_of(id)))
                     .collect()
             }
-            one => match winlist::resolve(one) {
-                Ok(info) => {
-                    vec![info]
-                }
-                Err(_) => Vec::new(),
-            },
+            one => {
+                let Ok(info) = winlist::resolve(one) else {
+                    return Vec::new();
+                };
+                let owners = match one {
+                    WindowSel::Focused => listed_owners(info.id, winlist::owner_of, |id| {
+                        winlist::passes_filter(winlist::hwnd_of(id))
+                    }),
+                    _ => Vec::new(),
+                };
+                let owners = owners
+                    .into_iter()
+                    .map(|id| winlist::window_info_one(winlist::hwnd_of(id)));
+                std::iter::once(info).chain(owners).collect()
+            }
         }
     }
 
     /// Does any element of the probed windows satisfy `test`? Windows are
     /// read again first; one that cannot be read counts as having none.
     fn any_element(&self, sel: &WindowSel, test: &dyn Fn(&Element) -> bool) -> bool {
-        let single = !matches!(sel, WindowSel::All);
-        for info in self.probe_windows(sel) {
+        for (nth, info) in self.probe_windows(sel).into_iter().enumerate() {
+            // The one window asked for. The owners of the focused window come
+            // after it and are only read.
+            let single = nth == 0 && !matches!(sel, WindowSel::All);
             if self.ensure_polled(&info).is_err() {
                 continue;
             }
@@ -757,8 +770,8 @@ impl Engine {
                 return true;
             }
             // One named window starts being read by its picture when its
-            // tree says nothing; with every window probed, only those
-            // already read that way are looked at.
+            // tree says nothing; of the others, only those already read that
+            // way are looked at.
             if self.picture_items(info.id, single).iter().any(test) {
                 return true;
             }

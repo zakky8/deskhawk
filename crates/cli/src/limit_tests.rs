@@ -1157,6 +1157,270 @@ fn rule_4_waits_treat_windows_outside_the_limit_as_absent() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Waits on a control and on a text that only the notes window has, with the
+/// editor as the focused window and a popup of the notes window.
+fn waits_on_the_owner(window: WindowSel) -> [WaitUntil; 2] {
+    [
+        WaitUntil::Element {
+            query: Query {
+                text: "Save".into(),
+                role: Some("button".into()),
+                window: window.clone(),
+            },
+            present: true,
+        },
+        WaitUntil::Text {
+            contains: "hello world".into(),
+            window,
+        },
+    ]
+}
+
+#[test]
+fn a_wait_on_the_focused_popup_also_looks_at_the_window_that_owns_it() {
+    let (desktop, lim, dir) = limited("owner-inside", Some(&["fakeedit", "fakenotes"]));
+    for until in waits_on_the_owner(WindowSel::Focused) {
+        assert!(!lim.wait(0, &until, 100).unwrap().met, "{until:?}");
+    }
+    desktop.own(EDITOR_ID, NOTES_ID);
+    for until in waits_on_the_owner(WindowSel::Focused) {
+        assert!(lim.wait(0, &until, 100).unwrap().met, "{until:?}");
+        let r = one(
+            &lim,
+            Step::WaitFor {
+                until,
+                timeout_ms: 100,
+            },
+        );
+        assert_eq!(r.effect, Effect::Confirmed, "{r:?}");
+    }
+    // The popup itself is still looked at, and a window that is named is
+    // looked at alone.
+    let count = WaitUntil::Text {
+        contains: "count: 0".into(),
+        window: WindowSel::Focused,
+    };
+    assert!(lim.wait(0, &count, 100).unwrap().met);
+    for until in waits_on_the_owner(WindowSel::Id(EDITOR_ID)) {
+        assert!(!lim.wait(0, &until, 100).unwrap().met, "{until:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gone_means_gone_from_the_popup_and_from_the_window_that_owns_it() {
+    let (desktop, lim, dir) = limited("owner-gone", Some(&["fakeedit", "fakenotes"]));
+    desktop.own(EDITOR_ID, NOTES_ID);
+    let gone = |text: &str| WaitUntil::Element {
+        query: Query {
+            text: text.into(),
+            role: Some("button".into()),
+            window: WindowSel::Focused,
+        },
+        present: false,
+    };
+    assert!(
+        !lim.wait(0, &gone("Save"), 100).unwrap().met,
+        "in the owner"
+    );
+    assert!(!lim.wait(0, &gone("Add"), 100).unwrap().met, "in the popup");
+    assert!(lim.wait(0, &gone("Zebra"), 100).unwrap().met);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_owner_outside_the_limit_is_not_looked_at_or_named() {
+    let (desktop, lim, dir) = limited("owner-outside", Some(&["fakeedit"]));
+    desktop.own(EDITOR_ID, NOTES_ID);
+    assert_eq!(lim.owner_of(EDITOR_ID), None);
+    for until in waits_on_the_owner(WindowSel::Focused) {
+        let r = lim.wait(0, &until, 100).unwrap();
+        assert!(!r.met, "{until:?}");
+        no_notes(&serde_json::to_string(&r).unwrap());
+        let r = one(
+            &lim,
+            Step::WaitFor {
+                until,
+                timeout_ms: 100,
+            },
+        );
+        assert_eq!(r.error, Some(ErrorCode::Timeout), "{r:?}");
+        no_notes(&r.detail);
+    }
+    // Inside the limit the owner is told, and with no limit too.
+    let (desktop, both, second) = limited("owner-told", Some(&["fakeedit", "fakenotes"]));
+    desktop.own(EDITOR_ID, NOTES_ID);
+    assert_eq!(both.owner_of(EDITOR_ID), Some(NOTES_ID));
+    let (desktop, free, third) = limited("owner-free", None);
+    desktop.own(EDITOR_ID, NOTES_ID);
+    assert_eq!(free.owner_of(EDITOR_ID), Some(NOTES_ID));
+    for dir in [dir, second, third] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// A popup that is not in the window list.
+const BUBBLE_ID: u64 = 0x2001;
+
+#[test]
+fn a_wait_behind_an_unlisted_popup_looks_at_the_window_that_owns_it() {
+    let (desktop, lim, dir) = limited("bubble-inside", Some(&["fakenotes"]));
+    desktop.cover(BUBBLE_ID);
+    for until in waits_on_the_owner(WindowSel::Focused) {
+        assert!(!lim.wait(0, &until, 100).unwrap().met, "nobody owns it");
+    }
+    desktop.own(BUBBLE_ID, NOTES_ID);
+    for until in waits_on_the_owner(WindowSel::Focused) {
+        assert!(lim.wait(0, &until, 100).unwrap().met, "{until:?}");
+        let r = one(
+            &lim,
+            Step::WaitFor {
+                until,
+                timeout_ms: 100,
+            },
+        );
+        assert_eq!(r.effect, Effect::Confirmed, "{r:?}");
+    }
+    let gone = |text: &str| WaitUntil::Element {
+        query: Query {
+            text: text.into(),
+            role: Some("button".into()),
+            window: WindowSel::Focused,
+        },
+        present: false,
+    };
+    assert!(!lim.wait(0, &gone("Save"), 100).unwrap().met);
+    assert!(lim.wait(0, &gone("Zebra"), 100).unwrap().met);
+    // Only the waits look past the popup.
+    out_of_scope(lim.see(&WindowSel::Focused, &see_all()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unlisted_popup_of_a_window_outside_the_limit_reveals_nothing() {
+    let (desktop, lim, dir) = limited("bubble-outside", Some(&["fakeedit"]));
+    desktop.cover(BUBBLE_ID);
+    desktop.own(BUBBLE_ID, NOTES_ID);
+    let nothing = |text: &str| {
+        no_notes(text);
+        for id in [BUBBLE_ID, NOTES_ID] {
+            assert!(!text.contains(&hex_id(id)), "{text}");
+            assert!(!text.contains(&id.to_string()), "{text}");
+        }
+    };
+    assert_eq!(lim.owner_of(BUBBLE_ID), None);
+    for until in waits_on_the_owner(WindowSel::Focused) {
+        let r = lim.wait(0, &until, 100).unwrap();
+        assert!(!r.met, "{until:?}");
+        nothing(&serde_json::to_string(&r).unwrap());
+        let r = one(
+            &lim,
+            Step::WaitFor {
+                until,
+                timeout_ms: 100,
+            },
+        );
+        assert_eq!(r.error, Some(ErrorCode::Timeout), "{r:?}");
+        nothing(&r.step);
+        nothing(&r.detail);
+    }
+    nothing(&out_of_scope(lim.see(&WindowSel::Focused, &see_all())));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn button(text: &str, present: bool) -> WaitUntil {
+    WaitUntil::Element {
+        query: Query {
+            text: text.into(),
+            role: Some("button".into()),
+            window: WindowSel::Focused,
+        },
+        present,
+    }
+}
+
+#[test]
+fn a_wait_looks_at_every_window_up_the_owner_chain() {
+    let (desktop, lim, dir) = limited("chain", Some(&["fakeedit", "fakenotes"]));
+    // The editor owns the notes window as its dialog, which owns a box.
+    desktop.cover(BUBBLE_ID);
+    desktop.own(BUBBLE_ID, NOTES_ID);
+    desktop.own(NOTES_ID, EDITOR_ID);
+    let met = |until: WaitUntil| lim.wait(0, &until, 100).unwrap().met;
+    assert!(met(button("Save", true)), "in the dialog");
+    assert!(met(button("Add", true)), "in the main window");
+    assert!(!met(button("Save", false)), "still in the dialog");
+    assert!(!met(button("Add", false)), "still in the main window");
+    assert!(met(button("Zebra", false)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_front_window_the_limit_shows_is_looked_at_though_the_list_marks_none() {
+    let (desktop, lim, dir) = limited("front-late", Some(&["fakeedit", "fakenotes"]));
+    // The focus came back to the notes window after the list was taken.
+    desktop.cover(NOTES_ID);
+    desktop.own(NOTES_ID, EDITOR_ID);
+    assert!(lim.windows().unwrap().iter().all(|w| !w.focused));
+    let met = |until: WaitUntil| lim.wait(0, &until, 100).unwrap().met;
+    assert!(met(button("Save", true)), "in the front window");
+    assert!(!met(button("Save", false)), "still in the front window");
+    assert!(met(button("Add", true)), "in its owner");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_owner_the_limit_does_not_show_is_passed_over_without_a_word() {
+    const MIDDLE_ID: u64 = 0x3001;
+    for listed in [false, true] {
+        let name = format!("chain-middle-{listed}");
+        let (desktop, lim, dir) = limited(&name, Some(&["fakeedit", "fakenotes"]));
+        if listed {
+            desktop.reuse(MIDDLE_ID, "secretapp");
+        }
+        desktop.own(EDITOR_ID, MIDDLE_ID);
+        desktop.own(MIDDLE_ID, NOTES_ID);
+        assert_eq!(lim.owner_of(EDITOR_ID), None);
+        let nothing = |text: &str| {
+            for hidden in ["secretapp", &hex_id(MIDDLE_ID), &MIDDLE_ID.to_string()] {
+                assert!(!text.contains(hidden), "{hidden} in: {text}");
+            }
+        };
+        for (text, met) in [("Save", true), ("Zebra", false)] {
+            let r = lim.wait(0, &button(text, true), 100).unwrap();
+            assert_eq!(r.met, met, "{text}, middle listed: {listed}");
+            nothing(&serde_json::to_string(&r).unwrap());
+            let r = one(
+                &lim,
+                Step::WaitFor {
+                    until: button(text, true),
+                    timeout_ms: 100,
+                },
+            );
+            assert_eq!(r.effect == Effect::Confirmed, met, "{r:?}");
+            nothing(&serde_json::to_string(&r).unwrap());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn the_front_window_is_told_only_when_it_is_listed_and_inside_the_limit() {
+    let (desktop, lim, dir) = limited("front", Some(&["fakeedit"]));
+    assert_eq!(lim.front(), Some(EDITOR_ID));
+    focus_notes(&desktop);
+    assert_eq!(lim.front(), None, "another app");
+    desktop.own(BUBBLE_ID, EDITOR_ID);
+    desktop.cover(BUBBLE_ID);
+    assert_eq!(lim.front(), None, "not in the list");
+    let (desktop, free, second) = limited("front-free", None);
+    desktop.cover(BUBBLE_ID);
+    assert_eq!(free.front(), Some(BUBBLE_ID));
+    for dir in [dir, second] {
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn rule_5_changes_outside_the_limit_are_left_out() {
     let (desktop, lim, dir) = limited("changes", Some(&["fakeedit"]));
@@ -1376,6 +1640,12 @@ impl Desktop for NoWindowCapture {
     }
     fn windows(&self) -> Result<Vec<WindowInfo>> {
         self.0.windows()
+    }
+    fn owner_of(&self, window: u64) -> Option<u64> {
+        self.0.owner_of(window)
+    }
+    fn front(&self) -> Option<u64> {
+        self.0.front()
     }
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         self.0.see(window, opts)

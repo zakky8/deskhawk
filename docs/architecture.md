@@ -23,7 +23,7 @@ The cargo feature `engine`, on by default, builds the backend of the target syst
 
 ## The contract
 
-`crates/core` holds the `Desktop` trait. Its methods are `status`, `windows`, `see`, `find`, `act`, `changes_since`, `wait`, `look` and `stop`, plus two optional ones, `colors` and `look_marked`, that return `unsupported` on a backend that lacks them. There is no `resume` on the trait: only the person at the PC can resume.
+`crates/core` holds the `Desktop` trait. Its methods are `status`, `windows`, `see`, `find`, `act`, `changes_since`, `wait`, `look` and `stop`, plus two optional ones, `colors` and `look_marked`, that return `unsupported` on a backend that lacks them, and `owner_of` and `front`, that return nothing there. There is no `resume` on the trait: only the person at the PC can resume.
 
 All rectangles and points in the contract are physical screen pixels. The macOS backend uses screen points instead, the unit its system APIs share, and on Wayland the Linux backend reports element positions relative to their window.
 

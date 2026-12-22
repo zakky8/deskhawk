@@ -42,18 +42,18 @@ A window with no controls is read from its picture: its items have refs such as 
 ## Commands
 
 ```
-deskhawk windows                      list the windows, front to back
-deskhawk see                          the focused window, controls you can act on
-deskhawk see --window "Save As"       a window by part of its title, or by id: --window 0x2a0f1c
-deskhawk see --scope text             the text of a window; --scope all for every element; --max 500
-deskhawk find Save --role button      search every window; add --window SEL to search one
-deskhawk act invoke e32               press a control through its own action
+deskhawk windows                  list the windows, front to back
+deskhawk see                      the focused window, controls you can act on
+deskhawk see --window "Save As"   a window by part of its title, or by id: --window 0x2a0f1c
+deskhawk see --scope text         the text of a window; --scope all for every element; --max 500
+deskhawk find Save --role button  search every window; add --window SEL to search one
+deskhawk act invoke e32           press a control through its own action
 deskhawk act click e12 then type "hello world" --into e31 then key enter
 deskhawk wait window "Save As" --timeout 5000
-deskhawk look e40                     rectangle and main colours of a control, as text
-deskhawk look e40 --out shot.png      also saves the picture (.png only; --force replaces a file)
-deskhawk status                       engine state
-deskhawk stop "reason"                stop every action at once
+deskhawk look e40                 rectangle and main colours of a control, as text
+deskhawk look e40 --out shot.png  also saves the picture (.png only; --force replaces a file)
+deskhawk status                   engine state
+deskhawk stop "reason"            stop every action at once
 ```
 
 ### Steps for `act`
@@ -62,15 +62,15 @@ Separate steps with the word `then`. Up to 32 steps in one call; they stop at th
 
 ```
 click <ref | X,Y> [--right | --middle] [--double | --triple]
-invoke <ref>                  press without moving the pointer; prefer it to click
-set <ref> <text>              replace the text of an edit field
-type <text> [--into <ref>]    type keystrokes; at most 10000 characters per step
-key <chord>                   enter, tab, ctrl+s, alt+f4
+invoke <ref>                press without moving the pointer; prefer it to click
+set <ref> <text>            replace the text of an edit field
+type <text> [--into <ref>]  type keystrokes; at most 10000 characters per step
+key <chord>                 enter, tab, ctrl+s, alt+f4
 scroll <ref | X,Y> <dy> [<dx>]   wheel notches; positive dy scrolls down
 toggle <ref> [on | off]
-select <ref>      expand <ref>      collapse <ref>
-focus <window>                bring a window to the front
-open <app, file or URL>       network paths, most URL schemes and scripts are refused
+select <ref>  expand <ref>  collapse <ref>
+focus <window>              bring a window to the front
+open <app, file or URL>     network paths, most URL schemes and scripts are refused
 wait <ms>
 wait-for <condition> [--timeout MS]
 ```
@@ -82,12 +82,14 @@ Prefer `invoke`, `set`, `toggle` and `select`: they use the control's own action
 ### Conditions for `wait` and `wait-for`
 
 ```
-change                                   anything changes
-quiet <ms>                               nothing changes for that long
+change      anything changes
+quiet <ms>  nothing changes for that long
 element <text> [--role R] [--gone] [--window SEL]
 text <text> [--window SEL]
 window <title> [--gone]
 ```
+
+By default `element` and `text` look only at the focused window (on Windows also its owners), `find` at every window.
 
 Use `wait` in place of calling `see` in a loop. One `wait` lasts at most 45 seconds.
 

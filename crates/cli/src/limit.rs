@@ -27,10 +27,10 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::{
-    Change, ChangeKind, Desktop, Effect, ElementColors, Error, ErrorCode, FindHit, Look,
-    LookTarget, MarkedLook, MouseButton, Query, Result, RunState, Scope, SeeOptions, Snapshot,
-    Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo, WindowSel, MAX_STEPS,
-    MAX_WAIT_MS,
+    listed_owners, Change, ChangeKind, Desktop, Effect, ElementColors, Error, ErrorCode, FindHit,
+    Look, LookTarget, MarkedLook, MouseButton, Query, Result, RunState, Scope, SeeOptions,
+    Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    MAX_STEPS, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
 
@@ -1061,7 +1061,7 @@ impl Limited {
             Ok(_) => {
                 result.effect = Effect::Failed;
                 result.error = Some(ErrorCode::Timeout);
-                result.detail = format!("the condition was not met within {total} ms");
+                result.detail = until.unmet("the condition was not met within", total);
             }
             Err(e) => {
                 result.effect = if e.code == ErrorCode::Stopped {
@@ -1223,12 +1223,24 @@ impl Limited {
                 WaitUntil::Quiet { ms } => quiet_since.elapsed() >= Duration::from_millis(*ms),
                 WaitUntil::Element { query, present } => {
                     let found = self
-                        .find_within(&allowed, query, 1)
-                        .is_ok_and(|hits| !hits.is_empty());
+                        .waited_on(&allowed, &query.window)
+                        .into_iter()
+                        .any(|window| {
+                            let one = Query {
+                                window,
+                                ..query.clone()
+                            };
+                            self.find_within(&allowed, &one, 1)
+                                .is_ok_and(|hits| !hits.is_empty())
+                        });
                     found == *present
                 }
                 WaitUntil::Text { contains, window } => {
-                    self.text_within(&allowed, contains, window)?
+                    let mut found = false;
+                    for one in self.waited_on(&allowed, window) {
+                        found = found || self.text_within(&allowed, contains, &one)?;
+                    }
+                    found
                 }
                 WaitUntil::Window {
                     title_contains,
@@ -1251,6 +1263,42 @@ impl Limited {
             }
             std::thread::sleep((deadline - now).min(POLL));
         }
+    }
+
+    /// What a wait for a control or a text looks at: the selector itself,
+    /// and for the focused window also the windows that own it. The focus can
+    /// be in a window that is not in the window list, such as a bubble, so
+    /// with no listed one the engine names the window in front. Any of these
+    /// that the limit does not show is passed over, neither read nor named.
+    fn waited_on(&self, allowed: &Allowed, sel: &WindowSel) -> Vec<WindowSel> {
+        if *sel != WindowSel::Focused {
+            return vec![sel.clone()];
+        }
+        let shown = |id: u64| self.pick(allowed, &WindowSel::Id(id)).is_ok();
+        let focused = self.pick(allowed, sel).ok().map(|w| w.id);
+        let Some(start) = focused.or_else(|| self.inner.front()) else {
+            return vec![sel.clone()];
+        };
+        let owners = listed_owners(start, |id| self.inner.owner_of(id), shown);
+        let windows: Vec<WindowSel> = Some(start)
+            .filter(|id| shown(*id))
+            .into_iter()
+            .chain(owners)
+            .map(WindowSel::Id)
+            .collect();
+        if windows.is_empty() {
+            return vec![sel.clone()];
+        }
+        windows
+    }
+
+    /// The window that owns this one, when both are inside the limit.
+    fn owner_within(&self, allowed: &Allowed, window: u64) -> Option<u64> {
+        let owner = self.inner.owner_of(window)?;
+        [window, owner]
+            .into_iter()
+            .all(|id| self.pick(allowed, &WindowSel::Id(id)).is_ok())
+            .then_some(owner)
     }
 
     /// Does an element of a window inside the limit hold this text in its
@@ -1398,6 +1446,21 @@ impl Desktop for Limited {
             .into_iter()
             .filter(|w| allowed.allows(&w.app))
             .collect())
+    }
+
+    fn owner_of(&self, window: u64) -> Option<u64> {
+        let allowed = self.allowed();
+        if !allowed.is_limited() {
+            return self.inner.owner_of(window);
+        }
+        self.owner_within(&allowed, window)
+    }
+
+    fn front(&self) -> Option<u64> {
+        let allowed = self.allowed();
+        let front = self.inner.front()?;
+        let told = !allowed.is_limited() || self.pick(&allowed, &WindowSel::Id(front)).is_ok();
+        told.then_some(front)
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {

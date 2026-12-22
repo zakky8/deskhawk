@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `set` is `confirmed` only when the field then holds the wanted text. It used to be `confirmed` when anything else in the window changed. Otherwise the reply names the value the field has, with a hint for a combo box.
 - Under an app limit, a window that was inside the limit and has closed is reported as gone, and its refs as `stale_ref`, instead of `out_of_scope`. Windows of other apps answer as before.
+- `wait element`, `wait text` and the same `wait-for` steps, with no `--window`, also look at the windows that own the focused one. They used to time out when the focus was in a dialog or a bubble and the control was in the main window. Windows only.
+- When such a wait on the focused window runs out of time, the reply says that it looked there and how to look further. A `wait-for` step that runs out of time no longer says that the app did not answer.
 
 ## [0.1.5] - 2026-12-20
 

@@ -135,6 +135,14 @@ impl Desktop for PointerDesktop {
         self.inner.windows()
     }
 
+    fn owner_of(&self, window: u64) -> Option<u64> {
+        self.inner.owner_of(window)
+    }
+
+    fn front(&self) -> Option<u64> {
+        self.inner.front()
+    }
+
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         let snapshot = self.inner.see(window, opts)?;
         self.learn(snapshot.elements.iter().map(|e| (e.r.clone(), e.rect)));
@@ -349,6 +357,25 @@ mod tests {
         assert_eq!(results[2].effect, Effect::Skipped);
         assert_eq!(results[2].index, 2);
         assert_eq!(fake.item_count(), 0, "nothing ran after the failure");
+    }
+
+    #[test]
+    fn the_owner_of_a_window_comes_from_the_engine() {
+        let (fake, _, desktop) = setup();
+        let main = desktop.windows().unwrap()[0].id;
+        assert_eq!(desktop.owner_of(main), None);
+        fake.open_dialog("Save As");
+        let dialog = desktop.windows().unwrap()[0].id;
+        assert_eq!(desktop.owner_of(dialog), Some(main));
+    }
+
+    #[test]
+    fn the_front_window_comes_from_the_engine() {
+        let (fake, _, desktop) = setup();
+        let main = desktop.windows().unwrap()[0].id;
+        assert_eq!(desktop.front(), Some(main));
+        fake.cover(0x99);
+        assert_eq!(desktop.front(), Some(0x99), "listed or not");
     }
 
     #[test]

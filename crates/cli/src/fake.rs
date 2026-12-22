@@ -5,7 +5,7 @@
 //! list and a password field. `act` changes them and writes the timeline.
 //! It touches nothing outside this process.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,10 @@ struct Inner {
     stopped: Option<String>,
     next_window: u64,
     seen: HashSet<u64>,
+    /// Which window owns which, by the owned one's id.
+    owners: HashMap<u64, u64>,
+    /// A window in front that is not in the list, by its id.
+    unlisted_front: Option<u64>,
 }
 
 /// What one step did, before it is wrapped into a [`StepResult`].
@@ -875,6 +879,8 @@ impl FakeDesktop {
                 stopped: None,
                 next_window: 0x1003,
                 seen: HashSet::new(),
+                owners: HashMap::new(),
+                unlisted_front: None,
             }),
             changed: Condvar::new(),
             started: Instant::now(),
@@ -897,6 +903,22 @@ impl FakeDesktop {
         };
         g.windows.retain(|w| w.info.id != id);
         g.push(self.started, id, kind);
+    }
+
+    /// Make a window a popup of another one.
+    #[cfg(test)]
+    pub(crate) fn own(&self, popup: u64, owner: u64) {
+        self.lock().owners.insert(popup, owner);
+    }
+
+    /// Put a window that is not in the list in front of all the others.
+    #[cfg(test)]
+    pub(crate) fn cover(&self, id: u64) {
+        let mut g = self.lock();
+        for w in &mut g.windows {
+            w.info.focused = false;
+        }
+        g.unlisted_front = Some(id);
     }
 
     /// Give a window to another app, as when the system uses the id of a
@@ -938,6 +960,16 @@ impl Desktop for FakeDesktop {
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
         Ok(self.lock().windows.iter().map(|w| w.info.clone()).collect())
+    }
+
+    fn owner_of(&self, window: u64) -> Option<u64> {
+        self.lock().owners.get(&window).copied()
+    }
+
+    fn front(&self) -> Option<u64> {
+        let g = self.lock();
+        let listed = g.windows.iter().find(|w| w.info.focused);
+        g.unlisted_front.or(listed.map(|w| w.info.id))
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
@@ -1010,7 +1042,10 @@ impl Desktop for FakeDesktop {
                             Ok(_) => Outcome {
                                 effect: Effect::Failed,
                                 route: "wait",
-                                detail: "the condition did not hold in time".into(),
+                                detail: until.unmet(
+                                    "the condition was not met within",
+                                    (*timeout_ms).min(MAX_WAIT_MS),
+                                ),
                                 error: Some(ErrorCode::Timeout),
                             },
                             Err(e) => Outcome {

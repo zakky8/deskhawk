@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use deskhawk_core::{
-    Change, ChangeKind, Desktop, Effect, Element, Error, ErrorCode, LookTarget, Query, Rect, Scope,
+    Change, ChangeKind, Desktop, Effect, Element, Error, LookTarget, Query, Rect, Scope,
     SeeOptions, StepResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
@@ -1118,14 +1118,12 @@ impl Session {
         let filter = self.filter();
         let mut prev = self.last_call_ms;
         let (mut text, mut data) = self.open_with(&shown, &mut prev, &filter);
-        let mut first_error: Option<ErrorCode> = None;
         for (n, r) in results.iter().enumerate() {
             text.push_str(&format::step_line(n + 1, r));
             text.push('\n');
             let (changes, hidden) = filter.split(&r.changes);
             format::change_lines(&mut text, &changes, &mut prev);
             format::hidden_line(&mut text, hidden);
-            first_error = first_error.or(r.error);
         }
         let mut is_error = results
             .iter()
@@ -1138,7 +1136,7 @@ impl Session {
                 list.len()
             ));
         }
-        if let Some(h) = first_error.and_then(format::hint) {
+        if let Some(h) = results.iter().find_map(format::step_hint) {
             text.push_str(h);
             text.push('\n');
         }
@@ -1201,7 +1199,7 @@ impl Session {
         let (mut text, mut data) = self.open(&shown, &mut prev);
         text.push_str(&match (result.met, interrupted) {
             (true, _) => format!("condition met after {waited} ms\n"),
-            (false, false) => format!("condition not met after {waited} ms\n"),
+            (false, false) => until.unmet("condition not met after", waited) + "\n",
             (false, true) => {
                 format!("condition not met after {waited} ms (the wait was ended early)\n")
             }
@@ -2071,6 +2069,70 @@ hint: that control is gone; call see or find again for fresh refs"
         assert!(
             text.contains("2. invoke e1 -> confirmed (pattern, N ms)"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_wait_step_that_ran_out_of_time_says_where_it_looked() {
+        let further = "in the focused window; find searches every window, and --window <id> waits on the one it names";
+        let (mut limited, _, dir) = limited_session("unmet", Some(&["fakeedit"]));
+        for s in [&mut session(), &mut limited] {
+            let r = call(
+                s,
+                "act",
+                json!({"steps": [{"wait_for": {"element": "Zebra"}, "timeout_ms": 20}]}),
+            );
+            assert!(r.is_error);
+            let text = r.text();
+            let detail = format!("timeout: the condition was not met within 20 ms {further}");
+            assert!(text.ends_with(&detail), "{text}");
+            let r = call(
+                s,
+                "act",
+                json!({"steps": [{"wait_for": {"window": "Zebra"}, "timeout_ms": 20}]}),
+            );
+            let text = r.text();
+            assert!(
+                text.ends_with("timeout: the condition was not met within 20 ms"),
+                "{text}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_hint_is_that_of_the_first_failed_step_that_has_one() {
+        let mut s = session();
+        let r = call(
+            &mut s,
+            "act",
+            json!({"steps": [{"wait_for": {"element": "Zebra"}, "timeout_ms": 20}, {"invoke": "e99"}], "stop_on_error": false}),
+        );
+        assert!(r.is_error);
+        let text = r.text();
+        assert!(
+            text.ends_with("\nhint: that control is gone; call see or find again for fresh refs"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_wait_that_ran_out_of_time_says_where_it_looked() {
+        let mut s = session();
+        let mut last_line = |until: Value| {
+            let r = call(&mut s, "wait", json!({"until": until, "timeout_ms": 20}));
+            assert_eq!(r.structured["met"], false);
+            let ms = r.structured["waited_ms"].as_u64().unwrap();
+            let line = r.text().lines().last().unwrap().to_string();
+            line.replace(&format!(" {ms} ms"), " N ms")
+        };
+        assert_eq!(
+            last_line(json!({"element": "Zebra"})),
+            "condition not met after N ms in the focused window; find searches every window, and --window <id> waits on the one it names"
+        );
+        assert_eq!(
+            last_line(json!({"window": "Zebra"})),
+            "condition not met after N ms"
         );
     }
 

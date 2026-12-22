@@ -603,7 +603,7 @@ impl Engine {
                     Ok(false) => {
                         result.effect = Effect::Failed;
                         result.error = Some(ErrorCode::Timeout);
-                        result.detail = format!("the condition was not met within {total} ms");
+                        result.detail = until.unmet("the condition was not met within", total);
                     }
                     Err(e) => {
                         result.effect =

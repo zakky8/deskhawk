@@ -1507,6 +1507,60 @@ fn real_focus_brings_the_fixture_to_the_front() {
 }
 
 #[test]
+#[ignore = "takes the foreground for the fixture"]
+fn real_wait_looks_at_the_window_that_owns_the_focused_one() {
+    let f = Fixture::start(&["--activate"]);
+    let d = guarded_desktop();
+    let open = el(&see_all(&d, &f), "button", "Open dialog").r.clone();
+    clear_to_send(&d, &f);
+    let r = one(&d, Step::Invoke { target: open });
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+
+    // The dialog belongs to the fixture and is in front of it.
+    let until = Instant::now() + Duration::from_secs(3);
+    let dialog = loop {
+        let list = d.windows().expect("windows");
+        let front = list.iter().find(|w| w.focused);
+        if let Some(w) = front.filter(|w| w.pid == f.pid && w.title == "Fixture Dialog") {
+            break w.id;
+        }
+        assert!(Instant::now() < until, "the dialog is not in front");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(d.owner_of(dialog), Some(f.hwnd));
+    assert_eq!(d.owner_of(f.hwnd), None);
+
+    let add = |window, present| WaitUntil::Element {
+        query: Query {
+            text: "Add".into(),
+            role: Some("button".into()),
+            window,
+        },
+        present,
+    };
+    let seq = d.status().seq;
+    // Only the fixture's main window has the button.
+    let w = d
+        .wait(seq, &add(WindowSel::Id(dialog), true), 300)
+        .expect("wait");
+    assert!(!w.met, "a window that is named is looked at alone");
+    let w = d
+        .wait(seq, &add(WindowSel::Focused, true), 3000)
+        .expect("wait");
+    assert!(w.met, "the owner was not looked at");
+    assert!(w.waited_ms < 1500, "waited {} ms", w.waited_ms);
+    let count = WaitUntil::Text {
+        contains: "Count: 0".into(),
+        window: WindowSel::Focused,
+    };
+    assert!(d.wait(seq, &count, 3000).expect("wait").met);
+    let w = d
+        .wait(seq, &add(WindowSel::Focused, false), 300)
+        .expect("wait");
+    assert!(!w.met, "the button is still in the owner");
+}
+
+#[test]
 #[ignore = "sends a real mouse click to the fixture"]
 fn real_click_on_a_point_and_on_an_element() {
     let f = Fixture::start(&["--activate"]);

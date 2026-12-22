@@ -62,6 +62,19 @@ pub(crate) fn root_owner_of(hwnd: HWND) -> u64 {
     id_of(unsafe { GetAncestor(hwnd, GA_ROOTOWNER) })
 }
 
+/// `owner`, when it is a window other than `window` itself.
+fn other_owner(window: u64, owner: u64) -> Option<u64> {
+    (owner != 0 && owner != window).then_some(owner)
+}
+
+/// The window that owns this one directly, when that is another window and
+/// it still exists.
+pub(crate) fn owner_of(id: u64) -> Option<u64> {
+    // SAFETY: GetWindow accepts any handle value.
+    let owner = unsafe { GetWindow(hwnd_of(id), GW_OWNER) }.map_or(0, id_of);
+    other_owner(id, owner).filter(|owner| exists(*owner))
+}
+
 /// The top-level window under a screen point (0 when none).
 pub(crate) fn window_at(x: i32, y: i32) -> u64 {
     // SAFETY: WindowFromPoint takes a plain point.
@@ -408,5 +421,18 @@ pub(crate) fn resolve(sel: &WindowSel) -> Result<WindowInfo> {
             ErrorCode::Invalid,
             "this needs one window, not all of them",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_another_window_counts_as_the_owner() {
+        assert_eq!(other_owner(0x20, 0x10), Some(0x10));
+        assert_eq!(other_owner(0x20, 0x20), None);
+        // 0 stands for no owner, and for a window that is gone.
+        assert_eq!(other_owner(0x20, 0), None);
     }
 }

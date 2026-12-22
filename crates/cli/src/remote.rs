@@ -77,6 +77,8 @@ fn run(
     match op {
         "status" => value(&desktop.status()),
         "windows" => value(&desktop.windows()?),
+        "owner_of" => value(&desktop.owner_of(arg(params, "window")?)),
+        "front" => value(&desktop.front()),
         "see" => {
             let mut opts: deskhawk_core::SeeOptions = arg(params, "opts")?;
             opts.max = opts.max.clamp(1, SEE_MAX_CAP as usize);
@@ -272,6 +274,15 @@ mod client_side {
             self.get(json!({ "op": "windows" }))
         }
 
+        fn owner_of(&self, window: u64) -> Option<u64> {
+            self.get(json!({ "op": "owner_of", "window": window }))
+                .unwrap_or(None)
+        }
+
+        fn front(&self) -> Option<u64> {
+            self.get(json!({ "op": "front" })).unwrap_or(None)
+        }
+
         fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
             self.get(json!({ "op": "see", "window": window, "opts": opts }))
         }
@@ -440,6 +451,26 @@ mod tests {
         );
         let result: WaitResult = serde_json::from_value(v["ok"].clone()).expect("a wait result");
         assert!(!result.met);
+    }
+
+    #[test]
+    fn the_owner_of_a_window_is_told() {
+        let desktop = FakeDesktop::new();
+        desktop.own(0x1001, 0x1002);
+        let v = ask(&desktop, json!({ "op": "owner_of", "window": 0x1001 }));
+        assert_eq!(v, json!({ "ok": 0x1002 }));
+        let v = ask(&desktop, json!({ "op": "owner_of", "window": 0x1002 }));
+        assert_eq!(v, json!({ "ok": null }));
+    }
+
+    #[test]
+    fn the_front_window_is_told() {
+        let desktop = FakeDesktop::new();
+        let v = ask(&desktop, json!({ "op": "front" }));
+        assert_eq!(v, json!({ "ok": 0x1001 }));
+        desktop.cover(0x2001);
+        let v = ask(&desktop, json!({ "op": "front" }));
+        assert_eq!(v, json!({ "ok": 0x2001 }));
     }
 
     #[test]

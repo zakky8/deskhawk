@@ -134,6 +134,14 @@ impl Desktop for WinDesktop {
         Ok(winlist::list_windows())
     }
 
+    fn owner_of(&self, window: u64) -> Option<u64> {
+        winlist::owner_of(window)
+    }
+
+    fn front(&self) -> Option<u64> {
+        Some(winlist::foreground()).filter(|id| *id != 0)
+    }
+
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         self.engine.see(window, opts)
     }

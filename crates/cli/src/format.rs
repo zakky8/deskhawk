@@ -127,6 +127,15 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
     }
 }
 
+/// The hint after a step that did not succeed. A wait that ran out of time
+/// has none: its own text says what to do, and no app was slow to answer.
+pub fn step_hint(r: &StepResult) -> Option<&'static str> {
+    match r.error {
+        Some(ErrorCode::Timeout) if r.route == "wait" => None,
+        code => code.and_then(hint),
+    }
+}
+
 /// `window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7`
 pub fn window_line(w: &WindowInfo, generation: Option<u64>) -> String {
     let app = plain(&w.app, 40);
@@ -1239,6 +1248,29 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         assert_eq!(
             out,
             "1 window, front to back:\nwindow 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused\n"
+        );
+    }
+
+    #[test]
+    fn only_a_timeout_that_is_not_a_wait_blames_the_app() {
+        let mut r = StepResult {
+            index: 0,
+            step: "wait-for element".into(),
+            effect: Effect::Failed,
+            route: "wait".into(),
+            detail: String::new(),
+            error: Some(ErrorCode::Timeout),
+            changes: vec![],
+            ms: 20.0,
+        };
+        assert_eq!(step_hint(&r), None);
+        r.error = Some(ErrorCode::Stopped);
+        assert_eq!(step_hint(&r), hint(ErrorCode::Stopped));
+        r.route = "pattern".into();
+        r.error = Some(ErrorCode::Timeout);
+        assert_eq!(
+            step_hint(&r),
+            Some("hint: the app did not answer in time; try again, or use look")
         );
     }
 

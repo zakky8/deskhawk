@@ -45,6 +45,8 @@ struct Inner {
     last_change: Instant,
     /// Front to back; the first one is focused.
     windows: Vec<Win>,
+    /// A window in front that is not in the list, by its id.
+    unlisted_front: Option<u64>,
     next_ref: u32,
     items: u32,
     act_calls: usize,
@@ -165,6 +167,7 @@ impl FakeDesktop {
                 timeline: Vec::new(),
                 last_change: now,
                 windows: vec![main_window()],
+                unlisted_front: None,
                 next_ref: 6,
                 items: 0,
                 act_calls: 0,
@@ -259,6 +262,15 @@ impl FakeDesktop {
                 app: "fixture".to_string(),
             },
         );
+    }
+
+    /// Put a window that is not in the list in front of all the others.
+    pub fn cover(&self, id: u64) {
+        let mut inner = self.lock();
+        for w in &mut inner.windows {
+            w.info.focused = false;
+        }
+        inner.unlisted_front = Some(id);
     }
 
     /// Close the dialog, if one is open.
@@ -688,7 +700,10 @@ impl FakeDesktop {
                 let since = self.lock().seq;
                 let r = match self.wait(since, until, *timeout_ms) {
                     Ok(w) if w.met => Ok(true),
-                    Ok(_) => Err(Error::timeout("the condition did not hold in time")),
+                    Ok(_) => Err(Error::timeout(until.unmet(
+                        "the condition was not met within",
+                        (*timeout_ms).min(MAX_WAIT_MS),
+                    ))),
                     Err(e) => Err(e),
                 };
                 ("wait_for".to_string(), "wait", r)
@@ -773,6 +788,18 @@ impl Desktop for FakeDesktop {
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
         Ok(self.lock().windows.iter().map(|w| w.info.clone()).collect())
+    }
+
+    /// The dialog belongs to the fixture window.
+    fn owner_of(&self, window: u64) -> Option<u64> {
+        let open = self.lock().windows.iter().any(|w| w.info.id == window);
+        (open && window == DIALOG_ID).then_some(MAIN_ID)
+    }
+
+    fn front(&self) -> Option<u64> {
+        let inner = self.lock();
+        let listed = inner.windows.iter().find(|w| w.info.focused);
+        inner.unlisted_front.or(listed.map(|w| w.info.id))
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {

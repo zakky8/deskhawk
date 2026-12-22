@@ -19,6 +19,39 @@ pub const MAX_TYPE_CHARS: usize = 10_000;
 /// Default cap on elements returned by `see`.
 pub const DEFAULT_SEE_MAX: usize = 250;
 
+/// Most owners [`owner_chain`] follows from one window.
+pub const MAX_OWNERS: usize = 4;
+
+/// The windows that own `window`, nearest first: its owner, that one's
+/// owner and so on, at most [`MAX_OWNERS`]. `owner_of` tells the owner of
+/// one window. A window met twice ends the chain.
+pub fn owner_chain(window: u64, owner_of: impl Fn(u64) -> Option<u64>) -> Vec<u64> {
+    let mut owners = Vec::new();
+    let mut last = window;
+    while owners.len() < MAX_OWNERS {
+        match owner_of(last) {
+            Some(owner) if owner != window && !owners.contains(&owner) => {
+                owners.push(owner);
+                last = owner;
+            }
+            _ => break,
+        }
+    }
+    owners
+}
+
+/// The windows of the [`owner_chain`] that are `listed`. One that is not,
+/// such as a hidden window, is passed over, and its own owners still count.
+pub fn listed_owners(
+    window: u64,
+    owner_of: impl Fn(u64) -> Option<u64>,
+    listed: impl Fn(u64) -> bool,
+) -> Vec<u64> {
+    let mut owners = owner_chain(window, owner_of);
+    owners.retain(|owner| listed(*owner));
+    owners
+}
+
 // ---------------------------------------------------------------- geometry
 
 /// A rectangle in physical screen pixels. `x`,`y` is the top-left corner.
@@ -342,6 +375,25 @@ pub enum WaitUntil {
     },
 }
 
+impl WaitUntil {
+    /// What a wait that ran out of time says: `lead`, the time, and, when
+    /// the condition looked for a control or a text in the focused window,
+    /// that it did and how to look further.
+    pub fn unmet(&self, lead: &str, ms: u64) -> String {
+        let focused = match self {
+            WaitUntil::Element { query, .. } => query.window == WindowSel::Focused,
+            WaitUntil::Text { window, .. } => *window == WindowSel::Focused,
+            _ => false,
+        };
+        let further = if focused {
+            " in the focused window; find searches every window, and --window <id> waits on the one it names"
+        } else {
+            ""
+        };
+        format!("{lead} {ms} ms{further}")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WaitResult {
     pub met: bool,
@@ -545,6 +597,18 @@ pub trait Desktop: Send + Sync {
     /// Visible top-level windows, front to back.
     fn windows(&self) -> Result<Vec<WindowInfo>>;
 
+    /// The window that owns this one directly, when another window does: the
+    /// window a dialog or a bubble belongs to. `None` also on a backend that cannot tell.
+    fn owner_of(&self, _window: u64) -> Option<u64> {
+        None
+    }
+
+    /// The window that holds the foreground, listed or not. `None` when no
+    /// window does or the backend cannot tell.
+    fn front(&self) -> Option<u64> {
+        None
+    }
+
     /// The elements of one window. `WindowSel::All` is invalid here.
     /// Calling `see` on a window makes it a tracked window.
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot>;
@@ -627,6 +691,73 @@ mod tests {
         assert!(r.contains(10, 20));
         assert!(!r.contains(110, 20));
         assert!(Rect::new(0, 0, 0, 5).is_empty());
+    }
+
+    #[test]
+    fn the_owner_chain_is_followed_to_its_end() {
+        let chain = |links: &[(u64, u64)]| {
+            owner_chain(1, |id| {
+                let link = links.iter().find(|(owned, _)| *owned == id);
+                link.map(|(_, owner)| *owner)
+            })
+        };
+        assert!(chain(&[]).is_empty());
+        assert_eq!(chain(&[(1, 2), (2, 3)]), [2, 3]);
+        // A cycle ends it, through the first window or not.
+        assert!(chain(&[(1, 1)]).is_empty());
+        assert_eq!(chain(&[(1, 2), (2, 1)]), [2]);
+        assert_eq!(chain(&[(1, 2), (2, 3), (3, 2)]), [2, 3]);
+        let long = [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)];
+        assert_eq!(chain(&long), [2, 3, 4, 5], "at most {MAX_OWNERS}");
+    }
+
+    #[test]
+    fn an_owner_that_is_not_listed_is_passed_over() {
+        // 1 belongs to 2, and 2 to 3.
+        let owner_of = |id| (id < 3).then_some(id + 1);
+        assert_eq!(listed_owners(1, owner_of, |_| true), [2, 3]);
+        assert_eq!(listed_owners(1, owner_of, |id| id != 2), [3]);
+        assert_eq!(listed_owners(1, owner_of, |id| id != 3), [2]);
+        assert!(listed_owners(2, owner_of, |id| id != 3).is_empty());
+    }
+
+    #[test]
+    fn an_unmet_wait_names_the_focused_window_only_when_it_looked_there() {
+        let element = |window| WaitUntil::Element {
+            query: Query {
+                text: "Save".into(),
+                role: None,
+                window,
+            },
+            present: true,
+        };
+        let text = |window| WaitUntil::Text {
+            contains: "Saved".into(),
+            window,
+        };
+        let further = "in the focused window; find searches every window, and --window <id> waits on the one it names";
+        for until in [element(WindowSel::Focused), text(WindowSel::Focused)] {
+            assert_eq!(
+                until.unmet("condition not met after", 50),
+                format!("condition not met after 50 ms {further}")
+            );
+        }
+        for until in [
+            element(WindowSel::All),
+            element(WindowSel::Id(7)),
+            text(WindowSel::Title("Notes".into())),
+            WaitUntil::AnyChange,
+            WaitUntil::Quiet { ms: 9 },
+            WaitUntil::Window {
+                title_contains: "Notes".into(),
+                present: true,
+            },
+        ] {
+            assert_eq!(
+                until.unmet("the condition was not met within", 50),
+                "the condition was not met within 50 ms"
+            );
+        }
     }
 
     #[test]
