@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- The close button of a window's own title bar has the state word `closes_window` and comes after the other matches in `find`. `invoke` and `click` on it are refused, because it closes the whole window; `key alt+f4` (`cmd+w` on macOS) does that on purpose. Windows and macOS; on Linux nothing marks that button.
+- The close button of a window's own title bar has the state word `closes_window` and comes after the other matches in `find`. `invoke` and `click` on it are refused, because it closes the whole window; `key alt+f4` (on macOS `cmd+w`, or `cmd+shift+w` in an app with tabs) does that on purpose. Windows and macOS; on Linux nothing marks that button.
 - `--changes none` lists no changes and only counts them, the same as `--changes off`.
 
 ### Changed
@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `set` is `confirmed` only when the field then holds the wanted text. It used to be `confirmed` when anything else in the window changed. Otherwise the reply names the value the field has, with a hint for a combo box.
+- `set` is not `confirmed` when a field of one line put the lines of the text together. A number that reads back with the digits a float adds to it (`0.3` as `0.30000001192092896`) is; one that lost digits is not.
+- The reply to `set` never quotes the value of a password field, also when it could be read back.
+- Windows: `invoke` and `click` on a button in a top corner are refused when the window is too busy to say whether that is its close button. It used to go through and could close the window. `invoke` on a button of a standard title bar, which is known by its id, is not asked about.
+- Windows: a click or a turn of the wheel on a ref is refused when another window, also a dialog of the same app, came over the control after the step took aim.
+- macOS: the refusal on a window's close button also names `cmd+shift+w`, because `cmd+w` closes only a tab in an app with tabs.
 - Under an app limit, a window that was inside the limit and has closed is reported as gone, and its refs as `stale_ref`, instead of `out_of_scope`. Windows of other apps answer as before.
 - `wait element`, `wait text` and the same `wait-for` steps, with no `--window`, also look at the windows that own the focused one. They used to time out when the focus was in a dialog or a bubble and the control was in the main window. Windows only.
 - When such a wait on the focused window runs out of time, the reply says that it looked there and how to look further. A `wait-for` step that runs out of time no longer says that the app did not answer.

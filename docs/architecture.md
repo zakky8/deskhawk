@@ -73,7 +73,7 @@ Refs come only from `see` and `find`.
 
 ## The window's own close button
 
-The button that closes the whole window has the state word `closes_window`, so that it is not mistaken for a "Close" inside the window. `find` lists it after the other matches in the window, and `invoke` and `click` on its ref are refused. On Windows a standard title bar is known by its accessibility elements; for a bar the app draws itself, as in Chrome or Electron, the window is asked what is under the buttons in its top corners (`WM_NCHITTEST`, at most 100 ms). On macOS it is the button with the subrole `AXCloseButton`. On Linux nothing marks it. Not recognised: a bar drawn in a child window or in a web page, a minimized window that draws its own bar, and a window that does not answer in time.
+The button that closes the whole window has the state word `closes_window`, so that it is not mistaken for a "Close" inside the window. `find` lists it after the other matches in the window, and `invoke` and `click` on its ref are refused. On Windows a standard title bar is known by its accessibility elements; for a bar the app draws itself, as in Chrome or Electron, the window is asked what is under the buttons in its top corners (`WM_NCHITTEST`, at most 100 ms). On macOS it is the button with the subrole `AXCloseButton`. On Linux nothing marks it. Not recognised: a bar drawn in a child window or in a web page, a minimized window that draws its own bar, and, in a read, a window that does not answer in time. So on Windows `invoke` and `click` on an unmarked button in a top corner ask the window once more, for at most 250 ms, and are refused when it says "close" or does not answer. `invoke` on a button of the standard title bar is not asked about: that button is known by its id, and an app that draws over the bar leaves it a place where another button is now.
 
 ## Picture items
 
@@ -96,7 +96,7 @@ Every step of `act` returns one effect:
 | `failed` | The step was attempted and failed |
 | `skipped` | An earlier step failed and the call stops at the first failure |
 
-A `set` is judged by the value of its control, not by what else changed: it is `confirmed` when that value is now the wanted text (case, spaces, a slash at the end and the format of a number may differ), `no_change` when it stayed, and `unverified` when it is something else or cannot be read, as in a password field. The detail names the value the control has.
+A `set` is judged by the value of its control, not by what else changed: it is `confirmed` when that value is now the wanted text (case and spaces may differ, and in a text of one line also a slash at the end, the format of a number and the digits a float adds to it; line breaks inside the text must be the same), `no_change` when it stayed, and `unverified` when it is something else or cannot be read, as in a password field. The detail names the value the control has. The value of a password field is not read, and is never quoted.
 
 Each result also names its route (`pattern`, `input`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
 

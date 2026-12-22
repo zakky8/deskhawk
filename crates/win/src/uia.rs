@@ -25,7 +25,7 @@ pub(crate) const MAX_ELEMENTS: usize = 5000;
 const MAX_NAME: usize = 1024;
 /// Longest value kept, in UTF-16 units. Longer values are cut.
 const MAX_VALUE: usize = 4096;
-/// How long a window gets to say what is at a point.
+/// How long a window gets, during a read, to say what is at a point.
 const HIT_TEST_MS: u32 = 100;
 
 /// What one bulk read returns: nodes in document order and, beside each,
@@ -154,7 +154,7 @@ pub(crate) fn read_window(uia: &Uia, hwnd: HWND) -> Result<ReadOut> {
         }
         handles.push(Mta(element));
     }
-    mark_own_close(&mut nodes, |x, y| hit_test(hwnd, x, y));
+    mark_own_close(&mut nodes, |x, y| hit_test(hwnd, x, y, HIT_TEST_MS));
     crate::debug(|| {
         let total = started.elapsed();
         format!(
@@ -205,7 +205,7 @@ fn mark_own_close(nodes: &mut [RawNode], mut hit_test: impl FnMut(i32, i32) -> O
 }
 
 /// Is a button within its own size of a top corner of the window?
-fn in_top_corner(b: &Rect, window: &Rect) -> bool {
+pub(crate) fn in_top_corner(b: &Rect, window: &Rect) -> bool {
     let right = |r: &Rect| r.x.saturating_add(r.w);
     !b.is_empty()
         && b.y.abs_diff(window.y) <= b.h as u32
@@ -213,12 +213,12 @@ fn in_top_corner(b: &Rect, window: &Rect) -> bool {
 }
 
 /// What the window says is at a point of the screen. `None` when it does
-/// not answer in time.
-fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
+/// not answer within `wait_ms`.
+pub(crate) fn hit_test(hwnd: HWND, x: i32, y: i32, wait_ms: u32) -> Option<usize> {
     let point = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
     let mut at = 0usize;
     // SAFETY: a question that changes nothing in the window and carries no
-    // pointer; `at` outlives the call, which ends after HIT_TEST_MS.
+    // pointer; `at` outlives the call, which ends after `wait_ms`.
     let answered = unsafe {
         SendMessageTimeoutW(
             hwnd,
@@ -226,7 +226,7 @@ fn hit_test(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
             WPARAM(0),
             point,
             SMTO_ABORTIFHUNG,
-            HIT_TEST_MS,
+            wait_ms,
             Some(&mut at),
         )
     };

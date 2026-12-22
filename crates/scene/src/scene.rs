@@ -371,12 +371,14 @@ pub fn closes_window(e: &Element) -> bool {
 /// system's own for closing a window on purpose.
 pub fn close_refusal(step: &Step, e: &Element, window: u64, chord: &str) -> Option<String> {
     let presses = matches!(step, Step::Invoke { .. } | Step::Click { .. });
-    (presses && closes_window(e)).then(|| {
-        format!(
-            "{} closes the whole window; to do that on purpose: focus 0x{window:x}, then key {chord}",
-            e.r
-        )
-    })
+    (presses && closes_window(e)).then(|| close_note(&e.r, window, chord))
+}
+
+/// Says that the element of a ref closes its window, and how to do that.
+pub fn close_note(r: &str, window: u64, chord: &str) -> String {
+    format!(
+        "{r} closes the whole window; to do that on purpose: focus 0x{window:x}, then key {chord}"
+    )
 }
 
 /// Does the element count as interactive by itself?
@@ -586,6 +588,24 @@ pub fn diff(
     out
 }
 
+/// Is the element of this ref part of the window's standard title bar?
+///
+/// The buttons of that bar are known by their ids when the window is read.
+/// An app that draws over the bar leaves them a place where another button
+/// is now, so what is at that place says nothing about them.
+pub fn in_standard_bar(elements: &[Element], r: &str) -> bool {
+    let mut in_bar = false;
+    for e in elements {
+        if e.depth <= 1 {
+            in_bar = e.depth == 1 && e.role == "titlebar";
+        }
+        if e.r == r {
+            return in_bar && e.depth > 1;
+        }
+    }
+    false
+}
+
 /// Does a read hold anything a caller could use?
 ///
 /// An app that draws its own content, or a browser window whose page tree
@@ -641,6 +661,25 @@ mod tests {
         assert!(worth_using(&build(&mut refs, 2, &real)));
         assert!(worth_using(&build(&mut refs, 3, &sample())));
         assert!(!worth_using(&[]));
+    }
+
+    #[test]
+    fn only_what_is_under_the_standard_title_bar_is_part_of_it() {
+        let mut refs = Refs::new();
+        let nodes = [
+            node(&[4, 0], 50032, "Editor", 0),
+            node(&[4, 1], 50037, "", 1),
+            node(&[4, 2], 50000, "Maximize", 2),
+            node(&[4, 3], 50000, "Close", 2),
+            node(&[4, 4], 50033, "", 1),
+            // The app's own button, drawn where the bar was.
+            node(&[4, 5], 50000, "Close", 2),
+        ];
+        let all = build(&mut refs, 4, &nodes);
+        let part: Vec<bool> = all.iter().map(|e| in_standard_bar(&all, &e.r)).collect();
+        assert_eq!(part, [false, false, true, true, false, false]);
+        assert!(!in_standard_bar(&all, "e999"));
+        assert!(!in_standard_bar(&[], "e1"));
     }
 
     fn node(rid: &[i32], ct: i32, name: &str, depth: u16) -> RawNode {

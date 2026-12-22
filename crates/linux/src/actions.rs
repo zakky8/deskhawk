@@ -563,9 +563,7 @@ impl Engine {
                 if let Some(set) = &ran.set {
                     let now = observed.then(|| self.value_of(&set.r)).flatten();
                     (result.effect, result.detail) =
-                        set.judge(now.as_deref(), relevant, &result.detail, |v| {
-                            shown(v, false)
-                        });
+                        set.judge(now.as_deref(), relevant, &result.detail, shown);
                 }
                 result.changes = changes;
             }

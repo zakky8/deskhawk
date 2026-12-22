@@ -14,8 +14,8 @@ use deskhawk_scene::scene::{self, RefState};
 use deskhawk_scene::set::SetCheck;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, PeekMessageW, SetForegroundWindow, ShowWindowAsync, MSG, PM_NOREMOVE,
-    SW_RESTORE,
+    BringWindowToTop, PeekMessageW, SetForegroundWindow, ShowWindowAsync, HTCLOSE, MSG,
+    PM_NOREMOVE, SW_RESTORE,
 };
 
 use crate::engine::{lock, Engine, RefTarget};
@@ -27,8 +27,15 @@ use crate::winlist;
 /// not return until the dialog closes, so a call that runs out of time is
 /// treated as done and left to the settle step.
 const PATTERN_DEADLINE: Duration = Duration::from_millis(1000);
+/// How long reading the place of a button may take before it is pressed.
+const PLACE_DEADLINE: Duration = Duration::from_millis(250);
+/// How long a window gets to say whether a button about to be pressed is its
+/// close button. Longer than during a read, which it would hold up.
+const CLOSE_ANSWER_MS: u32 = 250;
 /// How long a step waits for the person to stop using mouse and keyboard.
 const GUARD_WAIT_MS: u64 = 3000;
+/// The system's own keys for closing a window.
+const CLOSE_CHORD: &str = "alt+f4";
 /// `open` may need a while before a window shows.
 const OPEN_SETTLE: Duration = Duration::from_secs(5);
 /// Longest text shown in a step echo.
@@ -348,10 +355,18 @@ fn bring_to_front(id: u64) -> Result<()> {
     }
 }
 
+/// The top-level window under a point, when it is the given window or one
+/// it owns.
+fn own_window_at(x: i32, y: i32, window: u64) -> Option<u64> {
+    let under = winlist::window_at(x, y);
+    let own = under != 0
+        && (under == window || winlist::root_owner_of(winlist::hwnd_of(under)) == window);
+    own.then_some(under)
+}
+
 /// Is the top-level window under a point the given window, or one it owns?
 pub(crate) fn point_belongs_to(x: i32, y: i32, window: u64) -> bool {
-    let under = winlist::window_at(x, y);
-    under != 0 && (under == window || winlist::root_owner_of(winlist::hwnd_of(under)) == window)
+    own_window_at(x, y, window).is_some()
 }
 
 /// The place of a target as read again once its window is in front. When
@@ -379,6 +394,45 @@ fn same_window_at_point(checked: u64, now: u64) -> std::result::Result<(), Stop>
             ErrorCode::Refused,
             "another window came to that point",
         ))
+    }
+}
+
+/// For a step aimed at a ref: just before input goes out, the window under
+/// the point must be the one that was there when the step took aim. Another
+/// window of the same app, such as a dialog it opened meanwhile, is not.
+fn still_uncovered(r: &str, aimed_at: u64, now: u64) -> std::result::Result<(), Stop> {
+    if aimed_at == now {
+        Ok(())
+    } else {
+        Err(Stop::refused(
+            ErrorCode::Refused,
+            format!("another window came over {r}"),
+        ))
+    }
+}
+
+/// What to do with a press on an element that may close its window.
+#[derive(Debug, PartialEq, Eq)]
+enum Press {
+    Go,
+    /// It is the window's close button.
+    Closes,
+    /// It may be: the window did not say.
+    Unknown,
+}
+
+/// `at` is the window's answer to a hit test at the element's centre.
+fn press(button: bool, marked: bool, in_corner: bool, at: Option<usize>) -> Press {
+    if marked {
+        return Press::Closes;
+    }
+    if !button || !in_corner {
+        return Press::Go;
+    }
+    match at {
+        Some(at) if at == HTCLOSE as usize => Press::Closes,
+        Some(_) => Press::Go,
+        None => Press::Unknown,
     }
 }
 
@@ -708,9 +762,7 @@ impl Engine {
                 if let Some(set) = &ran.set {
                     let now = observed.then(|| self.value_of(&set.r)).flatten();
                     (result.effect, result.detail) =
-                        set.judge(now.as_deref(), relevant, &result.detail, |v| {
-                            shown(v, false)
-                        });
+                        set.judge(now.as_deref(), relevant, &result.detail, shown);
                 }
                 result.changes = changes;
             }
@@ -922,10 +974,63 @@ impl Engine {
         }
     }
 
-    /// The centre of an element, after scrolling it into view and bringing
-    /// its window to the front. Refuses when there is nothing to aim at or
-    /// another window covers the point.
-    fn aim(&self, target: &RefTarget) -> std::result::Result<(i32, i32), Stop> {
+    /// Asks the window again, just before a button in a top corner is
+    /// pressed, whether that is its close button: it may have been too busy
+    /// to answer when it was read. `place` is where the button is now.
+    /// `own_action` says that the step runs the button's own action and
+    /// sends nothing to its place. Then a button of the standard title bar
+    /// is not asked about: it is known by its id, and where it says it is
+    /// can be another button's place.
+    fn check_press(
+        &self,
+        window: u64,
+        e: &Element,
+        place: Result<Rect>,
+        own_action: bool,
+    ) -> std::result::Result<(), Stop> {
+        let button = e.role == "button";
+        let standard = own_action && button && {
+            let held = lock(&self.scene);
+            let model = held.models.get(&window);
+            model.is_some_and(|m| scene::in_standard_bar(&m.elements, &e.r))
+        };
+        let (in_corner, at) = match place {
+            _ if !button || standard => (false, None),
+            Ok(rect) => {
+                let hwnd = winlist::hwnd_of(window);
+                let in_corner = uia::in_top_corner(&rect, &winlist::window_rect(hwnd));
+                let (x, y) = rect.center();
+                let ask = || uia::hit_test(hwnd, x, y, CLOSE_ANSWER_MS);
+                (in_corner, in_corner.then(ask).flatten())
+            }
+            // The step itself reports a control that is gone.
+            Err(e) if e.code == ErrorCode::StaleRef => (false, None),
+            // Too busy to say where the button is: judged by its last known
+            // place, and there is no point to ask about.
+            Err(_) => {
+                let scene = lock(&self.scene);
+                let model = scene.models.get(&window);
+                let root = model.and_then(|m| m.elements.first());
+                let in_corner = root.is_none_or(|w| uia::in_top_corner(&e.rect, &w.rect));
+                (in_corner, None)
+            }
+        };
+        let why = match press(button, scene::closes_window(e), in_corner, at) {
+            Press::Go => return Ok(()),
+            Press::Closes => scene::close_note(&e.r, window, CLOSE_CHORD),
+            Press::Unknown => format!(
+                "the window did not say whether {} is its close button; try again",
+                e.r
+            ),
+        };
+        Err(Stop::refused(ErrorCode::Refused, why))
+    }
+
+    /// The place of an element, after scrolling it into view and bringing
+    /// its window to the front, and the window that is at its centre, the
+    /// point to aim at. Refuses when there is nothing to aim at or another
+    /// window covers the point.
+    fn aim(&self, target: &RefTarget) -> std::result::Result<(Rect, u64), Stop> {
         let handle = target.handle.clone();
         let _ = self.pool.run(PATTERN_DEADLINE, move |_| {
             // Bound whole, so the closure owns the `Mta` wrapper and not the bare interface.
@@ -947,18 +1052,19 @@ impl Engine {
             ));
         }
         let (x, y) = rect.center();
-        if !point_belongs_to(x, y, target.window) {
+        let Some(under) = own_window_at(x, y, target.window) else {
             return Err(Stop::refused(
                 ErrorCode::Refused,
                 format!("another window covers {}", target.element.r),
             ));
-        }
-        Ok((x, y))
+        };
+        Ok((rect, under))
     }
 
     /// Where to send input for a picture item: the centre of its place
-    /// now, with its window in front and nothing covering it.
-    fn aim_spot(&self, spot: &Spot) -> std::result::Result<(i32, i32), Stop> {
+    /// now, with its window in front and nothing covering it. Also the
+    /// window that is at that point.
+    fn aim_spot(&self, spot: &Spot) -> std::result::Result<(i32, i32, u64), Stop> {
         self.front(spot.window)?;
         // Its place is read again: coming to the front can move a window.
         let rect = place_after_front(&spot.r, self.surfaces.resolve(&spot.r).map(|s| s.rect))?;
@@ -969,13 +1075,13 @@ impl Engine {
             ));
         }
         let (x, y) = rect.center();
-        if !point_belongs_to(x, y, spot.window) {
+        let Some(under) = own_window_at(x, y, spot.window) else {
             return Err(Stop::refused(
                 ErrorCode::Refused,
                 format!("another window covers {}", spot.r),
             ));
-        }
-        Ok((x, y))
+        };
+        Ok((x, y, under))
     }
 
     /// A step on a picture item. Real input at its place is all there is.
@@ -987,27 +1093,30 @@ impl Engine {
                     return Err(Stop::refused(ErrorCode::Invalid, "count must be 1, 2 or 3"));
                 }
                 self.clear_for_input()?;
-                let (x, y) = self.aim_spot(&spot)?;
+                let (x, y, under) = self.aim_spot(&spot)?;
                 self.baseline_after_focus(window);
                 self.still_clear()?;
+                still_uncovered(&spot.r, under, winlist::window_at(x, y))?;
                 let seq0 = self.timeline.seq();
                 deskhawk_input::click_at(x, y, *button, *count).map_err(|e| Stop::from_error("input", e))?;
                 Ok(self.input_ran(Some(window), seq0, false))
             }
             Step::Scroll { dx, dy, .. } => {
                 self.clear_for_input()?;
-                let (x, y) = self.aim_spot(&spot)?;
+                let (x, y, under) = self.aim_spot(&spot)?;
                 self.baseline_after_focus(window);
                 self.still_clear()?;
+                still_uncovered(&spot.r, under, winlist::window_at(x, y))?;
                 let seq0 = self.timeline.seq();
                 self.scroll_at(x, y, *dx, *dy)?;
                 Ok(self.input_ran(Some(window), seq0, false))
             }
             Step::Type { text, .. } => {
                 self.clear_for_input()?;
-                let (x, y) = self.aim_spot(&spot)?;
+                let (x, y, under) = self.aim_spot(&spot)?;
                 self.baseline_after_focus(window);
                 self.still_clear()?;
+                still_uncovered(&spot.r, under, winlist::window_at(x, y))?;
                 let seq0 = self.timeline.seq();
                 deskhawk_input::click_at(x, y, MouseButton::Left, 1).map_err(|e| Stop::from_error("input", e))?;
                 // Typing goes to whatever has focus, so the window must
@@ -1043,7 +1152,7 @@ impl Engine {
     fn execute(&self, step: &Step, target: Option<RefTarget>, masked: &mut bool) -> Outcome {
         let missing = || Stop::refused(ErrorCode::Invalid, "the step names no element");
         let target = match target {
-            Some(t) => match scene::close_refusal(step, &t.element, t.window, "alt+f4") {
+            Some(t) => match scene::close_refusal(step, &t.element, t.window, CLOSE_CHORD) {
                 Some(why) => {
                     self.pool.dispose(t.handle);
                     return Err(Stop::refused(ErrorCode::Refused, why));
@@ -1053,12 +1162,20 @@ impl Engine {
             None => None,
         };
         match step {
-            Step::Invoke { .. } => self.pattern_step(
-                target.ok_or_else(missing)?,
-                "invoke",
-                PatternOp::Invoke,
-                false,
-            ),
+            Step::Invoke { .. } => {
+                let target = target.ok_or_else(missing)?;
+                let handle = target.handle.clone();
+                let place = self.pool.run(PLACE_DEADLINE, move |_| {
+                    let element = handle;
+                    uia::current_rect(&element.0)
+                });
+                let checked = self.check_press(target.window, &target.element, place, true);
+                if let Err(stop) = checked {
+                    self.pool.dispose(target.handle);
+                    return Err(stop);
+                }
+                self.pattern_step(target, "invoke", PatternOp::Invoke, false)
+            }
             Step::Set { text, .. } => self.pattern_step(
                 target.ok_or_else(missing)?,
                 "set",
@@ -1102,9 +1219,12 @@ impl Engine {
                 let aimed = self.aim(&target);
                 let window = target.window;
                 self.pool.dispose(target.handle);
-                let (x, y) = aimed?;
+                let (place, under) = aimed?;
+                let (x, y) = place.center();
                 self.baseline_after_focus(window);
+                self.check_press(window, &target.element, Ok(place), false)?;
                 self.still_clear()?;
+                still_uncovered(&target.element.r, under, winlist::window_at(x, y))?;
                 let seq0 = self.timeline.seq();
                 deskhawk_input::click_at(x, y, *button, *count)
                     .map_err(|e| Stop::from_error("input", e))?;
@@ -1142,9 +1262,11 @@ impl Engine {
                 let aimed = self.aim(&target);
                 let window = target.window;
                 self.pool.dispose(target.handle);
-                let (x, y) = aimed?;
+                let (place, under) = aimed?;
+                let (x, y) = place.center();
                 self.baseline_after_focus(window);
                 self.still_clear()?;
+                still_uncovered(&target.element.r, under, winlist::window_at(x, y))?;
                 let seq0 = self.timeline.seq();
                 self.scroll_at(x, y, *dx, *dy)?;
                 Ok(self.input_ran(Some(window), seq0, false))
@@ -1603,6 +1725,49 @@ mod tests {
                 (Effect::Refused, ErrorCode::Refused)
             );
             assert!(stop.detail.contains("another window came to that point"));
+        }
+    }
+
+    #[test]
+    fn input_at_a_ref_is_refused_when_another_window_came_over_it() {
+        assert!(still_uncovered("e5", 0x10, 0x10).is_ok());
+        // Any other window, also one the target owns, and no window at all.
+        for now in [0x20, 0] {
+            let Err(stop) = still_uncovered("e5", 0x10, now) else {
+                panic!("a covered point must be refused");
+            };
+            assert_eq!(
+                (stop.effect, stop.code, stop.detail.as_str()),
+                (
+                    Effect::Refused,
+                    ErrorCode::Refused,
+                    "another window came over e5"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_corner_button_is_pressed_only_when_the_window_says_it_does_not_close_it() {
+        let close = Some(HTCLOSE as usize);
+        for (button, marked, in_corner, at, want) in [
+            (true, false, true, close, Press::Closes),
+            (true, false, true, Some(1), Press::Go),
+            (true, false, true, Some(0), Press::Go),
+            // Busy or hung.
+            (true, false, true, None, Press::Unknown),
+            // Not asked about.
+            (true, false, false, None, Press::Go),
+            (false, false, true, None, Press::Go),
+            // Known since the read.
+            (true, true, true, None, Press::Closes),
+            (true, true, false, Some(1), Press::Closes),
+        ] {
+            assert_eq!(
+                press(button, marked, in_corner, at),
+                want,
+                "{button} {marked} {in_corner} {at:?}"
+            );
         }
     }
 

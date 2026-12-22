@@ -591,9 +591,7 @@ impl Engine {
                 if let Some(set) = &ran.set {
                     let now = observed.then(|| self.value_of(&set.r)).flatten();
                     (result.effect, result.detail) =
-                        set.judge(now.as_deref(), relevant, &result.detail, |v| {
-                            shown(v, false)
-                        });
+                        set.judge(now.as_deref(), relevant, &result.detail, shown);
                 }
                 result.changes = changes;
             }
@@ -878,7 +876,9 @@ impl Engine {
     fn execute(&self, step: &Step, target: Option<RefTarget>, masked: &mut bool) -> Outcome {
         let missing = || Stop::refused(ErrorCode::Invalid, "the step names no element");
         if let Some(t) = &target {
-            if let Some(why) = scene::close_refusal(step, &t.element, t.window, "cmd+w") {
+            // In an app with tabs cmd+w closes only the tab.
+            let chord = "cmd+w (cmd+shift+w in an app with tabs)";
+            if let Some(why) = scene::close_refusal(step, &t.element, t.window, chord) {
                 return Err(Stop::refused(ErrorCode::Refused, why));
             }
         }

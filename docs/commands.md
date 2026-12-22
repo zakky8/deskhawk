@@ -79,7 +79,7 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 | Step | What it does |
 |---|---|
 | `invoke <ref>` | Press a control through its own action. The pointer does not move |
-| `set <ref> <text>` | Replace the text of an edit field. `confirmed` only when the field then holds that text |
+| `set <ref> <text>` | Replace the text of an edit field. `confirmed` when the field then holds that text, also when the field tidied it: case and spaces, and in a text of one line a slash at the end, the format of a number, or the digits a float adds to it (`0.3` read back as `0.30000001192092896`). The reply then shows the value it holds. Line breaks inside the text must be kept. Anything else is not `confirmed`, and the reply shows the value when it can be read |
 | `toggle <ref> [on\|off]` | Set a checkbox or switch |
 | `select <ref>` | Select a list item, tab or radio button |
 | `expand <ref>`, `collapse <ref>` | Open or close a menu, tree node or combo box |
@@ -94,7 +94,7 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `type`, `key` and `scroll` send real input. They are refused with `paused` while the person at the PC is using the mouse or keyboard. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. On a picture item only `click`, `scroll` and `type` run.
 
-`invoke` and `click` are refused on a control with the state word `closes_window`, because it closes the whole window. To close a window on purpose, bring it to the front with `focus`, then press `key alt+f4` (`key cmd+w` on macOS).
+`invoke` and `click` are refused on a control with the state word `closes_window`, because it closes the whole window. On Windows a button in a top corner is also refused when the window does not say in time whether it is its close button; try again. `invoke` on a button of a standard title bar is the exception: that button is known by its id. To close a window on purpose, bring it to the front with `focus`, then press `key alt+f4` (on macOS `key cmd+w`, or `key cmd+shift+w` in an app with tabs, where `cmd+w` closes only the tab).
 
 After a step the engine waits until the screen has been quiet for 120 ms, or for 600 ms in a window read from its picture, so that the reply holds what the step caused.
 
@@ -102,9 +102,9 @@ Each step reports an effect:
 
 | Effect | Meaning |
 |---|---|
-| `confirmed` | The step ran and the screen changed |
-| `no_change` | The step ran and nothing changed |
-| `unverified` | The step ran on a surface that reports no changes. For `set`: the field now holds something else, or cannot be read |
+| `confirmed` | The step ran and the screen changed. For `set`: the field now holds the text, as written or as the field tidied it |
+| `no_change` | The step ran and nothing changed. For `set`: the field kept the value it had |
+| `unverified` | The step ran on a surface that reports no changes. For `set`: the field now holds something else, which the reply shows, or cannot be read |
 | `refused` | The engine did not run it: stopped, paused, outside the app limit (`out_of_scope`), or not allowed |
 | `failed` | The step could not run. The text says why |
 | `skipped` | An earlier step failed |

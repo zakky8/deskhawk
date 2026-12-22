@@ -376,7 +376,8 @@ fn the_windows_own_close_button_is_found_last_and_left_alone() {
             (r.effect, r.error, r.route.as_str()),
             (Effect::Refused, Some(ErrorCode::Refused), "none")
         );
-        assert!(r.detail.contains("key cmd+w"), "{}", r.detail);
+        let keys = "then key cmd+w (cmd+shift+w in an app with tabs)";
+        assert!(r.detail.ends_with(keys), "{}", r.detail);
     }
     assert!(sys.lock().patterns.is_empty() && sys.lock().sent.is_empty());
 
