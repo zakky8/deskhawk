@@ -332,6 +332,8 @@ def main(argv):
         parser.error("--pr is not a number")
     if not re.fullmatch(r"[0-9a-f]{40}", args.head):
         parser.error("--head is not a full commit id")
+    if args.pause < 0:
+        parser.error("--pause is less than 0")
 
     stars = os.environ.get("STARS", "")
     lines, notice, problem, code = report(

@@ -423,6 +423,8 @@ class Ask(unittest.TestCase):
             ("--pr", "7/x"),
             ("--repo", "o/r/x"),
             ("--repo", "o"),
+            ("--pause", "-1"),
+            ("--pause", "-60"),
         ):
             arguments = [part for pair in {**good, name: value}.items() for part in pair]
             with contextlib.redirect_stderr(io.StringIO()):
