@@ -668,6 +668,14 @@ impl Core {
             ));
         };
         let arguments = params.get("arguments").unwrap_or(&Value::Null);
+        if !arguments.is_null() && !arguments.is_object() {
+            return Err(error(
+                id,
+                INVALID_PARAMS,
+                "Invalid params: \"arguments\" must be an object",
+                None,
+            ));
+        }
         // Which changes the reply lists; without the field, every change.
         let view = match params.get("changes") {
             None | Some(Value::Null) => Ok(ChangeView::All),
@@ -1816,24 +1824,33 @@ mod tests {
             reply(&mut c, "tools/list", json!({ "cursor": "abc" }))["error"]["code"],
             INVALID_PARAMS
         );
-        // A malformed argument is a tool result, never a protocol error.
-        for arguments in [
-            json!({ "steps": [{ "click": 5 }] }),
-            json!("e1"),
-            json!([1]),
-        ] {
+        // So is a call whose arguments are no object: it does not fit the
+        // protocol's schema of the request, whatever the tool takes.
+        for arguments in [json!("e1"), json!([1]), json!(5), json!(true)] {
             let v = reply(
                 &mut c,
                 "tools/call",
                 json!({ "name": "act", "arguments": arguments }),
             );
-            assert!(v.get("error").is_none(), "{v}");
-            assert_eq!(v["result"]["isError"], true);
-            assert!(v["result"]["content"][0]["text"]
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+            assert!(v["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("Example: "));
+                .contains("\"arguments\" must be an object"));
         }
+        // A mistake inside the arguments is a tool result, never a protocol
+        // error, so that the model reads it.
+        let v = reply(
+            &mut c,
+            "tools/call",
+            json!({ "name": "act", "arguments": { "steps": [{ "click": 5 }] } }),
+        );
+        assert!(v.get("error").is_none(), "{v}");
+        assert_eq!(v["result"]["isError"], true);
+        assert!(v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Example: "));
         // Unknown methods.
         for method in [
             "resources/list",

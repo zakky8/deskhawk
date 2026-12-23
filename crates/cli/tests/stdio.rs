@@ -623,7 +623,7 @@ fn the_programs_and_the_monitors_are_listed_and_the_clipboard_needs_a_yes() {
 }
 
 #[test]
-fn a_malformed_argument_is_a_tool_error_never_a_protocol_error() {
+fn a_mistake_inside_the_arguments_is_a_tool_error_never_a_protocol_error() {
     let mut c = Client::start("malformed");
     c.initialize("2025-06-18");
     let cases = [
@@ -653,7 +653,6 @@ fn a_malformed_argument_is_a_tool_error_never_a_protocol_error() {
         ("stop", json!({ "reason": 5 }), "reason"),
         ("windows", json!({ "max": 5 }), "max"),
         ("limit", json!({ "apps": "notepad" }), "apps"),
-        ("see", json!([1, 2]), "arguments"),
     ];
     for (tool, arguments, field) in cases {
         let reply = c.request(
@@ -678,7 +677,11 @@ fn a_malformed_argument_is_a_tool_error_never_a_protocol_error() {
         "{}",
         text_of(&r)
     );
-    // An unknown tool is the protocol's own error.
+    // Arguments that are no object, and an unknown tool, are the protocol's
+    // own errors.
+    let reply = c.request("tools/call", json!({ "name": "see", "arguments": [1, 2] }));
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    assert!(reply.get("result").is_none(), "{reply}");
     let reply = c.request("tools/call", json!({ "name": "fly", "arguments": {} }));
     assert_eq!(reply["error"]["code"], -32602);
     assert_eq!(reply["error"]["message"], "Unknown tool: fly");
