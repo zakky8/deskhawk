@@ -64,6 +64,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Scripts of the review workflow
+        run: python3 -I .github/scripts/review_tests.py
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy

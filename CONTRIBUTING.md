@@ -40,6 +40,15 @@ On macOS and Linux, build and test as the `TESTING.md` of that backend says.
 
 Say what you changed and how you tested it, on which system. If an AI assistant helped write the change, that is fine; you are still the one who ran it and stands behind it.
 
+### How pull requests are reviewed
+
+- Once a maintainer has set up its token, Claude reads the diff of a pull request that comes from a branch of this repository and posts what it finds. It does not read very large diffs, or pull requests from forks or Dependabot (GitHub gives those runs no secret).
+- A review app (CodeAnt today) usually reviews a pull request by itself. It can leave out a later push; a maintainer then asks for the newest commit with the comment `@codeant-ai: review` and re-runs the check.
+- The check "Automated review present" passes when one of them has finished a review of your newest commit. It can take close to an hour to give up.
+- If it fails on a pull request that is not a draft, no such review was found, GitHub could not be asked, or a newer commit has its own check. None of that says anything about your change. With a newer commit, look at its check; otherwise a maintainer asks for a review and re-runs the check, or reviews the change by hand (a review by hand does not turn the check green).
+- Drafts are not reviewed, and the check fails on them, until you mark them ready. A pull request with a merge conflict starts no checks until the conflict is solved.
+- An automated review can be wrong. Answer it or ignore it with a reason; a maintainer decides.
+
 ## Licence
 
 By contributing you agree that your work is licensed under MIT or Apache-2.0, at the user's option, like the rest of the project.
