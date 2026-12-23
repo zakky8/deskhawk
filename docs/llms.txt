@@ -12,7 +12,7 @@ An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`
 ## Reference
 
 - [Command reference](https://zakky8.github.io/deskhawk/commands.html): every command, option, exit code and environment variable
-- [Skill file](https://github.com/zakky8/deskhawk/blob/main/skills/deskhawk/SKILL.md): the instructions an agent loads
+- [Skill file](https://github.com/zakky8/deskhawk/blob/main/skills/deskhawk/SKILL.md): the instructions an agent loads. This is the copy on the main branch; it names commands that the 0.1.6 download does not have
 - [Architecture](https://zakky8.github.io/deskhawk/architecture.html): engine host, timeline, refs, effect verdicts
 - [Safety model](https://zakky8.github.io/deskhawk/safety.html): stop key, limits, what is and is not protected
 - [Benchmarks](https://zakky8.github.io/deskhawk/benchmarks.html): measured times and sizes, with the test machine and date

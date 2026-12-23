@@ -10,7 +10,9 @@ The `deskhawk` program holds the engine for the system it is built for. The carg
 
 On every system the engine host refuses to run with raised rights: as administrator on Windows (an elevated User Account Control token), as root on macOS and Linux. It exits with code 3. On Windows only a token elevated through User Account Control is refused; with User Account Control turned off there is no such token and the host runs. This refusal has not been tried with a real elevated process.
 
-You need Rust 1.95 or newer on every system.
+To build it, you need Rust 1.95 or newer on every system.
+
+This page describes the main branch. Some of it is not in the 0.1.6 download; the [command reference](commands.md) and the [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md#unreleased) list what.
 
 ## Windows
 
@@ -31,7 +33,7 @@ You need Rust 1.95 or newer on every system.
 
 **`paste`, `clipboard` and `apps`** are built and have automatic tests with a pretend clipboard; no test has used a real one, and no program has been opened from the list. What the Windows engine itself does in a `paste`, such as the last look at the window in front and at the app limit, has no automatic test, because there is no pretend desktop for it. Nor has what it asks right before it opens a program: its turn, the app limit, the person and a stop. `paste` presses `ctrl+v`. It moves the system's own text formats, HTML, RTF and what Chromium browsers put beside a text, and refuses to paste over anything else. A program that copies through OLE adds formats of its own, so text from such a program is expected to be refused as well; which programs that concerns has not been tried. `paste` into a picture item is `unsupported`, because a picture does not tell a password field from another one. `apps` lists the entries of the Start menu that start a program of this PC. It was run on one PC (2026-12-23). The first list after some hours can take several times as long as the next one, so `deskhawk apps` gives a list ten seconds, and asks once more when that was too short.
 
-**The engine host works from the system folder** on Windows, not from the folder of the command that started it. So `open` needs the full path of a file or folder, and a program that `open` starts by a bare name begins in the system folder.
+**The engine host works from the system folder** on Windows, not from the folder of the command that started it. So `open` needs the full path of a file or folder, and a program that `open` starts by a bare name begins in the system folder. The 0.1.6 download does not do this: its host stays in that folder, so `open` with a bare name can start a file from there.
 
 **Not implemented or not possible:**
 
@@ -74,7 +76,7 @@ The ignored tests in `crates/win/tests/desktop.rs` move a window of Notepad and 
 - A sheet read through its own id gives a frame only; read the window it belongs to.
 - Chromium and Electron apps may read as nearly empty, because the private attribute that makes them build their tree is not set.
 - Typing into an element inside a popover may be refused: as not in front when the popover hangs outside its window, and also when the app names the popover as the window with the keyboard.
-- `type --into` is refused while the app says that a panel, a dialog or an alert of its own has the keyboard. When the app does not answer or names no window, the window list decides. It holds no floating panel and no alert, so the text can go there.
+- `type --into` is refused (not in the 0.1.6 download, where the text can go there) while the app says that a panel, a dialog or an alert of its own has the keyboard. When the app does not answer or names no window, the window list decides. It holds no floating panel and no alert, so the text can go there.
 - `key`, `hold`, `type` and `paste` without a ref go to a floating panel or an alert of the app in front that has the keyboard.
 - A tooltip that is a window of its own may be missed after a `hover`.
 - A click or drag at a point on the close button of a window that could not be read is not refused.
@@ -126,14 +128,17 @@ Which permission covers which call is itself one of the things to confirm on a M
 **Not implemented:** `colors` and marked pictures. Picture items are not built. Other known gaps, from `crates/linux/TESTING.md`:
 
 - Windows of apps that do not speak AT-SPI are not listed, also on X11.
-- A step with the mouse at `X,Y` still knows of such a window: under an app limit it is refused where one is on top. The same goes for the title bar that the window manager draws, because that belongs to the window manager.
-- An app has the name that it gives itself, capitals included. `deskhawk limit` takes it in any case, but not a name with one of `/ \ : * ? " < > |` in it.
+- A step with the mouse at `X,Y` still knows of such a window: under an app limit it is refused where one is on top. The same goes for the title bar that the window manager draws, because that belongs to the window manager. Not in the 0.1.6 download.
+- An app has the name that it gives itself, capitals included. `deskhawk limit` takes it in any case, but not a name with one of `/ \ : * ? " < > |` in it. In the 0.1.6 download an app with capitals in its name cannot be used in a limit.
 - Characters the active keyboard layout has no key for cannot be typed.
 - An element's AT-SPI id is not read.
 - The close button of a window's own title bar is not marked (`closes_window`), so no step is refused on it, a `drag` included.
 - A tooltip that is a window of its own may be missed after a `hover`.
-- A window is matched to its X window by process id, title, place and size. That leaves a doubt when two windows of one program have one title and lie at the same place, or when the program does not tell where its windows are, as one made with GTK 4, and two of them have one title and one size. Two that had been told apart for at least a second by then stay told apart. The window steps are refused for both then. Every other step that has to bring the window to the front, and `look`, work only in the one that is in front, and `windows` can list each at the place of the other.
+- A window is matched to its X window by process id, title, place and size. That leaves a doubt when two windows of one program have one title and lie at the same place, or when the program does not tell where its windows are, as one made with GTK 4, and two of them have one title and one size. Two that had been told apart for at least a second by then stay told apart. The window steps are refused for both then. Every other step that has to bring the window to the front, and `look`, work only in the one that is in front, and `windows` can list each at the place of the other. The 0.1.6 download goes by process id and title, then by the process id alone or the title alone, and can pick the wrong window.
 - A program in a sandbox (Flatpak, Snap) has another process id for AT-SPI than for the X server. Its window is then told by its title together with its place or its size, never when the X server knows it for a window of a program outside a sandbox, and never while another window could be it. This was tried with small test programs in a sandbox of the kind that Flatpak uses, not with an installed Flatpak or Snap program.
+
+**The 0.1.6 download does not make the refusals in the next five points.** There, in a program made with GTK 4, a click on a ref can press another control, and `invoke` on the window line can close the window. A click on a control under an open menu or popup goes into the popup.
+
 - When a program keeps the pointer inside its own window, as a game can, a step with the mouse outside of it presses no button and is refused. When it takes the pointer after the first click of two, or while the wheel turns, the step is `failed` and says how many clicks or wheel notches had gone out.
 - An open menu, a tooltip or another popup of a program can lie over its own controls. Where that popup is a window of its own, a step with the mouse on the ref of such a control is refused. Close a menu first, for example with `key escape`; for a tooltip, rest the pointer somewhere else first with `hover X,Y`. A popup that the program draws inside its own window is not seen and still gets the click. Programs made with GTK 3 are known to do that with popovers; it was not tried here. On an item of the open menu itself, or of the open list of a combo box, the step works, also where the list reaches over another window of the same program. It does not in a program made with GTK 4 (see below), nor where the program lists the popup as a window of its own, which was not tried either. The X server does not tell what is in a popup, so the engine goes by the left and the right edge of the menu: where the program tells other ones, and in any other popup, a step on a ref is refused too. Use `invoke`, or `click X,Y`, which goes to what is on top. A click at a point in an open menu was run on a virtual display on 2026-12-23, before the last change to this code. The steps on a ref have been run with the pretend desktop only.
 - **GTK 4.14 and later: no click on a ref.** A program made with GTK 4 tells where a control is inside its window only, and since version 4.14 it tells that wrongly: in 4.14 by the padding of the control and the margin of the page it is on, from 4.16 on by up to 58 pixels in the programs that were tried. So each control is listed at `0,0 0x0` there, and every step with the mouse on a ref is refused with that reason. What works is the control's own action (`invoke` on a button, `toggle` on a switch, `set` on a text field, `select` on a tab), the keyboard, and `click X,Y` with a point from a picture of `look`. Check boxes, radio buttons and drop-down lists have no action of their own, so they need one of the last two.
@@ -150,7 +155,7 @@ Which permission covers which call is itself one of the things to confirm on a M
 - `clipboard` does not read what comes in parts, nor from a program that does not say when it copied: nobody could tell then whether the person said Yes to the same content.
 - After a `paste` the engine host hands out the old content itself, until something else is copied or the host is ended. It does not ask a clipboard manager to keep that (`SAVE_TARGETS`).
 - `apps` lists the desktop entries that the menu of the running desktop shows, without those that need a terminal. The app limit knows a program by the file name of what its entry starts, so every Flatpak app counts as `flatpak`. When a program gives another name to the accessibility bus than its file has, its windows and its entry do not match, and one of the two stays outside a limit that names the other.
-- `open` answers `not_found` at once for a full path that is not there, and for a plain word that names no file in the folder where the engine host was started, instead of leaving that to `xdg-open`.
+- `open` answers `not_found` at once for a full path that is not there, and for a plain word that names no file in the folder where the engine host was started, instead of leaving that to `xdg-open`. Not in the 0.1.6 download.
 
 ## How to help
 

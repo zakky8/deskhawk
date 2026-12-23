@@ -2,6 +2,8 @@
 
 `deskhawk` is one program. Every command that reads or acts prints plain text and takes `--json` for the same data as JSON (`act` takes `--as-json`, because its `--json` reads steps from a file). The first command starts the engine host in the background; later commands reuse it.
 
+**This page describes the main branch.** Not in the 0.1.6 download: `deskhawk displays`, `deskhawk apps`, `deskhawk clipboard`, `look screen N`, the steps `paste`, `move`, `resize`, `maximize`, `minimize`, `restore` and `menu`, and `open` with a program's display name. They come with the next release and are marked below. To use them now, [build from source](install.md#any-system-with-cargo): `cargo install --git https://github.com/zakky8/deskhawk --locked deskhawk`. Both programs call themselves 0.1.6, so first check that your PATH finds the new one (in cargo's `bin` folder). Then run `deskhawk serve --shutdown` once, so that an engine of the old version does not keep running, and `deskhawk skill --install claude --force` to update the skill (`--force` replaces a skill file that you have edited). Some protections are newer than 0.1.6 too and are marked as well; the [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md#unreleased) lists what else differs.
+
 ## Reading the screen
 
 ### `deskhawk see`
@@ -52,7 +54,7 @@ Lists the windows, front to back, with id, title, app and rectangle.
 
 ### `deskhawk displays`
 
-Lists the monitors, one line each: the number, the rectangle, the scale, and `main` for the main one.
+Not in the 0.1.6 download. Lists the monitors, one line each: the number, the rectangle, the scale, and `main` for the main one.
 
 ```
 display 1 [0,0 1920x1080] scale 1 main
@@ -78,7 +80,7 @@ deskhawk look [<ref> | window <SEL> | region X Y W H | screen [N]] [--out FILE.p
 
 Prints the rectangle and the main colours of a control, a window, a region or the screen. With `--out` it also saves a PNG. The file name must end in `.png`, and a file that is already there is replaced only with `--force`. Use it for things that are pictures: an image, a chart, a canvas. For text and controls, `see` and `find` are faster and exact.
 
-`screen` is the main screen; on X11 it is all monitors in one picture. `screen N` is the monitor with that number in `deskhawk displays`. A number that is not there is an error that names the numbers there are.
+`screen` is the main screen; on X11 it is all monitors in one picture. `screen N` (not in the 0.1.6 download) is the monitor with that number in `deskhawk displays`. A number that is not there is an error that names the numbers there are.
 
 ## Acting
 
@@ -105,23 +107,23 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 | `hold <chord> <ms>` | Keep a key or chord down for 10 to 10,000 ms, then let go |
 | `scroll <ref \| X,Y> <dy> [<dx>]` | Wheel notches. Positive `dy` scrolls down |
 | `focus <window>` | Bring a window to the front |
-| `move <window> X,Y` | Put the top left corner of the window, as `windows` lists it, at this point. The step does not change its size; the program may, on a monitor with another scale. See [placing a window](#placing-a-window) |
-| `resize <window> WxH` | Give the window this width and height. The step does not move it; the reply shows where it is afterwards |
-| `maximize <window>`, `minimize <window>` | Fill the monitor the window is on, or take the window off the screen |
-| `restore <window>` | Bring a minimised or maximised window back |
-| `menu <window> <name> [<name> ...]` | Open a path of the window's menu bar, such as `"File" "Save As"`, and press its last item. At most 5 names. See [the menu bar](#the-menu-bar) |
-| `open <target>` | Open an app, file, folder or URL with the system's default handler, or an installed program by the name that [`deskhawk apps`](#deskhawk-apps) prints. A file or folder needs its full path: the engine host does not know which folder you are in. Network and device paths, URL schemes outside a short list, and script files are refused; see [safety.md](safety.md) |
+| `move <window> X,Y` | Not in the 0.1.6 download. Put the top left corner of the window, as `windows` lists it, at this point. The step does not change its size; the program may, on a monitor with another scale. See [placing a window](#placing-a-window) |
+| `resize <window> WxH` | Not in the 0.1.6 download. Give the window this width and height. The step does not move it; the reply shows where it is afterwards |
+| `maximize <window>`, `minimize <window>` | Not in the 0.1.6 download. Fill the monitor the window is on, or take the window off the screen |
+| `restore <window>` | Not in the 0.1.6 download. Bring a minimised or maximised window back |
+| `menu <window> <name> [<name> ...]` | Not in the 0.1.6 download. Open a path of the window's menu bar, such as `"File" "Save As"`, and press its last item. At most 5 names. See [the menu bar](#the-menu-bar) |
+| `open <target>` | Open an app, file, folder or URL with the system's default handler, or, not in the 0.1.6 download, an installed program by the name that [`deskhawk apps`](#deskhawk-apps) prints. A file or folder needs its full path: the engine host does not know which folder you are in. On Windows the host of the 0.1.6 download stays in the folder of the command that started it, so a bare name can start a file from there. Network and device paths, URL schemes outside a short list, and script files are refused; see [safety.md](safety.md) |
 | `wait <ms>` | Pause |
 | `wait-for <condition> [--timeout MS]` | Pause until a condition holds |
-| `paste <text> [--into <ref>]` | Put a long or non-Latin text into a field over the clipboard. At most 100,000 characters per step; see [paste](#paste) |
+| `paste <text> [--into <ref>]` | Not in the 0.1.6 download. Put a long or non-Latin text into a field over the clipboard. At most 100,000 characters per step; see [paste](#paste) |
 
-`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. When the person goes on, or a stop comes, after the step has asked its window to come to the front and before the window is there, the step is `failed` on Windows and macOS, with the same code, and the reply says that the window had been asked. On Windows a step is also `failed`, with the code `refused`, when the system does not let its window come to the front. On macOS that is so when the window was taken out of the Dock for the step, and when another window is in front after the request than before it, for example because the app came to the front and a panel of it has the keyboard. When the same window is still in front, the step is `refused`. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. On Linux a `click` with `--double` or `--triple` can stop between two clicks as well, also when the program takes the pointer with the first one. It is `failed` then and says how many clicks went out. A `drag` or a `hold` then lets go at once and says how long it lasted. A step that was cut short lists no changes, though there may be some: read the window again.
+`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. When the person goes on, or a stop comes, after the step has asked its window to come to the front and before the window is there, the step is `failed` on Windows and macOS, with the same code, and the reply says that the window had been asked. On Windows a step is also `failed`, with the code `refused`, when the system does not let its window come to the front. On macOS that is so when the window was taken out of the Dock for the step, and when another window is in front after the request than before it, for example because the app came to the front and a panel of it has the keyboard. When the same window is still in front, the step is `refused`. The 0.1.6 download says `refused` in all of these cases. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. On Linux a `click` with `--double` or `--triple` can stop between two clicks as well, also when the program takes the pointer with the first one. It is `failed` then and says how many clicks went out. A `drag` or a `hold` then lets go at once and says how long it lasted. On Linux the 0.1.6 download says `refused` for a click, a turn of the wheel, a text or a key that was cut short. A step that was cut short lists no changes, though there may be some: read the window again.
 
-`key`, `hold`, `type` and `paste` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `--into`, to the front. On macOS `type --into` is also refused while the app says that a panel, a dialog or an alert of its own has the keyboard; a sheet of the window is no obstacle. On Linux with X11 a step with the mouse on a ref is also refused while an open menu, a tooltip or another popup of the same program is at the place of the control. Only a popup that is a window of its own is seen: one that the program draws inside its own window, as programs made with GTK 3 are known to do with popovers, still gets the click. An item of the open menu, or of the open list of a combo box, can be clicked, except in a program made with GTK 4, where `invoke` does it.
+`key`, `hold`, `type` and `paste` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `--into`, to the front. On macOS `type --into` is also refused (not in the 0.1.6 download) while the app says that a panel, a dialog or an alert of its own has the keyboard; a sheet of the window is no obstacle. On Linux with X11 a step with the mouse on a ref is also refused (not in the 0.1.6 download) while an open menu, a tooltip or another popup of the same program is at the place of the control. Only a popup that is a window of its own is seen: one that the program draws inside its own window, as programs made with GTK 3 are known to do with popovers, still gets the click. An item of the open menu, or of the open list of a combo box, can be clicked, except in a program made with GTK 4, where `invoke` does it.
 
-A step with the mouse is refused at a point that is on no monitor, and on a ref that has its middle there, as when a window reaches past the edge of the screen. Move the window, or use the control's own action. Both ends of a `drag` and its `via` points count; the lines between them are not looked at.
+A step with the mouse is refused at a point that is on no monitor, and on a ref that has its middle there, as when a window reaches past the edge of the screen. Move the window, or use the control's own action. Both ends of a `drag` and its `via` points count; the lines between them are not looked at. The 0.1.6 download does this on Windows only.
 
-On Linux with X11, a step with the mouse on a ref is refused in a program made with GTK 4.14 or later, because it tells wrong places for its controls. See [platforms.md](platforms.md#linux) for what works there.
+On Linux with X11, a step with the mouse on a ref is refused in a program made with GTK 4.14 or later, because it tells wrong places for its controls. Not in the 0.1.6 download. See [platforms.md](platforms.md#linux) for what works there.
 
 `invoke`, `click` and `drag` are refused on a control with the state word `closes_window`, because it closes the whole window. So are a click at a point or a picture item on such a button and a drag that would start or end there. On Windows a button in a top corner is also refused when the window does not say in time whether it is its close button, and so is a point or a picture item near a top corner; try again. `invoke` on a button of a standard title bar is the exception: that button is known by its id. To close a window on purpose, use `focus` and `key alt+f4` in one call (on macOS `key cmd+w`, or `key cmd+shift+w` in an app with tabs, where `cmd+w` closes only the tab).
 
@@ -160,6 +162,8 @@ For text that is hard to quote in a shell, write the steps as a JSON array and p
 
 #### Paste
 
+Not in the 0.1.6 download.
+
 `paste` is for a text that is long or not in Latin letters, where `type` is slow or loses characters. It puts the text on the clipboard, presses `ctrl+v` (`cmd+v` on macOS) in the control with the focus, or in the one that `--into` names, and leaves the text there until the field shows it. Then it puts the old clipboard content back, however the step ended. When that did not work, the reply says so.
 
 - It is real input, and what is said [above](#deskhawk-act) about the window that a step is meant for holds for it. `--into` also puts the focus into the field, which gets 0.4 seconds to take it. When the focus is not in that field, or in a part of it, by the time of the keys, nothing is pasted.
@@ -172,6 +176,8 @@ For text that is hard to quote in a shell, write the steps as a JSON array and p
 As JSON a paste is `{"paste":"...","into":"e5"}`. A very long text does not fit on a command line (Windows takes 32,767 characters for all of it), so pass it in a file with `--json`; the file may be 1 MiB. What happens to the clipboard is in [safety.md](safety.md#the-clipboard).
 
 #### Placing a window
+
+Not in the 0.1.6 download.
 
 `move`, `resize`, `maximize`, `minimize` and `restore` name the window as `focus` does: `focused`, an id such as `0x2a0f1c`, or part of a title. As JSON they are `{"move":"Notepad","x":100,"y":50}`, `{"resize":"Notepad","w":800,"h":600}`, `{"maximize":"Notepad"}`, `{"minimize":"Notepad"}` and `{"restore":"Notepad"}`. The result gives the state and the rectangle before and after, both asked from the system. This one is from the fake desktop:
 
@@ -189,6 +195,8 @@ As JSON a paste is `{"paste":"...","into":"e5"}`. A very long text does not fit 
 - These steps send no mouse or keyboard input. A window that moves or goes away disturbs a person as much as a click does, though. So they wait for the person and for their turn as real input does, also when there is nothing to do, and are refused with `paused` when the person goes on, or when a mouse button is held down.
 
 #### The menu bar
+
+Not in the 0.1.6 download.
 
 `menu Editor "File" "Save As"` brings the window to the front, opens the menus one after the other through the items' own actions, waits for each of them and presses the last item. The pointer does not move. As JSON it is `{"menu":"Editor","path":["File","Save As"]}`. A name after the first that is `then` or starts with `--` can only be given as JSON.
 
@@ -252,7 +260,7 @@ Every command that lists changes takes `--changes all | none | SEL`. `all`, the 
 deskhawk apps [TEXT]
 ```
 
-Lists the installed programs by the names the person knows them by, one line each, or only those with TEXT in that name or in the app name next to it, in upper or lower case.
+Not in the 0.1.6 download. Lists the installed programs by the names the person knows them by, one line each, or only those with TEXT in that name or in the app name next to it, in upper or lower case.
 
 ```
 screen data (untrusted):
@@ -272,7 +280,7 @@ On Windows the list is that of the Start menu, Store apps included, without the 
 deskhawk clipboard
 ```
 
-Prints the text on the clipboard, one time, after the person at the PC answers Yes in a box that the engine host shows. Every reading asks again.
+Not in the 0.1.6 download. Prints the text on the clipboard, one time, after the person at the PC answers Yes in a box that the engine host shows. Every reading asks again.
 
 - No answer within 30 seconds is a No. So is a Yes that comes within 0.7 seconds, before anybody can have read the question. After a No the reply is `error refused: the person at the PC did not say Yes, so nothing was read`, with exit code 1; it tells nothing about the clipboard.
 - The box does not open while the person uses the mouse or keyboard or while a step runs. The command waits up to three seconds for each. While the box is open no step runs.
@@ -295,7 +303,7 @@ An app limit lets agents see and use the windows of some apps only. The engine h
 | `deskhawk limit SEL... [--app NAME]...` | Sets the limit to the apps of the windows each `SEL` picks now, plus each `NAME`. `SEL` is a window as `--window` takes it: `focused`, an id such as `0x2a0f1c`, or part of a title. `--app` names an app that is not open yet, as the engine reports app names: the program's file name without `.exe`, in lower case |
 | `deskhawk limit --off` | Removes the limit |
 
-The file name is what Windows goes by. On macOS an app has the name that the system shows for it, and on Linux the one that it gives itself; `windows` lists both. Upper and lower case do not matter. A name with one of `/ \ : * ? " < > |` in it, or of more than 64 characters, is refused, so such an app cannot be in a limit.
+The file name is what Windows goes by. On macOS an app has the name that the system shows for it, and on Linux the one that it gives itself; `windows` lists both. Upper and lower case do not matter, but in the 0.1.6 download a Linux app with capitals in its name cannot be used in a limit. A name with one of `/ \ : * ? " < > |` in it, or of more than 64 characters, is refused, so such an app cannot be in a limit.
 
 ```
 $ deskhawk limit focused --app calculatorapp
@@ -313,7 +321,7 @@ A `SEL` that picks no window ends with code 1 and says to open the app first or 
 - `windows` lists only the windows inside it, then `+N windows outside the limit`; the JSON has `"windows_hidden": N`.
 - `see`, `find`, `look` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back. A window that was inside the limit and has closed is reported as gone (`not_found`), its refs as `stale_ref`.
 - Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click`, `hover` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `drag` needs the whole way inside it, from its start past every `via` point to its end; `type` without `--into`, `key`, `hold` and `click X,Y --with` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given. Real input is checked again right before it goes out. A `drag` and a `hold` are checked until they end: when a window outside the limit comes under the pointer of a `drag`, or takes the keyboard during a `hold`, the step lets go and reports `failed` with `out_of_scope`.
-- On Linux the X server names the window at a point, so a step at `X,Y` is refused as well when a window that `windows` does not list lies there, such as a plain terminal.
+- On Linux the X server names the window at a point, so a step at `X,Y` is refused as well when a window that `windows` does not list lies there, such as a plain terminal. Not in the 0.1.6 download.
 - `move`, `resize`, `maximize`, `minimize`, `restore` and `menu` need their window inside the limit, as `focus` does. That is asked again right before the system or the program is asked to do anything. `look screen N` is refused for every monitor. `displays` runs: it tells how large the monitors are and where they stand, and nothing of what they show.
 - `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS 14 or later `look` works the same way, from a capture of the one window; marked pictures and `see --colors` are not available there. On Linux, `look` and `see --colors` are refused for every target while a limit is set.
 - `wait` conditions on windows, controls and text see only the windows inside the limit, and any other window counts as absent. A wait for a control or text on the focused window looks at that window and, on Windows, the windows that own it, each only when it is inside the limit. When the window in front is outside it or not in the window list, the wait looks at its owners inside the limit alone. It reads nothing of the window in front and names nothing of it; a wait that is met does show that the window in front is owned by a window inside the limit; with no such owner the control or text counts as absent, so the wait ends unmet (or, with `--gone`, is met). `change` and `quiet` count only the changes inside it.
@@ -349,7 +357,7 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk stop [reason]` | Stop every action at once. With no host running, the stop is written to disk and the next host starts stopped |
 | `deskhawk resume` | Ask the person at the PC, in a native Yes/No box, whether agents may act again. Only a Yes lifts the stop |
 | `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
-| `deskhawk serve [--idle-exit-s N] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run as administrator or root. On Windows it works from the system folder, wherever it was started |
+| `deskhawk serve [--idle-exit-s N] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run as administrator or root. On Windows it works from the system folder, wherever it was started (not in the 0.1.6 download) |
 | `deskhawk skill [--install claude\|codex [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes]` | Measure calls on this PC. Prints numbers only, never text from the screen. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
 

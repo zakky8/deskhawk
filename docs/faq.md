@@ -5,7 +5,7 @@ description: Short answers about what DeskHawk is, how to use it from Claude Cod
 
 # Questions and answers
 
-Last updated: 2026-12-20.
+Last updated: 2026-12-23.
 
 ## What is DeskHawk?
 
@@ -65,7 +65,7 @@ Backends for both are in the source. CI builds them, runs their unit tests, and 
 
 ## Is DeskHawk a Skydive alternative? Does it have voice control?
 
-Partly. The tested part gives coding agents control of desktop apps on Windows through text commands. A speak-to-your-computer mode is included as the [voice pilot](pilot.md), a separate program for Google Live and OpenAI Realtime, but it has never been connected to a live provider, so treat it as untested.
+Not a full one. Skydive is OpenAI's own interface for controlling a computer with words. OpenAI's page says, in a note dated 2026-12-18, that it is available in the ChatGPT desktop app for Windows ([OpenAI](https://openai.com/index/meet-skydive/), read 2026-12-23). DeskHawk is a command-line tool that lets coding agents control desktop apps. Its voice mode, the [voice pilot](pilot.md), is experimental and has never been connected to a live provider.
 
 ## Does it work with local models?
 

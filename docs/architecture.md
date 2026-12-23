@@ -2,6 +2,8 @@
 
 DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; each platform backend implements it; the engine host, the command line and the voice pilot are written against the contract only.
 
+This page describes the main branch. Some of it is not in the 0.1.6 download; the [command reference](commands.md) and the [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md#unreleased) list what.
+
 ## The parts
 
 | Part | Folder | What it does |
@@ -50,7 +52,7 @@ The host exits after 600 seconds with no connection and no call (`--idle-exit-s`
 
 ## The engine host and its transport
 
-There is one host per desktop session. Every client talks to the same engine, so the stop key stops everything at once. The first command starts the host in the folder it was run in, which can be any. On Windows the host then moves to the system folder: when `open` names a program without its folder, the shell looks first where the host works. See [safety.md](safety.md#limits-on-what-an-agent-can-ask-for).
+There is one host per desktop session. Every client talks to the same engine, so the stop key stops every client of that host at once. The first command starts the host in the folder it was run in, which can be any. On Windows the host then moves to the system folder (not in the 0.1.6 download): when `open` names a program without its folder, the shell looks first where the host works. See [safety.md](safety.md#limits-on-what-an-agent-can-ask-for).
 
 | System | Transport | How it is kept private |
 |---|---|---|
@@ -59,7 +61,7 @@ There is one host per desktop session. Every client talks to the same engine, so
 
 `DESKHAWK_PIPE` replaces the variable part of the name, to run a separate host for tests.
 
-A stop is written to the host's state folder, so it survives a restart of the host. A stop made with the stop key is also written to the default state folder, which every engine host of that user reads four times a second, so it reaches all of them. See [safety.md](safety.md).
+A stop is written to the host's state folder, so it survives a restart of the host. A stop made with the stop key is also written to the default state folder, which every engine host of that user reads four times a second, so it reaches all of them, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and one started outside it may keep separate records, so a stop may not reach from one to the other. See [safety.md](safety.md) and [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md).
 
 The default build has no MCP server and no network code in the engine program; an optional cargo feature `mcp`, off by default, adds a stdio MCP server over the same engine host.
 

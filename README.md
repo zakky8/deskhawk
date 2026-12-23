@@ -44,6 +44,8 @@ On Windows 11:
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
    ```
 
+   If `VCRUNTIME140.dll` is reported missing, see [the install page](docs/install.md#windows-from-a-release).
+
 2. Open a new terminal, so that `deskhawk` is on the PATH, and give Claude Code the skill:
 
    ```
@@ -87,6 +89,8 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 > deskhawk act set e31 "report.txt" then invoke e32
 ```
 
+**Not in the 0.1.6 download:** `deskhawk displays`, `deskhawk apps`, `deskhawk clipboard`, `look screen N`, the steps `paste`, `move`, `resize`, `maximize`, `minimize`, `restore` and `menu`, and `open` with a program's display name. They are on the main branch and come with the next release. To use them now, [build from source](docs/install.md#any-system-with-cargo): `cargo install --git https://github.com/zakky8/deskhawk --locked deskhawk`. Both programs call themselves 0.1.6, so first check that your PATH finds the new one (in cargo's `bin` folder). Then run `deskhawk serve --shutdown` once, so that an engine of the old version does not keep running, and `deskhawk skill --install claude --force` to update the skill (`--force` replaces a skill file that you have edited).
+
 | Command | What it does |
 |---|---|
 | `deskhawk see` | Lists the controls of a window as text: role, name, value, position, state. Starts with what changed since the caller last looked. |
@@ -115,12 +119,12 @@ All commands, options, exit codes and environment variables: [docs/commands.md](
 
 - `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it.
 - Steps that send real input wait while you use the mouse or keyboard, and are refused after three seconds.
-- So do the steps that place a window or use its menu bar. They have been run on Linux (X11) only, not yet on Windows or macOS.
+- So do the steps that place a window or use its menu bar (not in the 0.1.6 download). They have been run on Linux (X11) only, not yet on Windows or macOS.
 - `deskhawk limit <window>` keeps agents inside the apps you name. An agent can narrow the limit but not widen it; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
 - The engine host refuses to run as administrator (Windows) or as root (macOS, Linux).
 - The engine and the `deskhawk` command open no network connection and send no telemetry. Only the voice pilot connects to the network, to the provider you configure.
 - Password fields are listed without their values.
-- `paste` puts your old clipboard content back, and refuses when it could not. `deskhawk clipboard` reads the clipboard only after your Yes in a box on the PC, once for each Yes. An agent can still see what you copied without that question: `key ctrl+v` in a text field pastes it, and `see` then shows the field.
+- `paste` (not in the 0.1.6 download) puts your old clipboard content back, and refuses when it could not. `deskhawk clipboard` (not in the 0.1.6 download) reads the clipboard only after your Yes in a box on the PC, once for each Yes. An agent can still see what you copied without that question: `key ctrl+v` in a text field pastes it, and `see` then shows the field.
 - DeskHawk is not a sandbox. An agent that can also run shell commands can do whatever your account can.
 
 Read [docs/safety.md](docs/safety.md) and [SECURITY.md](SECURITY.md).
@@ -140,18 +144,18 @@ Full dated detail: [docs/status.md](docs/status.md).
 
 ## Compared with other desktop-agent tools
 
-DeskHawk gives the agent controls as text, keeps them current from the system's change events, and is driven by shell commands with no MCP server and no telemetry. It has no signed build and no tested voice mode, and outside CI it has only been run on Windows. The table shows what each project's own source or docs said on 2026-12-18, at the linked commit. These projects change daily, so follow the links for their current state.
+DeskHawk gives the agent controls as text, keeps them current from the system's change events, and is driven by shell commands with no MCP server and no telemetry. It has no signed build and no tested voice mode, and outside CI it has only been run on Windows. The table shows what each project's own source or docs said on 2026-12-18 (Freefall: 2026-12-23), at the linked commit. These projects change daily, so follow the links for their current state.
 
 | Project | What the agent gets from the screen on Windows | How a coding agent connects | Telemetry | Where it is the better choice |
 |---|---|---|---|---|
 | DeskHawk | Controls as text, re-read only when the system reports a change. A picture is read on the PC only for windows with no controls. | Command line and a skill file | None | Your agent has a shell and you work on Windows |
 | [Cua Driver](https://github.com/trycua/cua/tree/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver) | The accessibility tree and a screenshot by default; either can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L366-L367)) | MCP server and command line ([docs](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/docs/content/docs/cua-driver/reference/mcp-tools/index.mdx#L12)) | On by default; can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs#L6)) | You need macOS or Linux today ([README](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/README.md#L45-L46)) |
 | [Windows-MCP](https://github.com/CursorTouch/Windows-MCP/tree/b4733e65edf49b401cb3dd507e6a8ef1daa4284d) | The accessibility tree as text, built again for every tool call ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L226-L227)), with an optional screenshot | MCP server with 21 tools ([docs](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/CLAUDE.md#L7)), one of which runs any PowerShell command ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/tools/shell.py#L47-L48)) | On by default; can be turned off ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L382)) | Your agent has no shell and speaks only MCP |
-| [Freefall](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71) | Screen pictures; accessibility elements are listed only when it is limited to one app ([README](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/README.md#L492)). Windows is a preview whose client refuses the mode that uses the real mouse and keyboard ([docs](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/clients/windows/README.md#L70-L71)) | MCP server ([README](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/README.md#L167)) | None, by its README ([README](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/README.md#L526)) | You are on a Mac, the system it ships for first ([README](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/README.md#L27)) |
+| [Freefall](https://github.com/walidboulanouar/freefall/tree/9c4912dd4ae3ff9a6736c58af90fafb826fee931) | A picture of the screen. Its Windows client reads accessibility elements from the windows of the app a session is bound to, and a full-screen session binds none ([client README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L13-L17), [same file](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L53)). Windows is a preview: the Start menu entry only plans ([script](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/packaging/freefall.cmd#L12-L13)), a command can act inside the one bound app, and the mode that uses the real mouse and keyboard is refused ([client README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L71-L75)) | MCP server. Its observe tool returns the latest screen frame, and with no app connected it runs in dry-run only ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L371-L384)) | None, by its README ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L529)) | You want a voice assistant on an Apple silicon Mac, with your choice of model ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L23-L29)) |
 | [Opensky](https://github.com/saadkamal/opensky/tree/e94a0f1e2f2aa6c7d9f093c74700654db13e12df) | Screenshots; a list of controls is added only when a setting is on ([source](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/app/main.js#L1679)), read by starting PowerShell ([source](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/app/controls/windows.js#L282)) | Its own command line, which passes requests to Opensky's own model ([docs](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/docs/cli.md#L3)) | No analytics service found in its source | You want a complete assistant with voice and signed Mac and Windows installers ([README](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/README.md#L38-L44)) |
 | [DeskDive](https://github.com/lymvista/DeskDive/tree/75aff0b9a1c6b59b391aae12839881ed974a10f8) | A PNG of the screen ([source](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/src/mcp.rs#L216)) | MCP server with 6 tools ([source](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/src/mcp.rs#L216-L224)) | No analytics service found in its source | You are on Linux, where it is live-tested ([README](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/README.md#L221)) |
 
-"No analytics service found" means a search of that repository for `posthog`, `sentry`, `mixpanel`, `analytics` and `telemetry` found no code that reports to one. If a cell is wrong or out of date, please open an issue.
+"No analytics service found" means a search of that repository for `posthog`, `sentry`, `mixpanel`, `analytics` and `telemetry` found no code that reports to one. The Freefall row was read on 2026-12-23 at the linked commit. Freefall was not run. If a cell is wrong or out of date, please open an issue.
 
 ## How it works
 
@@ -163,7 +167,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 
 ## FAQ
 
-**Is DeskHawk an alternative to OpenAI's Skydive?** Partly. The tested part gives coding agents such as Claude Code control of desktop apps on Windows through text commands. A speak-to-your-computer mode is included as the voice pilot, but it has never been connected to a live provider, so treat it as untested.
+**Is DeskHawk an alternative to OpenAI's Skydive?** Not a full one. Skydive is OpenAI's own interface for controlling a computer with words. DeskHawk is a command-line tool that lets coding agents control desktop apps. Its voice mode, the voice pilot, is experimental and has never been connected to a live provider.
 
 **Does it work with local models?** The command line does not care which model drives it. Any agent that can run a shell command and read its output can use it.
 
