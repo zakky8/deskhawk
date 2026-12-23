@@ -48,12 +48,13 @@ your own apps.
 cargo test
 ```
 
-Expect `test result: ok.` with 220 passed, 0 failed: 217 of the 218 tests
-that pass on Windows (one only exists off macOS) plus three that only exist
-on a Mac (`mac::tests`). Those three
+Expect `test result: ok.` with 221 passed, 0 failed: 217 of the 218 tests
+that pass on Windows (one only exists off macOS) plus four that only exist
+on a Mac (`mac::tests`). Those four
 compare the accessibility names written out in `src/axnames.rs` with the ones
-AppKit exports, list the displays, and ask for the permission state and the
-window list. A failure of `the_names_written_out_match_the_ones_appkit_exports`
+AppKit exports, list the displays, write to a pasteboard of their own and look
+at its change count, and ask for the permission state and the window list.
+A failure of `the_names_written_out_match_the_ones_appkit_exports`
 prints the pairs that differ: send those, they are system constants.
 
 ### 2. Status with nothing granted
@@ -393,8 +394,9 @@ None of these could be checked without a Mac.
     2026-12-18 (step 1 checks the others): `AXScrollToVisible`,
     `AXTextLink`, `AXTabButton`, and the web roles used by browsers.
 11. **The pasteboard** (step 17): it is used from a thread that is not the
-    main one, and the code expects the change count to stay the same when
-    this program writes after it has cleared the pasteboard.
+    main one. The code expects that clearing returns the change count that
+    the pasteboard has from then on, and that writing does not change it
+    (step 1 checks that on a pasteboard of its own).
 12. **The pasteboard from macOS 15.4 on**: whether the system asks the person
     when `paste` keeps the old content or `clipboard` reads, how long the call
     then takes, and what it returns after a no.

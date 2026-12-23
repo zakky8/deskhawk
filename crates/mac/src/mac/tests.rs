@@ -108,6 +108,27 @@ fn the_main_display_is_listed_first_and_is_not_empty() {
     assert_eq!((screens[0].x, screens[0].y), (0, 0));
 }
 
+/// On a pasteboard of its own: the person's clipboard is not touched.
+#[test]
+fn the_count_that_clearing_returns_stays_while_this_program_writes() {
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{
+        NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardWriting,
+    };
+    use objc2_foundation::{NSArray, NSData};
+
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let count =
+        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    assert_eq!(board.changeCount(), count);
+    let item = NSPasteboardItem::new();
+    let name = NSString::from_str("public.utf8-plain-text");
+    assert!(item.setData_forType(&NSData::with_bytes(b"x"), &name));
+    let item = ProtocolObject::<dyn NSPasteboardWriting>::from_retained(item);
+    assert!(board.writeObjects(&NSArray::from_retained_slice(&[item])));
+    assert_eq!(board.changeCount(), count);
+}
+
 #[test]
 fn asking_for_permissions_and_the_window_list_needs_none() {
     let sys = MacSys::start(&MacConfig::default()).unwrap();

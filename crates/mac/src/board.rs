@@ -69,9 +69,9 @@ pub(crate) trait Calls: Clone + Send + Sync + 'static {
     /// Take everything off. What this program puts there next stays on this
     /// Mac. Returns the change count afterwards.
     fn clear(&self) -> i64;
-    /// Put these there, after `clear`. Fails when another program has taken
-    /// the pasteboard since.
-    fn write(&self, items: &[Item]) -> Result<()>;
+    /// Put these there, after the `clear` that returned this count. Fails when
+    /// another program has taken the pasteboard since.
+    fn write(&self, items: &[Item], count: i64) -> Result<()>;
 }
 
 fn is_one_of(name: &str, names: &[&str]) -> bool {
@@ -141,7 +141,7 @@ impl<C: Calls> Keeper for Owner<C> {
         .into();
         self.ours = self.calls.clear();
         self.calls
-            .write(&[ours])
+            .write(&[ours], self.ours)
             .map_err(|e| with_the_old(e, self.give_back()))?;
         Ok(self.ours)
     }
@@ -154,7 +154,7 @@ impl<C: Calls> Keeper for Owner<C> {
         if self.old.is_empty() {
             return Ok(Back::Old);
         }
-        match self.calls.write(&self.old) {
+        match self.calls.write(&self.old, cleared) {
             Ok(()) => Ok(Back::Old),
             Err(_) if self.calls.count() != cleared => Ok(Back::Newer),
             Err(e) => Err(e),
@@ -360,8 +360,7 @@ mod tests {
             state.count += 1;
             state.count
         }
-        fn write(&self, items: &[Item]) -> Result<()> {
-            let count = self.count();
+        fn write(&self, items: &[Item], count: i64) -> Result<()> {
             self.maybe_copy("write");
             let mut state = self.state();
             assert!(!std::mem::take(&mut state.panics), "on purpose");

@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use deskhawk_core::{Error, Result, MAX_PASTE_CHARS};
+use deskhawk_core::{Error, ErrorCode, Result, MAX_PASTE_CHARS};
 
 /// How long the clipboard gets to take our text: other programs hold it for
 /// a moment at a time, and the program that owns the old content may have to
@@ -221,10 +221,14 @@ pub fn paste(text: &str, clipboard: &dyn Clipboard, app: &dyn App, pace: &Pace) 
     let kept = Kept(Some(clipboard.lend(text)?));
     // Once more: reading the field and lending took their time.
     let ready = may_go_on(app).and_then(|()| kept.ours());
+    let mut all_the_same = String::new();
     let done = ready.and_then(|()| {
         let pressed = app.press();
         // Some keys may have gone out before an error.
         let seen = watch(text, before.as_deref(), pressed.is_ok(), app, pace);
+        if pressed.as_ref().is_err_and(some_went_out) {
+            all_the_same = seen.after_an_error();
+        }
         pressed.map(|()| seen)
     });
     let back = kept.give_back();
@@ -233,8 +237,27 @@ pub fn paste(text: &str, clipboard: &dyn Clipboard, app: &dyn App, pace: &Pace) 
             shown: matches!(seen, Seen::Shown),
             detail: joined(&seen.says(), &about_the_old(back)),
         }),
-        Err(e) => Err(with_the_old(e, back)),
+        Err(e) => {
+            let e = with_the_old(e, back);
+            if all_the_same.is_empty() {
+                return Err(e);
+            }
+            // Last, because the line of a step has an end, and what became of
+            // the old content matters more. The code says neither that nothing
+            // was done nor to try again, as `Paused` would.
+            Err(Error::os(joined(&e.message, &all_the_same)))
+        }
     }
+}
+
+/// Can some of the paste keys have gone out before this error? Not with these
+/// codes: the keyboard layout has no such key, or this program may not press
+/// any. Then the error says it all.
+fn some_went_out(e: &Error) -> bool {
+    !matches!(
+        e.code,
+        ErrorCode::Refused | ErrorCode::Invalid | ErrorCode::NoAccess | ErrorCode::Unsupported
+    )
 }
 
 /// The error, with what there is to say about the old content.
@@ -291,6 +314,20 @@ impl Seen {
             Seen::Busy => "the app was too busy to come to the keys",
         };
         format!("{said}; {LATE}")
+    }
+
+    /// The keys were not taken, or not all of them. Without this the text
+    /// could be pasted a second time. The error may also mean that no key went
+    /// out, so nothing here says that one did.
+    fn after_an_error(&self) -> String {
+        let said = match self {
+            Seen::Shown => return "the field shows the text all the same".into(),
+            Seen::Other => return self.says(),
+            Seen::Same => "the field has not changed",
+            Seen::Unread => "the field cannot be read",
+            Seen::Busy => "the app is busy",
+        };
+        format!("{said}; if some keys went out, the app may still paste, perhaps the old content")
     }
 }
 
@@ -467,8 +504,6 @@ pub mod pretend {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, AssertUnwindSafe};
-
-    use deskhawk_core::ErrorCode;
 
     use super::pretend::{plain, Content, Pretend};
     use super::*;
@@ -757,10 +792,57 @@ mod tests {
         app.press_error = Some(Error::os("the keys were not taken"));
         let begun = Instant::now();
         let e = app.paste().unwrap_err();
-        assert_eq!(e.message, "the keys were not taken");
+        assert!(e.message.starts_with("the keys were not taken; "));
         // Some of them may have gone out: the app gets the time to read it.
         assert!(begun.elapsed() >= QUICK.look * 2);
         assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    /// Some of the keys may have gone out, and then the text can be there.
+    #[test]
+    fn an_error_of_the_keys_says_what_the_field_shows_all_the_same() {
+        let never = usize::MAX;
+        let perhaps = "if some keys went out, the app may still paste, perhaps the old content";
+        for (field, after, says) in [
+            (Some("x"), 1, "the field shows the text all the same".into()),
+            (
+                Some("x"),
+                never,
+                format!("the field has not changed; {perhaps}"),
+            ),
+            (None, never, format!("the field cannot be read; {perhaps}")),
+        ] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, field);
+            app.after = after;
+            // On Linux the person can come between two keys. "Paused" would
+            // say that nothing was done, and to try again.
+            app.press_error = Some(Error::new(ErrorCode::Paused, "the keys were not taken"));
+            let e = app.paste().unwrap_err();
+            assert_eq!(e, Error::os(format!("the keys were not taken; {says}")));
+        }
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("x"));
+        app.after = 1;
+        app.takes = |_| "y".into();
+        app.press_error = Some(Error::os("the keys were not taken"));
+        let e = app.paste().unwrap_err();
+        assert!(e.message.ends_with(&format!("; {}", Seen::Other.says())));
+        // With these no key went out, and the error stays as it is.
+        for code in [
+            ErrorCode::Refused,
+            ErrorCode::Invalid,
+            ErrorCode::NoAccess,
+            ErrorCode::Unsupported,
+        ] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some("x"));
+            app.after = never;
+            app.press_error = Some(Error::new(code, "no such key"));
+            let e = app.paste().unwrap_err();
+            assert_eq!(e, Error::new(code, "no such key"));
+            assert_eq!(clipboard.now(), plain(OLD));
+        }
     }
 
     #[test]
@@ -890,10 +972,18 @@ mod tests {
         // The keys were not taken.
         let clipboard = stuck();
         let mut app = Editor::new(&clipboard, Some(""));
+        app.after = 1;
         app.press_error = Some(Error::os("the keys were not taken"));
         let e = app.paste().unwrap_err();
         assert!(e.message.starts_with("the keys were not taken; "));
         not_back(&e.message);
+        // What became of the old content comes first: a long line is cut.
+        assert!(
+            e.message
+                .ends_with("; the field shows the text all the same"),
+            "{}",
+            e.message
+        );
     }
 
     /// The longest of each, against the 300 characters of a step's line.
@@ -913,6 +1003,14 @@ mod tests {
                 let line = joined(&said, &about_the_old(back));
                 assert!(line.chars().count() <= 300, "{line}");
             }
+        }
+        // Linux says the most of the three.
+        let keys = "the person started using the mouse or keyboard; \
+                    3 of 4 input events had already been sent";
+        for seen in &ends {
+            let e = with_the_old(Error::os(keys), Err(crate::lend::late()));
+            let line = joined(&e.message, &seen.after_an_error());
+            assert!(line.chars().count() <= 300, "{line}");
         }
     }
 

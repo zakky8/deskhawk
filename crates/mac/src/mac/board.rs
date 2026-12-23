@@ -55,11 +55,12 @@ impl Calls for General {
     fn clear(&self) -> i64 {
         let board = NSPasteboard::generalPasteboard();
         // Not for the person's other devices. This holds until the next clear.
-        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-        board.changeCount() as i64
+        // What it returns is the change count of this very clear. Asked for
+        // afterwards, it could be that of a copy made in between.
+        board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly) as i64
     }
 
-    fn write(&self, items: &[Item]) -> Result<()> {
+    fn write(&self, items: &[Item], count: i64) -> Result<()> {
         let failed = || Error::os("the clipboard did not take the content");
         let mut made: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = Vec::new();
         for item in items {
@@ -72,7 +73,12 @@ impl Calls for General {
             made.push(ProtocolObject::from_retained(new));
         }
         let board = NSPasteboard::generalPasteboard();
-        if board.writeObjects(&NSArray::from_retained_slice(&made)) {
+        // Making the items took a while, and `writeObjects` is not documented
+        // to fail when another program has copied since `clear`. Nothing locks
+        // the pasteboard, so a short gap remains.
+        if board.changeCount() as i64 == count
+            && board.writeObjects(&NSArray::from_retained_slice(&made))
+        {
             Ok(())
         } else {
             Err(failed())
