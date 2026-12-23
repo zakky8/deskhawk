@@ -65,8 +65,10 @@ const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 /// `deskhawk/shutdown` was refused: the host stays up.
 const SHUTDOWN_REFUSED: i64 = -32000;
-/// The request was not taken, or not run; it can be sent again.
-const NOT_RUN: i64 = -32010;
+/// The request was not taken, or not run; it can be sent again. A code of
+/// DeskHawk's own, so it lies outside the range that JSON-RPC and MCP
+/// reserve (-32768 to -32000).
+const NOT_RUN: i64 = -31010;
 /// `UnsupportedProtocolVersion` of the 2026-07-28 revision.
 #[cfg(feature = "mcp")]
 const UNSUPPORTED_VERSION: i64 = -32022;
@@ -2898,6 +2900,25 @@ mod tests {
         assert_eq!(refused[0]["error"]["code"], NOT_RUN);
         // The others are closed at the end.
         assert_eq!(out.iter().filter(|v| v.get("result").is_some()).count(), 16);
+    }
+
+    #[test]
+    fn the_code_for_a_request_that_was_not_run_is_outside_the_reserved_range() {
+        // MCP 2026-07-28, Overview, Error Codes: no new code may come from
+        // -32019 to -32000, the codes from -32099 to -32020 are the
+        // protocol's own, and other new codes belong outside the range that
+        // JSON-RPC reserves.
+        let job = Job {
+            id: json!(1),
+            method: "tools/list".into(),
+            params: Value::Null,
+            bytes: 1,
+            stopped: false,
+        };
+        for answer in [input_ended(&json!(1)), too_many_waiting(&job)] {
+            let code = answer["error"]["code"].as_i64().unwrap();
+            assert!(!(-32768..=-32000).contains(&code), "{answer}");
+        }
     }
 
     #[test]

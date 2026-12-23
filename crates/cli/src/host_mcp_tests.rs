@@ -484,7 +484,7 @@ fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_an_open_question()
     assert!(error);
     let answer = replies.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(answer["id"], left_id);
-    assert_eq!(answer["error"]["code"], -32010, "{answer}");
+    assert_eq!(answer["error"]["code"], -31010, "{answer}");
     let status = cancels.begin("limit", json!({}));
     let (text, _) = text_and_error(&cancels.reply(status));
     assert_eq!(text, "limit: \"fakeedit\"");
@@ -526,7 +526,7 @@ fn a_narrower_limit_of_a_caller_that_left_behind_an_open_question_is_not_set() {
     first.reply(off);
     let answer = replies.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(answer["id"], id);
-    assert_eq!(answer["error"]["code"], -32010, "{answer}");
+    assert_eq!(answer["error"]["code"], -31010, "{answer}");
     assert_eq!(
         world.host.limits.allowed().line(),
         "limit: \"fakeedit\", \"fakenotes\""
@@ -668,7 +668,7 @@ fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_a_running_step() {
                 drop(step);
                 let answer = replies.recv_timeout(Duration::from_secs(20)).unwrap();
                 assert_eq!(answer["id"], id, "{what}");
-                assert_eq!(answer["error"]["code"], -32010, "{what}: {answer}");
+                assert_eq!(answer["error"]["code"], -31010, "{what}: {answer}");
             }
             assert_eq!(asked.load(Ordering::SeqCst), 0, "{what}");
             assert_eq!(world.host.limits.allowed().line(), "limit: \"fakeedit\"");
@@ -724,7 +724,7 @@ fn a_flood_behind_a_long_call_leaves_room_for_a_ping_and_a_stop() {
     let mut refused = 0;
     for id in lists {
         let m = app.message(id);
-        if m["error"]["code"] == -32010 {
+        if m["error"]["code"] == -31010 {
             refused += 1;
         } else {
             assert!(m["result"]["tools"].is_array(), "{m}");
