@@ -6,7 +6,7 @@
 //! app, and whether it happened is read afterwards. An app that hangs would
 //! do it when it wakes up, so it is asked first whether it answers.
 //!
-//! Written from the reference of the functions it calls. Not run on Windows.
+//! Run for real on the test window, by `tests/real_steps.rs`.
 
 use deskhawk_core::place::{number_displays, Arrange, Display, Place, WindowState};
 use deskhawk_core::{Error, Rect, Result};

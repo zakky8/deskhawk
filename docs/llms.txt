@@ -1,20 +1,27 @@
 # DeskHawk
 
-> DeskHawk is an open-source command-line tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included; each has run against a real calculator app in CI, and no person has yet reported using them on their own desktop. Licence: MIT OR Apache-2.0.
+> DeskHawk is an open-source computer use CLI for AI agents. It lets Claude Code and other coding agents see and control Windows desktop apps as text, not screenshots. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included; each has run against a real calculator app in CI, the Linux one also with more programs on virtual displays, and no person has yet reported using them on their own desktop. Licence: MIT OR Apache-2.0.
 
-An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`, `deskhawk wait`). A skill file teaches the agent the commands. There is no MCP server in the released program. The engine and the command line open no network connection.
+An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`, `deskhawk wait`). A skill file teaches the agent the commands. For apps without a shell there is an optional MCP server, `deskhawk mcp`, on standard input and output with eleven tools; no real MCP app has been tried with it. The engine and the command line open no network connection.
 
 ## Start here
 
 - [README](https://github.com/zakky8/deskhawk#readme): what it is, current status, install, use from Claude Code and Codex
+- [Install](https://zakky8.github.io/deskhawk/install.html): every install method, checksums, connecting an agent
+- [Control Windows desktop apps from Claude Code](https://zakky8.github.io/deskhawk/claude-code-windows.html): setup, an example, what is untested
 - [Questions and answers](https://zakky8.github.io/deskhawk/faq.html): short answers to common questions
+- [Test status](https://zakky8.github.io/deskhawk/status.html): what was tested, where and when
+- [Computer use tools compared](https://zakky8.github.io/deskhawk/alternatives.html): agent-desktop, Windows-MCP, Cua Driver and others, and when each is the better choice
 
 ## Reference
 
 - [Command reference](https://zakky8.github.io/deskhawk/commands.html): every command, option, exit code and environment variable
-- [Skill file](https://github.com/zakky8/deskhawk/blob/main/skills/deskhawk/SKILL.md): the instructions an agent loads. This is the copy on the main branch; it names commands that the 0.1.6 download does not have
+- [MCP server](https://zakky8.github.io/deskhawk/mcp.html): `deskhawk mcp` for apps without a shell; setup and token cost
+- [Skill file](https://github.com/zakky8/deskhawk/blob/main/skills/deskhawk/SKILL.md): the instructions an agent loads
 - [Architecture](https://zakky8.github.io/deskhawk/architecture.html): engine host, timeline, refs, effect verdicts
 - [Safety model](https://zakky8.github.io/deskhawk/safety.html): stop key, limits, what is and is not protected
+- [Privacy](https://zakky8.github.io/deskhawk/privacy.html): what is sent over the network, what is kept on the PC and how to delete it
+- [Presence](https://zakky8.github.io/deskhawk/presence.html): what the person at the PC sees while an agent acts, its settings, what is never shown
 - [Benchmarks](https://zakky8.github.io/deskhawk/benchmarks.html): measured times and sizes, with the test machine and date
 - [Platforms](https://zakky8.github.io/deskhawk/platforms.html): Windows, macOS and Linux state
 

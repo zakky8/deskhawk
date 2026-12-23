@@ -1,6 +1,6 @@
 //! `open`: hand an address, a file or an app to the workspace.
 //!
-//! Not run on macOS.
+//! Run on macOS only in CI, as far as the desktop job goes (`TESTING.md`).
 //!
 //! The workspace gets one URL and nothing else: no program with arguments
 //! and no shell, so a target cannot run a command line.

@@ -17,6 +17,7 @@
 //!   dirty; `engine` re-reads dirty windows and pushes the diff.
 //! - `surface` reads the picture of a window whose tree says nothing and
 //!   turns what it shows into elements with refs `pN`.
+//! - `place` asks whether a control really is where its app says.
 //! - `actions`, `find` and `look` implement the rest of the trait.
 //! - `desk` lists the monitors and moves windows on them; `frame` and
 //!   `menus` hold the rules for window and menu steps that need no system.
@@ -38,6 +39,8 @@ mod look;
 #[cfg(any(windows, test))]
 mod menus;
 #[cfg(windows)]
+mod place;
+#[cfg(windows)]
 mod pool;
 #[cfg(windows)]
 mod surface;
@@ -51,12 +54,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(windows)]
-use deskhawk_core::{Bounds, Program};
+use deskhawk_core::{Bounds, ElementColors, MarkedLook, Program, StepWatcher};
 use deskhawk_core::{
-    Change, Desktop, ElementColors, FindHit, Look, LookTarget, MarkedLook, Query, Result,
-    SeeOptions, Snapshot, Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    Change, Desktop, FindHit, Look, LookTarget, Query, Result, SeeOptions, Snapshot, Status, Step,
+    StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 pub use deskhawk_input::GuardConfig;
+#[cfg(windows)]
+pub use look::virtual_screen;
+#[cfg(windows)]
+pub use winlist::{add_own_process, is_own_window, limited_window_at, limited_window_in_front};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WinConfig {
@@ -217,6 +224,11 @@ impl Desktop for WinDesktop {
 
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most)
+    }
+
+    fn watch_steps(&self, watcher: Option<Arc<dyn StepWatcher>>) -> bool {
+        self.engine.watcher.set(watcher);
+        true
     }
 
     fn programs(&self) -> Result<Vec<Program>> {

@@ -1,11 +1,13 @@
 //! macOS behind the `Sys` trait: accessibility elements, the Quartz window
 //! list and events, the workspace, and ScreenCaptureKit.
 //!
-//! **Run in CI only, and not all of it.** On a hosted macOS runner the window
-//! list, reading, `invoke`, a key press, a click, `look`, the pause and the
-//! stop key have worked. `board`, `desk`, `menus` and `open` have not run on a
-//! Mac, and no person has tried any of this on a Mac of their own.
-//! `TESTING.md` lists the checks a tester has to make.
+//! **Run in CI only, and not all of it.** Everything in this folder compiles
+//! for `aarch64-apple-darwin` and `x86_64-apple-darwin`. On a hosted macOS
+//! runner the window list, reading, `invoke`, a key press, a click, `look`, the
+//! pause and the stop key have worked. `board`, `desk`, `menus` and `open` have
+//! not run on a Mac, and no person has reported using any of this on a Mac of
+//! their own. `TESTING.md` says what the job covers and lists the checks a
+//! tester has to make.
 
 mod ax;
 mod board;

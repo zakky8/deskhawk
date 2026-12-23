@@ -1,3 +1,8 @@
+---
+title: The voice pilot (experimental)
+description: An optional program that connects a realtime voice model to DeskHawk. Tested only against local stand-ins and never connected to a live provider.
+---
+
 # The pilot
 
 **Status: tested only against local stand-ins; never connected to a live
@@ -22,6 +27,20 @@ While it runs, a small pointer of its own and a status pill show on screen
 speaking, paused or stopped, and the pointer moves to each control just
 before a step acts on it, when the pilot knows where that control is. They
 are left out of screen captures. `--no-overlay` turns them off.
+
+**With an engine host that shows its own pointer.**
+
+When the engine host already shows a pointer of its own (`presence: on` or
+`record` in `deskhawk status`, see [presence](presence.md)), the pilot draws
+no second one; its status pill stays. It asks before its first action, and again
+after it opened a new connection to a host, for example because the first host
+ended. While the host shows a pointer the pilot asks again at an action more than
+two seconds after the last answer, and draws its own when the drawing of the host
+has stopped working. When the new host shows a pointer and the first did not, the pilot takes
+its own off the screen. When the host does not answer, the pilot asks again at
+the next action; until it knows, it draws none.
+Update `deskhawk` and `deskhawk-pilot` together: a 0.1.6 pilot does not ask,
+so with a newer host you see two pointers.
 
 ## What is sent, to whom, and when
 

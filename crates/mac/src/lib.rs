@@ -1,12 +1,13 @@
 //! DeskHawk for macOS: the [`Desktop`] backed by the accessibility API
 //! (`AXUIElement`), Quartz window lists and events, and ScreenCaptureKit.
 //!
-//! **Run in CI only, and not all of it.** On 2026-12-18 and 2026-12-20 jobs on
-//! a hosted macOS runner used it on the system Calculator: the window list,
-//! reading, `invoke`, a key press, a click, `look`, the app limit, the pause
-//! and the stop key. Placing windows, menus, `paste`, the clipboard and `apps`
-//! have not run on a Mac, and no person has tried any of it on a Mac of their
-//! own. `TESTING.md` lists what a tester has to run.
+//! **Run in CI only, and not all of it.** Jobs on hosted macOS machines run the
+//! unit tests. On 2026-12-18 and 2026-12-20 they used it on the system
+//! Calculator: the window list, reading, `invoke`, a key press, a click,
+//! `look`, the app limit, the pause and the stop key. Placing windows, menus,
+//! `paste`, the clipboard and `apps` have not run on a Mac, and no person has
+//! reported using any of it on a Mac of their own. `TESTING.md` says what the
+//! jobs cover and lists what a tester has to run.
 //!
 //! `MacDesktop::start`, `MacConfig` and the `Desktop` implementation are the
 //! public surface. On any other system `start` returns `Unsupported` and the

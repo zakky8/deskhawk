@@ -821,6 +821,17 @@ impl Engine {
         Ok(())
     }
 
+    /// The last look before a control's own action. Nothing goes on after a
+    /// stop, and scrolling waits for the person, so it asks about them too.
+    fn may_still_act(&self, op: &ElementOp) -> std::result::Result<(), Stop> {
+        match self.still_clear() {
+            Err(stop) if stop.code == ErrorCode::Paused && !matches!(op, ElementOp::Scroll(..)) => {
+                Ok(())
+            }
+            looked => looked,
+        }
+    }
+
     /// The last look of a step whose place could change during its waits.
     /// `asked` is what the app limit says about it now, and `still`, looked
     /// up after that, whether its window is the one it began with. Both can
@@ -1065,7 +1076,15 @@ impl Engine {
         }
     }
 
-    fn pattern_step(&self, target: RefTarget, action: &str, op: ElementOp, blind: bool) -> Outcome {
+    fn pattern_step(
+        &self,
+        step: &Step,
+        target: RefTarget,
+        action: &str,
+        op: ElementOp,
+        blind: bool,
+        bounds: &dyn Bounds,
+    ) -> Outcome {
         if !has_action(&target, action) {
             return Err(Stop::refused(
                 ErrorCode::Refused,
@@ -1080,6 +1099,10 @@ impl Engine {
             }
             _ => None,
         };
+        // The app limit was asked before the engine got the step. It can be
+        // narrower since: a wait and the reads above take their time.
+        bounds.step(step).map_err(|e| Stop::from_error("none", e))?;
+        self.may_still_act(&op)?;
         let seq0 = self.timeline.seq();
         let started = Instant::now();
         match self.pattern(&target, op, seq0) {
@@ -1346,34 +1369,44 @@ impl Engine {
         let input_error = |e: Error| Stop::from_error("input", e);
         match step {
             Step::Invoke { .. } => self.pattern_step(
+                step,
                 target.ok_or_else(missing)?,
                 "invoke",
                 ElementOp::Invoke,
                 false,
+                bounds,
             ),
             Step::Set { text, .. } => self.pattern_step(
+                step,
                 target.ok_or_else(missing)?,
                 "set",
                 ElementOp::Set(text.clone()),
                 *masked,
+                bounds,
             ),
             Step::Toggle { to, .. } => self.pattern_step(
+                step,
                 target.ok_or_else(missing)?,
                 "toggle",
                 ElementOp::Toggle(*to),
                 false,
+                bounds,
             ),
             Step::Select { .. } => self.pattern_step(
+                step,
                 target.ok_or_else(missing)?,
                 "select",
                 ElementOp::Select,
                 false,
+                bounds,
             ),
             Step::Expand { open, .. } => self.pattern_step(
+                step,
                 target.ok_or_else(missing)?,
                 "expand",
                 ElementOp::Expand(*open),
                 false,
+                bounds,
             ),
 
             Step::Click {
@@ -1394,10 +1427,24 @@ impl Engine {
                     // what a double click does: it would open a file in a
                     // file list.
                     if has_action(&target, "select") {
-                        return self.pattern_step(target, "select", ElementOp::Select, false);
+                        return self.pattern_step(
+                            step,
+                            target,
+                            "select",
+                            ElementOp::Select,
+                            false,
+                            bounds,
+                        );
                     }
                     if has_action(&target, "invoke") {
-                        return self.pattern_step(target, "invoke", ElementOp::Invoke, false);
+                        return self.pattern_step(
+                            step,
+                            target,
+                            "invoke",
+                            ElementOp::Invoke,
+                            false,
+                            bounds,
+                        );
                     }
                 }
                 if !(1..=3).contains(count) {
@@ -1477,11 +1524,23 @@ impl Engine {
                 dy,
             } => {
                 let target = target.ok_or_else(missing)?;
-                if has_action(&target, "scroll") {
-                    return self.pattern_step(target, "scroll", ElementOp::Scroll(*dx, *dy), false);
+                // The control's own scrolling needs no mouse, but it waits for
+                // the person as the wheel does: they can be reading there.
+                let own = has_action(&target, "scroll");
+                if !own {
+                    self.need_input()?;
                 }
-                self.need_input()?;
                 let _turn = self.clear_for_input()?;
+                if own {
+                    return self.pattern_step(
+                        step,
+                        target,
+                        "scroll",
+                        ElementOp::Scroll(*dx, *dy),
+                        false,
+                        bounds,
+                    );
+                }
                 let (x, y) = self.aim(&target)?;
                 let window = target.window;
                 self.baseline_after_focus(window);

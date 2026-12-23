@@ -304,7 +304,7 @@ fn let_go(vk: u16, up: INPUT, theirs: impl Fn() -> bool + Send + 'static) -> Res
 
 /// The absolute-input coordinates of a screen point, or `Invalid` when the
 /// point is on no screen.
-fn absolute(x: i32, y: i32) -> Result<(i32, i32)> {
+pub fn absolute(x: i32, y: i32) -> Result<(i32, i32)> {
     ensure_dpi_aware();
     // SAFETY: plain queries; the point is passed by value.
     let (on_screen, left, top, width, height) = unsafe {
@@ -418,6 +418,18 @@ pub fn click_at(x: i32, y: i32, button: MouseButton, count: u8) -> Result<()> {
 
 /// [`click_at`] with these modifiers down around the clicks.
 pub fn click_with(x: i32, y: i32, button: MouseButton, count: u8, with: &[Key]) -> Result<()> {
+    click_telling(x, y, button, count, with, &|| ())
+}
+
+/// [`click_with`], calling `goes_out` right before the first press.
+pub fn click_telling(
+    x: i32,
+    y: i32,
+    button: MouseButton,
+    count: u8,
+    with: &[Key],
+    goes_out: &dyn Fn(),
+) -> Result<()> {
     if !(1..=3).contains(&count) {
         return Err(Error::invalid(format!(
             "click count must be 1, 2 or 3, not {count}"
@@ -439,6 +451,9 @@ pub fn click_with(x: i32, y: i32, button: MouseButton, count: u8, with: &[Key]) 
     // SAFETY: plain query.
     let gap = Duration::from_millis((unsafe { GetDoubleClickTime() } as u64 / 6).clamp(10, 60));
     let clicks = || {
+        // No button is down yet, and `with_modifiers` lets go of the keys when
+        // this panics.
+        goes_out();
         for i in 0..count {
             if i > 0 {
                 std::thread::sleep(gap);

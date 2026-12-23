@@ -9,25 +9,25 @@
 //! owner marked it as not for viewers stays unread after a Yes too.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use deskhawk_core::{Desktop, Error, ErrorCode, Result, RunState, MAX_PASTE_CHARS};
+use deskhawk_core::{Desktop, Error, Result, MAX_PASTE_CHARS};
 use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
 use crate::format::{code_word, plain, UNTRUSTED_HEADER};
 use crate::limit::{reply, LimitStore};
+use crate::question::{not_stopped, person_is_free, Answer, NotAsked};
 
 /// The title of the box.
 pub const QUESTION_TITLE: &str = "DeskHawk: let an agent read the clipboard once?";
 /// Most characters of the text in one reply, as many as one `paste` takes.
 const MOST_CHARS: usize = MAX_PASTE_CHARS;
-/// The reply to a No, and to no answer at all.
+/// The reply to a No, and to no answer in time.
 const NO: &str = "the person at the PC did not say Yes, so nothing was read";
-/// How often a wait looks again.
-const LOOK: Duration = Duration::from_millis(20);
 
-/// How long each part of a question may take.
+/// How long each part of a question may take. The box about a wider limit has
+/// the first two, and stays until it is answered.
 #[derive(Clone, Copy, Debug)]
 pub struct Waits {
     /// The person gets this long to let go of mouse and keyboard before the
@@ -37,9 +37,6 @@ pub struct Waits {
     pub steps: Duration,
     /// The box stays open this long at most. Then the answer is No.
     pub answer: Duration,
-    /// Nobody reads the question in less time than this. A Yes that comes
-    /// sooner was a key meant for another window and counts as No.
-    pub reading: Duration,
 }
 
 impl Default for Waits {
@@ -48,13 +45,12 @@ impl Default for Waits {
             person: Duration::from_secs(3),
             steps: Duration::from_secs(3),
             answer: Duration::from_secs(30),
-            reading: Duration::from_millis(700),
         }
     }
 }
 
 /// The text of the box. It says nothing about what is on the clipboard.
-fn question(limited: bool, wait: Duration) -> String {
+pub(crate) fn question(limited: bool, wait: Duration) -> String {
     let limit = if limited {
         " The app limit does not cover it."
     } else {
@@ -69,93 +65,107 @@ fn question(limited: bool, wait: Duration) -> String {
 }
 
 /// Answer `deskhawk/clipboard`. `ask` opens the box and returns true for a
-/// Yes only; it gets the title, the question and how long the box may stay.
+/// Yes only, and an error when it could show no box; it gets the title, the
+/// question and how long the box may stay.
+/// `gone` tells whether the caller has left. For one that has, nobody is
+/// asked, no question is logged or counted, nothing is read, and the answer
+/// is `null`. When it leaves while the box is open, nothing is read either.
 pub fn answer(
     store: &LimitStore,
     desktop: &dyn Desktop,
-    ask: &dyn Fn(&str, &str, Duration) -> bool,
+    ask: &dyn Fn(&str, &str, Duration) -> Answer,
     waits: &Waits,
     audit: Option<&Mutex<Audit>>,
+    gone: &dyn Fn() -> bool,
 ) -> Value {
-    match read(store, desktop, ask, waits, audit) {
-        Ok(text) => shown(&text),
+    match read(store, desktop, ask, waits, audit, gone) {
+        Ok(Some(text)) => shown(&text),
+        Ok(None) => Value::Null,
         Err(e) => failed(&e),
     }
 }
 
+/// The text, or `None` when the caller has left.
 fn read(
     store: &LimitStore,
     desktop: &dyn Desktop,
-    ask: &dyn Fn(&str, &str, Duration) -> bool,
+    ask: &dyn Fn(&str, &str, Duration) -> Answer,
     waits: &Waits,
     audit: Option<&Mutex<Audit>>,
-) -> Result<String> {
+    gone: &dyn Fn() -> bool,
+) -> Result<Option<String>> {
+    if gone() {
+        return Ok(None);
+    }
     // Nobody is asked where nothing could be read. The number tells nothing.
     desktop.clipboard_mark()?;
-    may_ask(desktop, waits.person)?;
-    let (mark, yes) = {
+    person_is_free(desktop, waits.person)?;
+    // Before the steps are held up: they are only for a box that opens.
+    store.pace.may_ask(QUESTION_TITLE).map_err(Error::refused)?;
+    let (mark, answer) = {
         let Some(_no_step_runs) = store.asking_within(waits.steps) else {
             return Err(Error::refused(
                 "steps are running, and the question waits for them to end; ask again",
             ));
         };
-        // Once more: the steps may have taken a while.
-        may_ask(desktop, Duration::ZERO)?;
+        // Once more: the steps may have taken a while. The pace counts a
+        // question from the box on, so one that is not put is not counted.
+        if gone() {
+            return Ok(None);
+        }
+        person_is_free(desktop, Duration::ZERO)?;
         let mark = desktop.clipboard_mark()?;
         let limited = store.allowed().is_limited();
-        let opened = Instant::now();
-        let yes = ask(
-            QUESTION_TITLE,
-            &question(limited, waits.answer),
-            waits.answer,
-        );
-        (mark, yes && opened.elapsed() >= waits.reading)
+        let text = question(limited, waits.answer);
+        let answer = store
+            .pace
+            .ask(QUESTION_TITLE, || ask(QUESTION_TITLE, &text, waits.answer));
+        (mark, answer)
     };
+    let yes = match answer {
+        Ok(yes) => yes,
+        Err(NotAsked::NotNow(why)) => return Err(Error::refused(why)),
+        Err(NotAsked::NoBox(why)) => {
+            note(audit, json!({ "answer": "not asked", "why": why }));
+            return Err(Error::refused(format!(
+                "the person at the PC was not asked, so nothing was read: {why}"
+            )));
+        }
+    };
+    if !yes {
+        note(audit, json!({ "answer": "no" }));
+        return Err(Error::refused(NO));
+    }
+    // The stop key works while the box is open, and the caller can leave.
+    let read = match not_stopped(desktop) {
+        Ok(()) if gone() => Ok(None),
+        Ok(()) => desktop.clipboard_text(mark).map(Some),
+        Err(e) => Err(e),
+    };
+    let why = match &read {
+        Ok(Some(_)) => None,
+        Ok(None) => Some("the caller left".to_string()),
+        Err(e) => Some(plain(&e.message, 200)),
+    };
+    note(
+        audit,
+        match why {
+            None => json!({ "answer": "yes", "outcome": "read" }),
+            Some(why) => json!({ "answer": "yes", "outcome": "not read", "why": why }),
+        },
+    );
+    read
+}
+
+/// Write the line about a question, with the name of the caller that asked.
+fn note(audit: Option<&Mutex<Audit>>, mut fields: Value) {
     if let Some(audit) = audit {
-        let answer = if yes { "yes" } else { "no" };
+        fields["clipboard"] = json!("ask");
+        fields["client"] = crate::audit::client_json(&crate::presence::client_now());
         audit
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .note(json!({ "clipboard": "ask", "answer": answer }));
-    }
-    if !yes {
-        return Err(Error::refused(NO));
-    }
-    // The stop key works while the box is open.
-    going_on(desktop)?;
-    desktop.clipboard_text(mark)
-}
-
-fn going_on(desktop: &dyn Desktop) -> Result<()> {
-    let status = desktop.status();
-    if status.state == RunState::Stopped {
-        let reason = status.reason.as_deref().unwrap_or("no reason given");
-        return Err(Error::new(
-            ErrorCode::Stopped,
-            format!(
-                "the engine is stopped ({}); only the person at the PC can resume it",
-                plain(reason, 200)
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// May the box open now? The person gets `wait` to pause.
-fn may_ask(desktop: &dyn Desktop, wait: Duration) -> Result<()> {
-    let begun = Instant::now();
-    loop {
-        going_on(desktop)?;
-        if desktop.status().state != RunState::Paused {
-            return Ok(());
-        }
-        if begun.elapsed() >= wait {
-            return Err(Error::new(
-                ErrorCode::Paused,
-                "the person is using the mouse or keyboard, so the question did not open; ask again in a moment",
-            ));
-        }
-        std::thread::sleep(LOOK);
+            .note(fields);
     }
 }
 
@@ -214,8 +224,9 @@ mod tests {
         person: Duration::from_millis(60),
         steps: Duration::from_millis(60),
         answer: Duration::from_secs(30),
-        reading: Duration::ZERO,
     };
+    /// What a stand-in for the box answers.
+    type Asked = Answer;
     const SECRET: &str = "s3cret words";
 
     /// A folder of this test's own under `target`.
@@ -252,12 +263,90 @@ mod tests {
         v["structuredContent"]["error"]["code"].as_str().unwrap()
     }
 
-    fn yes(_: &str, _: &str, _: Duration) -> bool {
-        true
+    fn yes(_: &str, _: &str, _: Duration) -> Asked {
+        Ok(true)
     }
 
-    fn never(_: &str, _: &str, _: Duration) -> bool {
+    fn never(_: &str, _: &str, _: Duration) -> Asked {
         panic!("nobody should have been asked")
+    }
+
+    /// For a caller that stays.
+    fn answer(
+        store: &LimitStore,
+        desktop: &dyn Desktop,
+        ask: &dyn Fn(&str, &str, Duration) -> Answer,
+        waits: &Waits,
+        audit: Option<&Mutex<Audit>>,
+    ) -> Value {
+        super::answer(store, desktop, ask, waits, audit, &|| false)
+    }
+
+    /// Nobody was asked, nothing is on record of it, the next caller can be
+    /// asked at once, and nothing was read.
+    #[test]
+    fn a_caller_that_left_is_not_asked_not_logged_not_counted_and_nothing_is_read() {
+        let desktop = desktop(Copied::Text(SECRET.into()));
+        let dir = scratch("gone");
+        let store = LimitStore::new(Some(dir.join("state")), None);
+        let audit = Mutex::new(Audit::at(dir.join("audit")));
+        let nothing_happened = |v: Value, when: &str| {
+            assert_eq!(v, Value::Null, "{when}");
+            assert!(!dir.join("audit").exists(), "{when}: a line in the log");
+            assert_eq!(store.pace.may_ask(QUESTION_TITLE), Ok(()), "{when}");
+            assert_eq!(desktop.clipboard_reads(), 0, "{when}");
+        };
+        let ask = |gone: &dyn Fn() -> bool| {
+            super::answer(&store, &desktop, &never, &QUICK, Some(&audit), gone)
+        };
+        nothing_happened(ask(&|| true), "gone before");
+        // It is looked at before the person and the steps are.
+        desktop.busy_for(Duration::from_millis(500));
+        let running = store.acting().expect("no question is open");
+        nothing_happened(ask(&|| true), "gone before, while the person is busy");
+        drop(running);
+        std::thread::sleep(Duration::from_millis(550));
+        // Gone while it waits for a step: there at the first look only.
+        let looks = Cell::new(0);
+        let leaves = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 1
+        };
+        nothing_happened(ask(&leaves), "gone behind a step");
+        assert_eq!(looks.get(), 2);
+        // The next caller is asked at once.
+        let v = answer(&store, &desktop, &yes, &QUICK, Some(&audit));
+        assert_eq!(v["isError"], false, "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_is_read_for_a_caller_that_left_while_the_box_was_open() {
+        let desktop = desktop(Copied::Text(SECRET.into()));
+        let left = Cell::new(false);
+        let ask = |_: &str, _: &str, _: Duration| {
+            left.set(true);
+            Ok(true)
+        };
+        let v = super::answer(&unlimited(), &desktop, &ask, &QUICK, None, &|| left.get());
+        assert!(left.get(), "a box opened");
+        assert_eq!(v, Value::Null);
+        assert_eq!(desktop.clipboard_reads(), 0);
+    }
+
+    /// When the pace refuses, the steps that run are not waited for, and none
+    /// is held up.
+    #[test]
+    fn a_question_that_is_not_put_again_yet_holds_up_no_step() {
+        let desktop = desktop(Copied::Text(SECRET.into()));
+        let store = unlimited();
+        let v = answer(&store, &desktop, &|_, _, _| Ok(false), &QUICK, None);
+        assert_eq!(code(&v), "refused");
+        let running = store.acting().expect("no question is open");
+        let v = answer(&store, &desktop, &never, &QUICK, None);
+        assert_eq!(code(&v), "refused");
+        assert!(text(&v).contains("not asked again yet"), "{v}");
+        drop(running);
     }
 
     #[test]
@@ -269,7 +358,7 @@ mod tests {
             assert_eq!(title, QUESTION_TITLE);
             assert_eq!(wait, QUICK.answer);
             assert!(!question.contains(SECRET), "{question}");
-            true
+            Ok(true)
         };
         for n in 1..=2 {
             let v = answer(&unlimited(), &desktop, &ask, &QUICK, None);
@@ -297,7 +386,7 @@ mod tests {
             let v = answer(
                 &unlimited(),
                 &desktop(copied),
-                &|_, _, _| false,
+                &|_, _, _| Ok(false),
                 &QUICK,
                 None,
             );
@@ -322,29 +411,20 @@ mod tests {
         let desktop = desktop(Copied::Text("shopping list".into()));
         let ask = |_: &str, _: &str, _: Duration| {
             desktop.copy(Copied::Text(SECRET.into()));
-            true
+            Ok(true)
         };
         let v = answer(&unlimited(), &desktop, &ask, &QUICK, None);
         assert_eq!(code(&v), "refused");
         assert!(!v.to_string().contains("s3cret"), "{v}");
     }
 
+    /// The box itself takes no Yes in its first second (see
+    /// [`crate::question`]). With the keyboard, or where it is asked twice, a
+    /// Yes needs two such pauses, and the person must have time to read too.
     #[test]
-    fn a_yes_sooner_than_anyone_can_read_counts_as_a_no() {
-        let desktop = desktop(Copied::Text(SECRET.into()));
-        let waits = Waits {
-            reading: Duration::from_secs(2),
-            ..QUICK
-        };
-        let v = answer(&unlimited(), &desktop, &yes, &waits, None);
-        assert_eq!(code(&v), "refused");
-        let read_first = |_: &str, _: &str, _: Duration| {
-            std::thread::sleep(waits.reading);
-            true
-        };
-        let v = answer(&unlimited(), &desktop, &read_first, &waits, None);
-        assert_eq!(v["isError"], false, "{v}");
-        assert!(Waits::default().reading >= Duration::from_millis(500));
+    fn the_box_stays_much_longer_than_a_yes_needs() {
+        let pauses = Duration::from_millis(crate::question::REST_MS) * 2;
+        assert!(Waits::default().answer >= pauses * 5);
     }
 
     #[test]
@@ -368,9 +448,9 @@ mod tests {
         let desktop = desktop(Copied::Text(SECRET.into()));
         let ask = |_: &str, _: &str, _: Duration| {
             desktop.stop("stop key");
-            true
+            Ok(true)
         };
-        for ask in [&ask as &dyn Fn(&str, &str, Duration) -> bool, &never] {
+        for ask in [&ask as &dyn Fn(&str, &str, Duration) -> Asked, &never] {
             let v = answer(&unlimited(), &desktop, ask, &QUICK, None);
             assert_eq!(code(&v), "stopped");
             assert!(text(&v).contains("(stop key)"), "{v}");
@@ -389,7 +469,7 @@ mod tests {
         drop(running);
         let ask = |_: &str, _: &str, _: Duration| {
             assert!(store.acting().is_none(), "a step could answer the box");
-            true
+            Ok(true)
         };
         let v = answer(&store, &desktop, &ask, &QUICK, None);
         assert_eq!(v["isError"], false, "{v}");
@@ -425,9 +505,13 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let ask = |_: &str, question: &str, _: Duration| {
             asked.borrow_mut().push(question.to_string());
-            asked.borrow().len() > 2
+            Ok(asked.borrow().len() > 2)
         };
-        let once = || answer(&store, &desktop, &ask, &QUICK, None);
+        let once = || {
+            // As if the pause after the last No was over.
+            store.pace.forget();
+            answer(&store, &desktop, &ask, &QUICK, None)
+        };
         assert_eq!(code(&once()), "refused");
         let apps = ["fakeedit".to_string()].into_iter().collect();
         store.save(Some(&apps)).unwrap();
@@ -449,7 +533,7 @@ mod tests {
         let dir = scratch("audit");
         let audit = Mutex::new(Audit::at(&dir));
         for ask in [
-            &(|_: &str, _: &str, _: Duration| false) as &dyn Fn(&str, &str, Duration) -> bool,
+            &(|_: &str, _: &str, _: Duration| Ok(false)) as &dyn Fn(&str, &str, Duration) -> Asked,
             &yes,
         ] {
             answer(&unlimited(), &desktop, ask, &QUICK, Some(&audit));
@@ -460,14 +544,100 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .inspect(|line| {
-                // The time, and nothing else.
-                assert_eq!(line.as_object().unwrap().len(), 3, "{line}");
+                // The time, who asked and what came of a Yes, nothing else.
+                let fields = if line["answer"] == "yes" { 5 } else { 4 };
+                assert_eq!(line.as_object().unwrap().len(), fields, "{line}");
+                assert_eq!(line["client"], Value::Null);
                 assert_eq!(line["clipboard"], "ask");
             })
             .map(|line| line["answer"].clone())
             .collect();
         assert_eq!(answers, ["no", "yes"]);
         assert!(!log.contains("s3cret"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The lines of the log, without the time and the caller.
+    fn logged(dir: &Path) -> Vec<Value> {
+        let day = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+        let log = std::fs::read_to_string(day.path()).unwrap();
+        assert!(!log.contains("s3cret"), "{log}");
+        log.lines()
+            .map(|line| {
+                let mut line: Value = serde_json::from_str(line).unwrap();
+                let fields = line.as_object_mut().unwrap();
+                fields.remove("t").expect("a time");
+                fields.remove("client").expect("who asked");
+                line
+            })
+            .collect()
+    }
+
+    /// After a Yes the log also says whether the text was read, and why not.
+    #[test]
+    fn the_log_says_what_came_of_a_yes() {
+        let dir = scratch("outcome");
+        let audit = Mutex::new(Audit::at(&dir));
+        let desktop = desktop(Copied::Text(SECRET.into()));
+        let ask = |ask: &dyn Fn(&str, &str, Duration) -> Asked, gone: &dyn Fn() -> bool| {
+            super::answer(&unlimited(), &desktop, ask, &QUICK, Some(&audit), gone)
+        };
+        ask(&yes, &|| false);
+        let left = Cell::new(false);
+        let leaves = |_: &str, _: &str, _: Duration| {
+            left.set(true);
+            Ok(true)
+        };
+        assert_eq!(ask(&leaves, &|| left.get()), Value::Null);
+        desktop.copy(Copied::Private(SECRET.into()));
+        ask(&yes, &|| false);
+        let stops = |_: &str, _: &str, _: Duration| {
+            desktop.stop("stop key");
+            Ok(true)
+        };
+        ask(&stops, &|| false);
+        let lines = logged(&dir);
+        let line = |fields: Value| {
+            let mut line = json!({ "clipboard": "ask", "answer": "yes" });
+            for (name, value) in fields.as_object().unwrap() {
+                line[name] = value.clone();
+            }
+            line
+        };
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], line(json!({ "outcome": "read" })));
+        let not_read = json!({ "outcome": "not read", "why": "the caller left" });
+        assert_eq!(lines[1], line(not_read));
+        for (n, why) in [(2, "marked it as private"), (3, "stopped (stop key)")] {
+            assert_eq!(lines[n]["outcome"], "not read");
+            let said = lines[n]["why"].as_str().unwrap();
+            assert!(said.contains(why), "{said}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where no box can be shown nobody said No: the reply and the log say
+    /// so, and no pause follows.
+    #[test]
+    fn a_box_that_could_not_be_shown_is_no_no() {
+        let dir = scratch("no-box");
+        let audit = Mutex::new(Audit::at(&dir));
+        let desktop = desktop(Copied::Text(SECRET.into()));
+        let store = unlimited();
+        let no_box = |_: &str, _: &str, _: Duration| Err("no desktop".to_string());
+        for _ in 0..6 {
+            let v = answer(&store, &desktop, &no_box, &QUICK, Some(&audit));
+            assert_eq!(code(&v), "refused");
+            assert_eq!(
+                text(&v),
+                "error refused: the person at the PC was not asked, so nothing was read: no desktop"
+            );
+        }
+        assert_eq!(desktop.clipboard_reads(), 0);
+        let line = json!({ "clipboard": "ask", "answer": "not asked", "why": "no desktop" });
+        assert_eq!(logged(&dir), vec![line; 6]);
+        let v = answer(&store, &desktop, &yes, &QUICK, None);
+        assert_eq!(v["isError"], false, "{v}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

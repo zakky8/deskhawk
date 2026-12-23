@@ -641,6 +641,10 @@ impl System for Fake {
         self.choose_item(item, now)
     }
 
+    fn shows(&self, item: &Handle) -> Result<bool> {
+        self.item_shows(item)
+    }
+
     fn menu_key(&self, keys: &[Key], now: &dyn Fn() -> Result<()>) -> Result<()> {
         self.key_in_menu(keys, now)
     }
@@ -1247,6 +1251,116 @@ fn the_persons_own_input_pauses_input_steps_but_not_reading() {
         "the step waits a while for the person to finish"
     );
     assert!(fake.state().inputs.is_empty());
+}
+
+/// Also where there is no mouse to use: the control scrolls itself.
+#[test]
+fn a_control_that_scrolls_itself_waits_for_the_person() {
+    for caps in [full(), wayland()] {
+        let fake = Fake::quiet(caps);
+        let bar = RawNode {
+            can_scroll: true,
+            ..node(CT_BUTTON, "Bar", 1)
+        };
+        fake.add(window(1, "Notes", true), vec![bar]);
+        let d = fake.desktop();
+        let scroll = Step::Scroll {
+            target: Target::Ref(ref_of(&d, "Bar")),
+            dx: 0,
+            dy: 2,
+        };
+        let scrolls = || {
+            let ops = &fake.state().ops;
+            let scroll = |(_, op): &&(String, ElementOp)| *op == ElementOp::Scroll(0, 2);
+            ops.iter().filter(scroll).count()
+        };
+        let r = one(&d, scroll.clone());
+        assert_eq!((r.route.as_str(), r.error), ("pattern", None), "{r:?}");
+        assert_eq!(scrolls(), 1);
+        fake.hub.guard.note_user_input();
+        let r = one(&d, scroll);
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Refused, Some(ErrorCode::Paused)),
+            "{r:?}"
+        );
+        assert_eq!(scrolls(), 1, "nothing was scrolled");
+        assert!(fake.state().inputs.is_empty());
+    }
+}
+
+/// What the app limit says right before a step acts, and what happens then.
+struct LastLook<F>(F);
+
+impl<F: Fn() -> Result<()> + Sync> Bounds for LastLook<F> {
+    fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+        panic!("none of these steps is for a point")
+    }
+
+    fn keyboard(&self) -> Result<()> {
+        panic!("none of these steps presses a key")
+    }
+
+    fn step(&self, _: &Step) -> Result<()> {
+        (self.0)()
+    }
+}
+
+/// The person can make the limit narrower while the step waits for them, stop
+/// the engine, or be back at the mouse, for which scrolling waits.
+#[test]
+fn a_controls_own_action_asks_the_limit_and_for_a_stop_right_before_it_acts() {
+    type Happens = fn(&Fake) -> Result<()>;
+    let outside: Happens = |_| Err(Error::new(ErrorCode::OutOfScope, "that is outside"));
+    let stops: Happens = |fake| {
+        fake.hub.guard.stop("asked");
+        Ok(())
+    };
+    let back: Happens = |fake| {
+        fake.hub.guard.note_user_input();
+        Ok(())
+    };
+    for (happens, scrolls, invokes) in [
+        ((|_| Ok(())) as Happens, None, None),
+        (
+            outside,
+            Some(ErrorCode::OutOfScope),
+            Some(ErrorCode::OutOfScope),
+        ),
+        (stops, Some(ErrorCode::Stopped), Some(ErrorCode::Stopped)),
+        (back, Some(ErrorCode::Paused), None),
+    ] {
+        for (scroll, error) in [(true, scrolls), (false, invokes)] {
+            let fake = Fake::quiet(full());
+            let bar = RawNode {
+                can_scroll: true,
+                can_invoke: true,
+                ..node(CT_BUTTON, "Bar", 1)
+            };
+            fake.add(window(1, "Notes", true), vec![bar]);
+            let d = fake.desktop();
+            let target = ref_of(&d, "Bar");
+            let step = if scroll {
+                Step::Scroll {
+                    target: Target::Ref(target),
+                    dx: 0,
+                    dy: 2,
+                }
+            } else {
+                Step::Invoke { target }
+            };
+            let limit = LastLook(|| happens(&fake));
+            let r = d.act_within(&step, &limit).unwrap();
+            assert_eq!(r.error, error, "{r:?}");
+            assert_eq!(r.effect == Effect::Refused, error.is_some(), "{r:?}");
+            let acts = fake
+                .state()
+                .ops
+                .iter()
+                .any(|(_, op)| matches!(op, ElementOp::Scroll(..) | ElementOp::Invoke));
+            assert_eq!(acts, error.is_none(), "{r:?}");
+        }
+    }
 }
 
 #[test]

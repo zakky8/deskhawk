@@ -1,6 +1,6 @@
 [package]
 name = "deskhawk-linux"
-description = "The Linux Desktop: AT-SPI over D-Bus, X11 input, guard and look. Run on virtual displays so far."
+description = "The Linux Desktop: AT-SPI over D-Bus, X11 input, guard and look. Run in CI and on virtual displays only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

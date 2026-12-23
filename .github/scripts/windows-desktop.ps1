@@ -11,6 +11,8 @@ Add-Type -Namespace Native -Name Win -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
 public static extern IntPtr FindWindowW(IntPtr cls, string title);
 [DllImport("user32.dll")]
+public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+[DllImport("user32.dll")]
 public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
 [DllImport("user32.dll")]
 public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
@@ -40,11 +42,12 @@ function Refused([string]$word) {
     return $r
 }
 
-function Find-Box {
-    for ($i = 0; $i -lt 100; $i++) {
+# Look for the box for 20 seconds, every so many milliseconds.
+function Find-Box([int]$every = 200) {
+    for ($i = 0; $i -lt 20000 / $every; $i++) {
         $h = [Native.Win]::FindWindowW([IntPtr]::Zero, $title)
         if ($h -ne [IntPtr]::Zero) { return $h }
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds $every
     }
     return [IntPtr]::Zero
 }
@@ -57,9 +60,40 @@ function Start-Off([string]$name) {
     return $p
 }
 
-# Press a button of the box: 6 is Yes, 7 is No.
+# Press a button of the box: 6 is Yes, 7 is No. A Yes in the first second
+# after the box opened does nothing.
 function Press([IntPtr]$box, [int]$button) {
+    if ($button -eq 6) { Start-Sleep -Seconds 2 }
     $null = [Native.Win]::PostMessageW($box, 0x0111, [IntPtr]$button, [IntPtr]::Zero)
+}
+
+# Press a key in the box or in a button of it, by its virtual-key code: down,
+# the character, up. The code of each key used here is its character too.
+function Press-Key([IntPtr]$to, [int]$key) {
+    foreach ($message in 0x0100, 0x0102, 0x0101) {
+        $null = [Native.Win]::PostMessageW($to, $message, [IntPtr]$key, [IntPtr]1)
+    }
+}
+
+# The Yes button of the box.
+function Find-Yes([IntPtr]$box) {
+    # The window can be found a moment before it has its buttons.
+    for ($i = 0; $i -lt 50; $i++) {
+        $yes = [Native.Win]::GetDlgItem($box, 6)
+        if ($yes -ne [IntPtr]::Zero) { return $yes }
+        Start-Sleep -Milliseconds 10
+    }
+    Bad "the box has no Yes button"
+    return [IntPtr]::Zero
+}
+
+# Click the Yes button of the box with the mouse: down, then up, inside it.
+function Click-Yes([IntPtr]$box) {
+    $yes = Find-Yes $box
+    if ($yes -eq [IntPtr]::Zero) { return }
+    $inside = [IntPtr]((10 -shl 16) -bor 10)
+    $null = [Native.Win]::PostMessageW($yes, 0x0201, [IntPtr]1, $inside)
+    $null = [Native.Win]::PostMessageW($yes, 0x0202, [IntPtr]::Zero, $inside)
 }
 
 function End-Off($p, [string]$name) {
@@ -73,7 +107,9 @@ function End-Off($p, [string]$name) {
 # An elevated host must refuse to run. Hosted runners may run without a split
 # token, in which case the host runs and the refusal cannot be shown here.
 $s = Step status
-if ($s.Code -eq 3) {
+# Exit code 3 is also what a host that cannot be reached gives, so the words
+# are tested too, without their spaces: the text of an error can be wrapped.
+if ($s.Code -eq 3 -and ($s.Out -replace '\s+', '') -match 'doesnotrunasadministrator') {
     Write-Host "The host refused to run elevated, as it must. The desktop run needs a host that is not elevated, so it ends here."
     exit 0
 }
@@ -113,7 +149,7 @@ if ($r.Out -notmatch 'deskhawk 42') { Bad "the typed text was not read back" }
 
 # The app limit.
 $r = Step limit Notepad
-if ($r.Out -notmatch '(?m)^limit: notepad') { Bad "the limit was not set" }
+if ($r.Out -notmatch '(?m)^limit: "notepad"') { Bad "the limit was not set" }
 $inside = Step windows
 if ($inside.Out -notmatch 'outside the limit') { Bad "no count of windows outside the limit" }
 $a = Refused out_of_scope see --window 'Character Map'
@@ -123,28 +159,93 @@ $r = Step act focus Notepad then key a
 if ($r.Out -notmatch 'confirmed') { Bad "a step inside the limit did not run" }
 if (($inside.Out + $a.Out + $b.Out + $c.Out + $r.Out) -match 'Character Map|charmap') { Bad "a reply named the app outside the limit" }
 
-# The question box: DeskHawk cannot answer it, No keeps the limit, Yes removes it.
+# The question box: DeskHawk cannot answer it, letters and a click that comes
+# too early do nothing, No keeps the limit, and Yes removes it, with the
+# keyboard, with a click and with the button's command.
 $p = Start-Off 'off1'
-$box = Find-Box
+$box = Find-Box 20
 if ($box -eq [IntPtr]::Zero) {
     Bad "the question box did not appear"
     if (-not $p.HasExited) { $p.Kill() }
     Get-Content 'off1.out.txt', 'off1.err.txt' -ErrorAction SilentlyContinue | Write-Host
 }
 else {
+    # In the first second: the box was looked for every 20 ms.
+    Click-Yes $box
     Write-Host "the question box is open"
+    Start-Sleep -Milliseconds 700
+    if ($p.HasExited) { Bad "a click in the first second answered the question" }
     $null = Refused question act key y
+    # Y, J, O and S with a pause before each, as somebody types who thinks: in
+    # the box, and in its Yes button, which is where a key goes that comes
+    # while that button has the keyboard.
+    foreach ($to in $box, (Find-Yes $box)) {
+        foreach ($key in 0x59, 0x4A, 0x4F, 0x53) {
+            Start-Sleep -Milliseconds 1200
+            Press-Key $to $key
+        }
+    }
+    # And a click right after a key.
+    Click-Yes $box
+    Start-Sleep -Milliseconds 700
+    if ($p.HasExited) { Bad "a letter key, or a click right after it, answered the question" }
     Press $box 7
     $r = End-Off $p 'off1'
     if ($r.Code -ne 1 -or $r.Out -notmatch 'the limit is unchanged') { Bad "No did not keep the limit" }
     $r = Step limit
-    if ($r.Out -notmatch '(?m)^limit: notepad') { Bad "the limit changed after No" }
+    if ($r.Out -notmatch '(?m)^limit: "notepad"') { Bad "the limit changed after No" }
 
+    # After a No the question is not put again for 30 seconds.
+    $null = Refused 'not asked again yet' limit --off
+    Start-Sleep -Seconds 31
+
+    # Typed in one go, Tab and Space are a No. They go to the Yes button, and
+    # an ordinary button would be pressed by the Space.
     $p = Start-Off 'off2'
     $box = Find-Box
-    if ($box -eq [IntPtr]::Zero) { Bad "the second question box did not appear" } else { Press $box 6 }
+    if ($box -eq [IntPtr]::Zero) { Bad "the second question box did not appear" }
+    else {
+        $yes = Find-Yes $box
+        Start-Sleep -Seconds 2
+        Press-Key $yes 0x09
+        Press-Key $yes 0x20
+    }
     $r = End-Off $p 'off2'
+    if ($r.Code -ne 1 -or $r.Out -notmatch 'the limit is unchanged') { Bad "Tab and Space without a pause did not keep the limit" }
+    Start-Sleep -Seconds 31
+
+    # With a pause before each they are a Yes.
+    $p = Start-Off 'off3'
+    $box = Find-Box
+    if ($box -eq [IntPtr]::Zero) { Bad "the third question box did not appear" }
+    else {
+        Start-Sleep -Seconds 2
+        Press-Key $box 0x09
+        Start-Sleep -Seconds 2
+        Press-Key $box 0x0D
+    }
+    $r = End-Off $p 'off3'
+    if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^no limit') { Bad "Tab, a pause and Enter did not remove the limit" }
+
+    # And the Yes button.
+    $r = Step limit Notepad
+    $p = Start-Off 'off4'
+    $box = Find-Box
+    if ($box -eq [IntPtr]::Zero) { Bad "the fourth question box did not appear" } else { Press $box 6 }
+    $r = End-Off $p 'off4'
     if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^no limit') { Bad "Yes did not remove the limit" }
+
+    # And a click on it, after a pause.
+    $r = Step limit Notepad
+    $p = Start-Off 'off5'
+    $box = Find-Box
+    if ($box -eq [IntPtr]::Zero) { Bad "the fifth question box did not appear" }
+    else {
+        Start-Sleep -Seconds 2
+        Click-Yes $box
+    }
+    $r = End-Off $p 'off5'
+    if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^no limit') { Bad "a click on Yes did not remove the limit" }
     $r = Step windows
     if ($r.Out -notmatch 'Character Map') { Bad "Character Map is still hidden" }
 }
@@ -178,7 +279,7 @@ if ($Canvas) {
     if ($seen -and $seen.Name -match 'white') { Bad "test setup: the covering window does not cover Notepad" }
 
     $r = Step limit Notepad
-    if ($r.Out -notmatch '(?m)^limit: notepad') { Bad "the limit was not set again" }
+    if ($r.Out -notmatch '(?m)^limit: "notepad"') { Bad "the limit was not set again" }
     $alone = Step look window Notepad
     $mine = Top-Color $alone.Out
     if ($alone.Code -ne 0 -or -not $mine) { Bad "look of the allowed window failed under the limit" }

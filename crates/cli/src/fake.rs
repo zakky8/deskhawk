@@ -2,24 +2,26 @@
 //!
 //! Two windows with a handful of controls that behave like the fixture app:
 //! a button that counts, an edit, a checkbox that enables a second button, a
-//! list and a password field. `act` changes them and writes the timeline.
-//! It touches nothing outside this process.
+//! list and a password field. `open calc` adds a pretend Calculator. `act`
+//! changes them and writes the timeline. It touches nothing outside this
+//! process.
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::place::{fits_in_call, numbered, Display};
 use deskhawk_core::{
     drag_echo, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect, Element,
     ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Program, Query, Rect,
-    Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult,
-    WaitUntil, WindowInfo, WindowSel, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS,
-    MIN_HOLD_MS,
+    Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice, StepResult,
+    StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel, MAX_DRAG_VIA,
+    MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
 
+mod calc;
 mod desk;
 
 pub const EDITOR_ID: u64 = 0x1001;
@@ -33,6 +35,8 @@ pub struct FakeDesktop {
     inner: Mutex<Inner>,
     changed: Condvar,
     started: Instant,
+    /// Who is told what each step is about to do.
+    watcher: WatcherSlot,
     /// Happens once: in the middle of the next `drag` or `hold`, or before
     /// the input of another step under a limit or a program opened by name.
     #[cfg(test)]
@@ -40,6 +44,12 @@ pub struct FakeDesktop {
     /// How many drags and holds got here.
     #[cfg(test)]
     long_steps: AtomicUsize,
+    /// Every step that was handed to this engine.
+    #[cfg(test)]
+    got: Mutex<Vec<Step>>,
+    /// How often the text on the clipboard was read.
+    #[cfg(test)]
+    clipboard_reads: AtomicUsize,
     /// Set by [`Desktop::end_input`].
     #[cfg(test)]
     input_ended: Mutex<Option<Duration>>,
@@ -73,8 +83,12 @@ struct Inner {
     /// The person uses the mouse or keyboard until then.
     busy_until: Option<Instant>,
     keeps_clipboard: bool,
+    /// What `status` names the system.
+    platform: &'static str,
     /// The monitors, and what goes with windows besides their controls.
     desk: desk::Desk,
+    /// What was typed into each pretend Calculator since its last result.
+    sums: HashMap<u64, String>,
 }
 
 /// What is on the pretend clipboard. A paste puts it back, so it looks the
@@ -98,6 +112,7 @@ fn fake_programs() -> Vec<Program> {
         ("Fake Player", "fakeplayer", "fake/player-1"),
         ("Fake Player", "fakeplayer", "fake/player-2"),
         ("Fake Web App", "", "fake/web"),
+        ("Fake Calculator", calc::APP, "fake/calculator"),
     ]
     .map(|(name, app, id)| Program {
         name: name.into(),
@@ -387,6 +402,14 @@ pub fn png_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// One left click with nothing held down.
+fn plain_click(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Click { button: MouseButton::Left, count: 1, with, .. } if with.is_empty()
+    )
+}
+
 fn text_of(e: &Element) -> String {
     match &e.value {
         Some(v) if !e.password => format!("{}\n{}", e.name, v),
@@ -409,6 +432,10 @@ fn in_scope(e: &Element, opts: &SeeOptions) -> bool {
 impl Inner {
     fn latest(&self) -> u64 {
         self.timeline.last().map_or(0, |c| c.seq)
+    }
+
+    fn person_is_there(&self) -> bool {
+        self.busy_until.is_some_and(|end| Instant::now() < end)
     }
 
     fn since(&self, since: u64) -> Vec<Change> {
@@ -556,9 +583,10 @@ impl Inner {
         }
     }
 
+    /// Unknown counts as yes.
     fn is_password(&self, r: &str) -> bool {
         self.locate(r)
-            .is_some_and(|(wi, ei)| self.windows[wi].elements[ei].password)
+            .is_none_or(|(wi, ei)| self.windows[wi].elements[ei].password)
     }
 
     /// The step as it is safe to log: text for a password field is a length.
@@ -645,13 +673,7 @@ impl Inner {
     }
 
     fn press(&mut self, started: Instant, at: (usize, usize)) -> Outcome {
-        let (enabled, r) = {
-            let e = &self.windows[at.0].elements[at.1];
-            (e.enabled, e.r.clone())
-        };
-        if !enabled {
-            return Outcome::refused(ErrorCode::Refused, format!("{r} is disabled"));
-        }
+        let r = self.windows[at.0].elements[at.1].r.clone();
         match r.as_str() {
             "e1" => {
                 self.counter += 1;
@@ -701,10 +723,6 @@ impl Inner {
         route: &'static str,
     ) -> Outcome {
         let e = &mut self.windows[at.0].elements[at.1];
-        if !e.enabled {
-            let r = e.r.clone();
-            return Outcome::refused(ErrorCode::Refused, format!("{r} is disabled"));
-        }
         if e.password {
             // Nothing is kept and nothing is reported: a password is never read back.
             return Outcome::done(Effect::Unverified, route);
@@ -743,6 +761,206 @@ impl Inner {
         Outcome::done(Effect::Confirmed, "none")
     }
 
+    /// The control with the keyboard, by window index and element index.
+    fn focused_control(&self) -> Option<(usize, usize)> {
+        self.windows.iter().enumerate().find_map(|(wi, w)| {
+            w.elements
+                .iter()
+                .position(|e| e.focused && w.info.focused)
+                .map(|ei| (wi, ei))
+        })
+    }
+
+    /// Why a step cannot run, found out before it does anything.
+    fn turned_down(&self, step: &Step) -> Option<Outcome> {
+        let refused = |detail: String| Some(Outcome::refused(ErrorCode::Refused, detail));
+        let (r, action) = match step {
+            Step::Invoke { target } => (target, "invoke"),
+            Step::Set { target, .. } => (target, "set"),
+            Step::Toggle { target, .. } => (target, "toggle"),
+            Step::Select { target } => (target, "select"),
+            Step::Expand { target, .. } => (target, "expand"),
+            Step::Click {
+                target: Target::Ref(r),
+                ..
+            }
+            | Step::Hover {
+                target: Target::Ref(r),
+            }
+            | Step::Type { into: Some(r), .. }
+            | Step::Paste { into: Some(r), .. } => (r, ""),
+            Step::Key { chord } if chord.trim().is_empty() => {
+                return Some(Outcome::failed(ErrorCode::Invalid, "empty chord"));
+            }
+            Step::Focus { window } => {
+                let missing = self.window_index(window).err()?;
+                return Some(Outcome::failed(missing.code, missing.message));
+            }
+            _ => return None,
+        };
+        let Some((wi, ei)) = self.locate(r) else {
+            return Some(Outcome::failed(ErrorCode::StaleRef, format!("{r} is gone")));
+        };
+        let e = &self.windows[wi].elements[ei];
+        let can = |action: &str| e.actions.iter().any(|a| a == action);
+        if !action.is_empty() && !can(action) {
+            return refused(format!("{r} has no {action} action"));
+        }
+        let needs_enabled = match step {
+            Step::Invoke { .. } | Step::Set { .. } => true,
+            Step::Type { .. } => e.value.is_some() || e.password,
+            Step::Click { .. } if e.rect.is_empty() => {
+                return refused(format!("{r} has no rectangle"));
+            }
+            Step::Click { .. } => plain_click(step) && can("invoke"),
+            _ => false,
+        };
+        if needs_enabled && !e.enabled {
+            return refused(format!("{r} is disabled"));
+        }
+        None
+    }
+
+    /// The window that is in front at a point. A minimized one is nowhere.
+    fn window_at(&self, (x, y): (i32, i32)) -> Option<u64> {
+        let mut shown = self.windows.iter().filter(|w| !w.info.minimized);
+        shown
+            .find(|w| w.info.rect.contains(x, y))
+            .map(|w| w.info.id)
+    }
+
+    /// The window that has the keyboard, also when it is not in the list.
+    fn keyboard_window(&self) -> Option<u64> {
+        let listed = self.windows.iter().find(|w| w.info.focused);
+        self.unlisted_front.or(listed.map(|w| w.info.id))
+    }
+
+    /// The windows a step means that names no control: those at its points,
+    /// and the one with the keyboard. As in a real engine, input must not go
+    /// to a window that comes there after the step began.
+    fn meant(&self, step: &Step) -> Vec<Option<u64>> {
+        let at = |target: &Target| match target {
+            Target::Point { x, y } => Some(self.window_at((*x, *y))),
+            Target::Ref(_) => None,
+        };
+        match step {
+            Step::Click { target, .. } | Step::Hover { target } | Step::Scroll { target, .. } => {
+                at(target).into_iter().collect()
+            }
+            Step::Drag { from, to, .. } => [from, to].into_iter().filter_map(at).collect(),
+            Step::Key { .. }
+            | Step::Hold { .. }
+            | Step::Type { into: None, .. }
+            | Step::Paste { into: None, .. } => vec![self.keyboard_window()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A `focus` with the window that its words mean now, which a real engine
+    /// picks once, as the step begins.
+    fn exact(&self, step: &Step) -> Option<Step> {
+        let Step::Focus { window } = step else {
+            return None;
+        };
+        let index = self.window_index(window).ok()?;
+        Some(Step::Focus {
+            window: WindowSel::Id(self.windows[index].info.id),
+        })
+    }
+
+    /// What the watcher is told of a step.
+    fn notice(&self, step: &Step) -> StepNotice {
+        let on = |r: &String| self.locate(r);
+        let (control, point) = match step {
+            Step::Click { target, .. }
+            | Step::Hover { target }
+            | Step::Scroll { target, .. }
+            | Step::Drag { from: target, .. } => match target {
+                Target::Ref(r) => (on(r), None),
+                Target::Point { x, y } => (None, Some((*x, *y))),
+            },
+            Step::Invoke { target }
+            | Step::Set { target, .. }
+            | Step::Toggle { target, .. }
+            | Step::Select { target }
+            | Step::Expand { target, .. } => (on(target), None),
+            Step::Type { into, .. } | Step::Paste { into, .. } => {
+                (into.as_ref().map_or(self.focused_control(), on), None)
+            }
+            _ => (None, None),
+        };
+        let element = control.map(|(wi, ei)| &self.windows[wi].elements[ei]);
+        let id = |w: &FakeWindow| w.info.id;
+        let dot = |(x, y)| Rect::new(x, y, 1, 1);
+        // Where a drag ends, and the control there.
+        let (to, end) = match step {
+            Step::Drag { to, .. } => match to {
+                Target::Point { x, y } => (Some(dot((*x, *y))), None),
+                Target::Ref(r) => {
+                    let end = on(r).map(|(wi, ei)| &self.windows[wi].elements[ei]);
+                    (end.map(|e| e.rect), end)
+                }
+            },
+            _ => (None, None),
+        };
+        let mut place = element.map(|e| e.rect).or(point.map(dot));
+        let window = match step {
+            Step::Focus { window } => {
+                let window = self.window_index(window).ok().map(|i| &self.windows[i]);
+                place = window.map(|w| w.info.rect);
+                window.map(id)
+            }
+            Step::Arrange { window, .. } | Step::Menu { window, .. } => {
+                self.window_index(window).ok().map(|i| id(&self.windows[i]))
+            }
+            Step::Key { .. }
+            | Step::Hold { .. }
+            | Step::Type { into: None, .. }
+            | Step::Paste { into: None, .. } => self.keyboard_window(),
+            _ => match point {
+                Some(point) => self.window_at(point),
+                None => control.map(|(wi, _)| id(&self.windows[wi])),
+            },
+        };
+        // With no control to look at nobody knows where a text goes.
+        let writes = matches!(
+            step,
+            Step::Set { .. } | Step::Type { .. } | Step::Paste { .. }
+        );
+        let secret = match step {
+            Step::Key { .. } | Step::Hold { .. } => self
+                .focused_control()
+                .is_none_or(|(wi, ei)| self.windows[wi].elements[ei].password),
+            _ => writes && element.is_none_or(|e| e.password),
+        };
+        let real_input = matches!(
+            step,
+            Step::Click { .. }
+                | Step::Hover { .. }
+                | Step::Drag { .. }
+                | Step::Scroll { .. }
+                | Step::Type { .. }
+                | Step::Paste { .. }
+                | Step::Key { .. }
+                | Step::Hold { .. }
+        );
+        if matches!(step, Step::Paste { .. }) {
+            // The Windows engine tells the place of the field. This one tells
+            // of a paste without a place.
+            place = None;
+        }
+        StepNotice {
+            window,
+            place: place.filter(|rect| !rect.is_empty()),
+            to,
+            to_role: end.map(|e| e.role.clone()).unwrap_or_default(),
+            to_name: end.map(|e| e.name.clone()).unwrap_or_default(),
+            role: element.map(|e| e.role.clone()).unwrap_or_default(),
+            name: element.map(|e| e.name.clone()).unwrap_or_default(),
+            ..StepNotice::new(step, secret, real_input)
+        }
+    }
+
     fn step(&mut self, started: Instant, step: &Step) -> Outcome {
         let gone = |r: &str| Outcome::failed(ErrorCode::StaleRef, format!("{r} is gone"));
         match step {
@@ -750,33 +968,17 @@ impl Inner {
                 let Some(at) = self.locate(target) else {
                     return gone(target);
                 };
-                if !self.windows[at.0].elements[at.1]
-                    .actions
-                    .iter()
-                    .any(|a| a == "invoke")
-                {
-                    return Outcome::refused(
-                        ErrorCode::Refused,
-                        format!("{target} has no invoke action"),
-                    );
-                }
                 self.press(started, at)
             }
             Step::Click {
                 target: Target::Ref(r),
-                button,
-                count,
-                with,
+                ..
             } => {
                 let Some(at) = self.locate(r) else {
                     return gone(r);
                 };
                 let e = &self.windows[at.0].elements[at.1];
-                if e.rect.is_empty() {
-                    return Outcome::refused(ErrorCode::Refused, format!("{r} has no rectangle"));
-                }
-                let simple = *button == MouseButton::Left && *count == 1 && with.is_empty();
-                if simple && e.actions.iter().any(|a| a == "invoke") {
+                if plain_click(step) && e.actions.iter().any(|a| a == "invoke") {
                     return Outcome {
                         route: "input",
                         ..self.press(started, at)
@@ -802,30 +1004,22 @@ impl Inner {
                 let Some(at) = self.locate(target) else {
                     return gone(target);
                 };
-                if !self.windows[at.0].elements[at.1]
-                    .actions
-                    .iter()
-                    .any(|a| a == "set")
-                {
-                    return Outcome::refused(
-                        ErrorCode::Refused,
-                        format!("{target} has no set action"),
-                    );
-                }
                 self.write(started, at, text, false, "pattern")
             }
             Step::Type { text, into } => {
+                let window = match into {
+                    Some(r) => self.locate(r).map(|at| self.windows[at.0].info.id),
+                    None => self.keyboard_window(),
+                };
+                if let Some(outcome) = window.and_then(|id| self.count(started, id, text)) {
+                    return outcome;
+                }
                 let at = match into {
                     Some(r) => match self.locate(r) {
                         Some(at) => Some(at),
                         None => return gone(r),
                     },
-                    None => self.windows.iter().enumerate().find_map(|(wi, w)| {
-                        w.elements
-                            .iter()
-                            .position(|e| e.focused && w.info.focused)
-                            .map(|ei| (wi, ei))
-                    }),
+                    None => self.focused_control(),
                 };
                 match at {
                     Some(at)
@@ -837,24 +1031,12 @@ impl Inner {
                     _ => Outcome::done(Effect::NoChange, "input"),
                 }
             }
-            Step::Key { chord } => {
-                if chord.trim().is_empty() {
-                    Outcome::failed(ErrorCode::Invalid, "empty chord")
-                } else {
-                    Outcome::done(Effect::NoChange, "input")
-                }
-            }
+            Step::Key { .. } => Outcome::done(Effect::NoChange, "input"),
             Step::Toggle { target, to } => {
                 let Some(at) = self.locate(target) else {
                     return gone(target);
                 };
                 let e = &mut self.windows[at.0].elements[at.1];
-                if !e.actions.iter().any(|a| a == "toggle") {
-                    return Outcome::refused(
-                        ErrorCode::Refused,
-                        format!("{target} has no toggle action"),
-                    );
-                }
                 let was = e.states.iter().any(|s| s == "checked");
                 let now = to.unwrap_or(!was);
                 if was == now {
@@ -883,12 +1065,6 @@ impl Inner {
                     return gone(target);
                 };
                 let e = &self.windows[at.0].elements[at.1];
-                if !e.actions.iter().any(|a| a == "select") {
-                    return Outcome::refused(
-                        ErrorCode::Refused,
-                        format!("{target} has no select action"),
-                    );
-                }
                 if e.states.iter().any(|s| s == "selected") {
                     return Outcome::done(Effect::NoChange, "pattern");
                 }
@@ -935,6 +1111,9 @@ impl Inner {
             {
                 Outcome::failed(ErrorCode::NotFound, "no file of that name")
             }
+            Step::Open { target } if target.eq_ignore_ascii_case(calc::TARGET) => {
+                self.opened(started, "Calculator", calc::APP.into())
+            }
             Step::Open { target } => self.opened(started, target, target.to_lowercase()),
             // Handled by the caller, which must not hold the lock while it sleeps.
             Step::Wait { .. } | Step::WaitFor { .. } => Outcome::done(Effect::NoChange, "wait"),
@@ -976,6 +1155,7 @@ impl Inner {
                 app,
             },
         );
+        self.furnish(id);
         Outcome::done(Effect::Confirmed, "shell")
     }
 
@@ -1010,6 +1190,15 @@ impl Inner {
 }
 
 impl FakeDesktop {
+    /// One that an engine host takes for a real engine, so that the host
+    /// uses the folders that such hosts share.
+    #[cfg(test)]
+    pub fn taken_for_real() -> Self {
+        let desktop = Self::new();
+        desktop.lock().platform = "test";
+        desktop
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
@@ -1026,14 +1215,21 @@ impl FakeDesktop {
                 copies: 1,
                 busy_until: None,
                 keeps_clipboard: false,
+                platform: "fake",
                 desk: desk::Desk::new(),
+                sums: HashMap::new(),
             }),
             changed: Condvar::new(),
             started: Instant::now(),
+            watcher: WatcherSlot::default(),
             #[cfg(test)]
             midway: Mutex::new(None),
             #[cfg(test)]
             long_steps: AtomicUsize::new(0),
+            #[cfg(test)]
+            got: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            clipboard_reads: AtomicUsize::new(0),
             #[cfg(test)]
             input_ended: Mutex::new(None),
         }
@@ -1053,45 +1249,166 @@ impl FakeDesktop {
         }
     }
 
-    /// A step with real input. Nothing is sent here, but it asks what a real
-    /// engine asks right before.
-    fn step_within(&self, step: &Step, bounds: &dyn Bounds) -> Outcome {
-        let (place, keys) = match step {
-            Step::Drag { .. } | Step::Hold { .. } => return self.long_step(step, bounds),
-            Step::Arrange { window, to } => return self.arrange_window(window, to, bounds),
-            Step::Menu { window, path } => return self.choose_menu(window, path, bounds),
+    /// Tell the watcher, when there is one, what the step does next. The scene
+    /// is not locked meanwhile, so the watcher may look at it.
+    fn tell(&self, step: &Step) {
+        if self.watcher.is_set() {
+            let notice = self.lock().notice(step);
+            self.watcher.begins(&notice);
+        }
+    }
+
+    /// Run one step in the order of a real engine: see whether anything speaks
+    /// against it, tell the watcher, and ask all of it again, because the
+    /// watcher can take its time. Returns the step as it is safe to log too,
+    /// by what its text went to in the end.
+    fn attempt(&self, step: &Step, bounds: &dyn Bounds) -> (Outcome, String) {
+        if let Step::Arrange { window, .. } | Step::Menu { window, .. } = step {
+            return self.on_window(step, window, bounds);
+        }
+        #[cfg(test)]
+        if matches!(step, Step::Drag { .. } | Step::Hold { .. }) {
+            self.long_steps.fetch_add(1, Ordering::SeqCst);
+        }
+        let (meant, exact) = {
+            let g = self.lock();
+            (g.meant(step), g.exact(step))
+        };
+        // What runs. The log names the window as the caller did.
+        let (named, step) = (step, exact.as_ref().unwrap_or(step));
+        if let Some(outcome) = self.refusal(step, bounds) {
+            return (outcome, self.lock().echo(named));
+        }
+        self.tell(named);
+        // A real engine can wait for seconds before it asks again.
+        #[cfg(test)]
+        if !matches!(step, Step::Drag { .. } | Step::Hold { .. }) {
+            self.happen();
+        }
+        if let Some(outcome) = self.refusal(step, bounds) {
+            return (outcome, self.lock().echo(named));
+        }
+        let mut g = self.lock();
+        if g.meant(step) != meant {
+            let outcome = Outcome::refused(ErrorCode::Refused, "another window came there");
+            return (outcome, g.echo(named));
+        }
+        let echo = g.echo(named);
+        let outcome = match step {
+            Step::Drag { .. } | Step::Hold { .. } => {
+                drop(g);
+                self.long_step(step, bounds)
+            }
+            _ => g.step(self.started, step),
+        };
+        self.changed.notify_all();
+        (outcome, echo)
+    }
+
+    /// A step for a whole window. The window is picked once, as the step
+    /// begins. The stop, the limit and the window are asked about by the step
+    /// itself, after the watcher.
+    fn on_window(&self, step: &Step, window: &WindowSel, bounds: &dyn Bounds) -> (Outcome, String) {
+        let (echo, picked) = {
+            let g = self.lock();
+            let picked = g.window_index(window).ok();
+            (g.echo(step), picked.map(|at| g.windows[at].info.id))
+        };
+        let refused = |e: Error| Outcome::refused(e.code, e.message);
+        if let Err(e) = self.going_on() {
+            return (refused(e), echo);
+        }
+        let exact = picked.map(WindowSel::Id);
+        if exact.is_some() {
+            self.tell(step);
+        }
+        if let Err(e) = self.going_on() {
+            return (refused(e), echo);
+        }
+        let window = exact.as_ref().unwrap_or(window);
+        let outcome = match step {
+            Step::Arrange { to, .. } => self.arrange_window(window, to, bounds),
+            Step::Menu { path, .. } => self.choose_menu(window, path, bounds),
+            _ => Outcome::refused(ErrorCode::Invalid, "not a step for a window"),
+        };
+        self.changed.notify_all();
+        (outcome, echo)
+    }
+
+    /// Why a step may not run as things are now: a stop, the bounds, or the
+    /// step itself. Nothing is sent here, but it asks what a real engine asks.
+    fn refusal(&self, step: &Step, bounds: &dyn Bounds) -> Option<Outcome> {
+        let interrupts = matches!(
+            step,
+            Step::Type { .. } | Step::Key { .. } | Step::Click { .. } | Step::Open { .. }
+        );
+        if interrupts && self.going_on().is_ok() && self.lock().person_is_there() {
+            let why = "the person is using the mouse or keyboard";
+            return Some(Outcome::refused(ErrorCode::Paused, why));
+        }
+        let (places, keys): (Vec<&Target>, bool) = match step {
+            Step::Drag { from, to, .. } => (vec![from, to], false),
             // A real engine has brought the window of a ref to the front by
             // now. This one has not, so it asks about the keyboard only for
             // a step without one.
             Step::Click { target, with, .. } => {
                 let at_a_point = matches!(target, Target::Point { .. });
-                (Some(target), at_a_point && !with.is_empty())
+                (vec![target], at_a_point && !with.is_empty())
             }
-            Step::Hover { target } | Step::Scroll { target, .. } => (Some(target), false),
-            Step::Type { into, .. } | Step::Paste { into, .. } => (None, into.is_none()),
-            _ => (None, true),
+            Step::Hover { target } | Step::Scroll { target, .. } => (vec![target], false),
+            Step::Type { into, .. } | Step::Paste { into, .. } => (vec![], into.is_none()),
+            Step::Key { .. } | Step::Hold { .. } => (vec![], true),
+            _ => {
+                let asked = self.going_on().and_then(|()| bounds.step(step));
+                return match asked {
+                    Err(e) => Some(Outcome::refused(e.code, e.message)),
+                    Ok(()) => self.lock().turned_down(step),
+                };
+            }
         };
-        // It can wait for seconds before it asks.
-        #[cfg(test)]
-        self.happen();
-        let spot = place.and_then(|place| self.lock().spot(place));
-        let asked = self
-            .going_on()
-            .and_then(|()| spot.map_or(Ok(()), |spot| bounds.points(&[spot])))
-            .and_then(|()| if keys { bounds.keyboard() } else { Ok(()) });
-        if let Err(e) = asked {
-            return Outcome::refused(e.code, e.message);
+        match step {
+            Step::Drag { via, .. } if via.len() > MAX_DRAG_VIA => {
+                let why = "too many points on the way";
+                return Some(Outcome::refused(ErrorCode::Invalid, why));
+            }
+            Step::Hold { ms, .. } if !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(ms) => {
+                let why = "it cannot be held for that long";
+                return Some(Outcome::refused(ErrorCode::Invalid, why));
+            }
+            _ => {}
         }
-        let outcome = self.lock().step(self.started, step);
-        self.changed.notify_all();
-        outcome
+        let mut way: Vec<_> = {
+            let g = self.lock();
+            places.iter().filter_map(|place| g.spot(place)).collect()
+        };
+        if let Step::Drag { via, .. } = step {
+            if way.len() < 2 {
+                let why = "an end of the drag is gone";
+                return Some(Outcome::failed(ErrorCode::StaleRef, why));
+            }
+            way.splice(1..1, via.iter().copied());
+        }
+        let points = || match way.as_slice() {
+            [] => Ok(()),
+            way => bounds.points(way),
+        };
+        let keyboard = || if keys { bounds.keyboard() } else { Ok(()) };
+        // A real engine asks about the keyboard here, which the window of the
+        // field has by then. This one asks about the field.
+        let field = || match step {
+            Step::Paste { into: Some(_), .. } => bounds.step(step),
+            _ => Ok(()),
+        };
+        let asked = self.going_on().and_then(|()| points());
+        match asked.and_then(|()| keyboard()).and_then(|()| field()) {
+            Err(e) => Some(Outcome::refused(e.code, e.message)),
+            Ok(()) => self.lock().turned_down(step),
+        }
     }
 
     /// A `drag` or a `hold`. Nothing is pressed here, but it takes its time
     /// and asks on the way what a real engine asks.
     fn long_step(&self, step: &Step, bounds: &dyn Bounds) -> Outcome {
-        #[cfg(test)]
-        self.long_steps.fetch_add(1, Ordering::SeqCst);
         match step {
             Step::Drag { from, to, via, .. } => self.drag([from, to], via, bounds),
             Step::Hold { ms, .. } => self.hold(*ms, bounds),
@@ -1100,9 +1417,6 @@ impl FakeDesktop {
     }
 
     fn drag(&self, ends: [&Target; 2], via: &[(i32, i32)], bounds: &dyn Bounds) -> Outcome {
-        if via.len() > MAX_DRAG_VIA {
-            return Outcome::refused(ErrorCode::Invalid, "too many points on the way");
-        }
         let spots = {
             let g = self.lock();
             ends.map(|end| g.spot(end))
@@ -1110,11 +1424,7 @@ impl FakeDesktop {
         let [Some(start), Some(end)] = spots else {
             return Outcome::failed(ErrorCode::StaleRef, "an end of the drag is gone");
         };
-        let way: Vec<_> = [&[start], via, &[end]].concat();
-        if let Err(e) = bounds.points(&way) {
-            return Outcome::refused(e.code, e.message);
-        }
-        for place in way {
+        for place in [&[start], via, &[end]].concat() {
             if let Err(e) = self.going_on().and_then(|()| bounds.points(&[place])) {
                 let why = e.message;
                 return Outcome::failed(
@@ -1130,12 +1440,6 @@ impl FakeDesktop {
     }
 
     fn hold(&self, ms: u64, bounds: &dyn Bounds) -> Outcome {
-        if !(MIN_HOLD_MS..=MAX_HOLD_MS).contains(&ms) {
-            return Outcome::refused(ErrorCode::Invalid, "it cannot be held for that long");
-        }
-        if let Err(e) = bounds.keyboard() {
-            return Outcome::refused(e.code, e.message);
-        }
         let until = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < until {
             if let Err(e) = self.going_on().and_then(|()| bounds.keyboard()) {
@@ -1205,6 +1509,18 @@ impl FakeDesktop {
         self.lock().keeps_clipboard = keeps;
     }
 
+    /// Every step that was handed to this engine, the refused ones too.
+    #[cfg(test)]
+    pub(crate) fn got(&self) -> Vec<Step> {
+        self.got.lock().unwrap().clone()
+    }
+
+    /// How often the text on the clipboard was read.
+    #[cfg(test)]
+    pub(crate) fn clipboard_reads(&self) -> usize {
+        self.clipboard_reads.load(Ordering::SeqCst)
+    }
+
     /// What is on the pretend clipboard.
     #[cfg(test)]
     pub(crate) fn copied(&self) -> Copied {
@@ -1248,6 +1564,20 @@ impl FakeDesktop {
         window.info.app = app.into();
         self.lock().windows.push(window);
     }
+
+    /// A Calculator window with this id shows up behind the others, as one
+    /// that comes back from where it was not listed.
+    #[cfg(test)]
+    pub(crate) fn calculator_shows_up(&self, id: u64) {
+        self.reuse(id, calc::APP);
+        let mut g = self.lock();
+        g.furnish(id);
+        let kind = ChangeKind::WindowOpened {
+            title: "Calculator".into(),
+            app: calc::APP.into(),
+        };
+        g.push(self.started, id, kind);
+    }
 }
 
 impl Default for FakeDesktop {
@@ -1261,10 +1591,10 @@ impl Desktop for FakeDesktop {
         let g = self.lock();
         Status {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            platform: "fake".to_string(),
+            platform: g.platform.to_string(),
             state: if g.stopped.is_some() {
                 RunState::Stopped
-            } else if g.busy_until.is_some_and(|end| Instant::now() < end) {
+            } else if g.person_is_there() {
                 RunState::Paused
             } else {
                 RunState::Ready
@@ -1344,16 +1674,19 @@ impl Desktop for FakeDesktop {
     }
 
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        #[cfg(test)]
+        self.got.lock().unwrap().extend_from_slice(steps);
         let called = Instant::now();
         let too_many = steps.len() > MAX_STEPS;
         let mut skipping = false;
         let mut results = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
             let begun = Instant::now();
-            let (echo, before, stopped) = {
+            let (mut echo, before, stopped) = {
                 let g = self.lock();
                 (g.echo(step), g.latest(), g.stopped.is_some())
             };
+            let refused = |e: Error| Outcome::refused(e.code, e.message);
             let outcome = if too_many {
                 Outcome::refused(ErrorCode::Invalid, format!("more than {MAX_STEPS} steps"))
             } else if stopped {
@@ -1369,14 +1702,24 @@ impl Desktop for FakeDesktop {
                 Outcome::refused(e.code, e.message)
             } else {
                 match step {
-                    Step::Arrange { window, to } => self.arrange_window(window, to, &Anywhere),
-                    Step::Menu { window, path } => self.choose_menu(window, path, &Anywhere),
                     Step::Wait { ms } => {
-                        std::thread::sleep(Duration::from_millis((*ms).min(MAX_WAIT_MS)));
-                        Outcome::done(Effect::NoChange, "wait")
+                        self.tell(step);
+                        match self.going_on() {
+                            Err(e) => refused(e),
+                            Ok(()) => {
+                                std::thread::sleep(Duration::from_millis((*ms).min(MAX_WAIT_MS)));
+                                Outcome::done(Effect::NoChange, "wait")
+                            }
+                        }
                     }
                     Step::WaitFor { until, timeout_ms } => {
-                        match self.wait(before, until, *timeout_ms) {
+                        if until.check().is_ok() {
+                            self.tell(step);
+                        }
+                        let waited = self
+                            .going_on()
+                            .and_then(|()| self.wait(before, until, *timeout_ms));
+                        match waited {
                             Ok(r) if r.met => Outcome::done(Effect::Confirmed, "wait"),
                             Ok(_) => Outcome {
                                 effect: Effect::Failed,
@@ -1387,18 +1730,12 @@ impl Desktop for FakeDesktop {
                                 ),
                                 error: Some(ErrorCode::Timeout),
                             },
-                            Err(e) => Outcome {
-                                effect: Effect::Failed,
-                                route: "wait",
-                                detail: e.message,
-                                error: Some(e.code),
-                            },
+                            Err(e) => refused(e),
                         }
                     }
-                    Step::Drag { .. } | Step::Hold { .. } => self.long_step(step, &Anywhere),
-                    other => {
-                        let outcome = self.lock().step(self.started, other);
-                        self.changed.notify_all();
+                    _ => {
+                        let (outcome, logged) = self.attempt(step, &Anywhere);
+                        echo = logged;
                         outcome
                     }
                 }
@@ -1406,7 +1743,7 @@ impl Desktop for FakeDesktop {
             if stop_on_error && matches!(outcome.effect, Effect::Failed | Effect::Refused) {
                 skipping = true;
             }
-            results.push(StepResult {
+            let result = StepResult {
                 index,
                 step: echo,
                 effect: outcome.effect,
@@ -1415,19 +1752,22 @@ impl Desktop for FakeDesktop {
                 error: outcome.error,
                 changes: self.lock().since(before),
                 ms: begun.elapsed().as_secs_f64() * 1000.0,
-            });
+            };
+            if result.effect != Effect::Skipped {
+                self.watcher.ends(&result);
+            }
+            results.push(result);
         }
         results
     }
 
     fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
+        #[cfg(test)]
+        self.got.lock().unwrap().push(step.clone());
         let begun = Instant::now();
-        let (echo, before) = {
-            let g = self.lock();
-            (g.echo(step), g.latest())
-        };
-        let outcome = self.step_within(step, bounds);
-        Ok(StepResult {
+        let before = self.lock().latest();
+        let (outcome, echo) = self.attempt(step, bounds);
+        let result = StepResult {
             index: 0,
             step: echo,
             effect: outcome.effect,
@@ -1436,7 +1776,14 @@ impl Desktop for FakeDesktop {
             error: outcome.error,
             changes: self.lock().since(before),
             ms: begun.elapsed().as_secs_f64() * 1000.0,
-        })
+        };
+        self.watcher.ends(&result);
+        Ok(result)
+    }
+
+    fn watch_steps(&self, watcher: Option<Arc<dyn StepWatcher>>) -> bool {
+        self.watcher.set(watcher);
+        true
     }
 
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
@@ -1445,6 +1792,7 @@ impl Desktop for FakeDesktop {
     }
 
     fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        until.check()?;
         let begun = Instant::now();
         let deadline = begun + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
         let mut g = self.lock();
@@ -1608,16 +1956,21 @@ impl Desktop for FakeDesktop {
 
     fn open_program(&self, program: &Program, bounds: &dyn Bounds) -> Result<StepResult> {
         let begun = Instant::now();
+        self.going_on()?;
+        self.tell(&Step::Open {
+            target: program.name.clone(),
+        });
         // Finding it takes a while.
         #[cfg(test)]
         self.happen();
-        self.going_on()?;
-        bounds.program(&program.app)?;
+        let asked = self.going_on().and_then(|()| bounds.program(&program.app));
         let mut g = self.lock();
         let before = g.latest();
-        let outcome = g.opened(self.started, &program.name, program.app.clone());
-        self.changed.notify_all();
-        Ok(StepResult {
+        let outcome = match asked {
+            Ok(()) => g.opened(self.started, &program.name, program.app.clone()),
+            Err(e) => Outcome::refused(e.code, e.message),
+        };
+        let result = StepResult {
             index: 0,
             step: format!("open {:?}", program.name),
             effect: outcome.effect,
@@ -1626,7 +1979,11 @@ impl Desktop for FakeDesktop {
             error: outcome.error,
             changes: g.since(before),
             ms: begun.elapsed().as_secs_f64() * 1000.0,
-        })
+        };
+        drop(g);
+        self.changed.notify_all();
+        self.watcher.ends(&result);
+        Ok(result)
     }
 
     fn clipboard_mark(&self) -> Result<u64> {
@@ -1634,6 +1991,8 @@ impl Desktop for FakeDesktop {
     }
 
     fn clipboard_text(&self, mark: u64) -> Result<String> {
+        #[cfg(test)]
+        self.clipboard_reads.fetch_add(1, Ordering::SeqCst);
         let g = self.lock();
         if g.copies != mark {
             return Err(Error::refused("something else is on the clipboard now"));
@@ -1658,6 +2017,400 @@ mod tests {
 
     fn invoke(r: &str) -> Step {
         Step::Invoke { target: r.into() }
+    }
+
+    enum Heard {
+        Begins(StepNotice),
+        Ends(StepResult),
+    }
+
+    /// Writes down what it is told, and then panics if it should.
+    #[derive(Default)]
+    struct Recorder {
+        heard: Mutex<Vec<Heard>>,
+        breaks: bool,
+    }
+
+    impl Recorder {
+        fn note(&self, what: Heard) {
+            self.heard.lock().unwrap().push(what);
+            if self.breaks {
+                std::panic::resume_unwind(Box::new("a test panic"));
+            }
+        }
+        fn take(&self) -> Vec<Heard> {
+            std::mem::take(&mut *self.heard.lock().unwrap())
+        }
+        /// The notice of the one step that ran since the last look.
+        fn only_notice(&self) -> StepNotice {
+            match self.take().as_slice() {
+                [Heard::Begins(notice), Heard::Ends(_)] => notice.clone(),
+                other => panic!("{} calls", other.len()),
+            }
+        }
+    }
+
+    impl StepWatcher for Recorder {
+        fn begins(&self, notice: &StepNotice) {
+            self.note(Heard::Begins(notice.clone()));
+        }
+        fn ends(&self, result: &StepResult) {
+            self.note(Heard::Ends(result.clone()));
+        }
+    }
+
+    fn watched() -> (FakeDesktop, Arc<Recorder>) {
+        let (d, watcher) = (FakeDesktop::new(), Arc::new(Recorder::default()));
+        assert!(d.watch_steps(Some(watcher.clone())));
+        (d, watcher)
+    }
+
+    fn typed(text: &str, into: Option<&str>) -> Step {
+        Step::Type {
+            text: text.into(),
+            into: into.map(String::from),
+        }
+    }
+
+    #[test]
+    fn a_watcher_hears_each_step_begin_and_end_with_its_place() {
+        let (d, watcher) = watched();
+        let drag = Step::Drag {
+            from: Target::Ref("e8".into()),
+            to: Target::Point { x: 300, y: 500 },
+            via: vec![],
+            button: MouseButton::Left,
+        };
+        let steps = [invoke("e1"), Step::Wait { ms: 1 }, drag];
+        let results = d.act(&steps, true);
+        let heard = watcher.take();
+        assert_eq!(heard.len(), 6);
+        for (i, pair) in heard.chunks(2).enumerate() {
+            let [Heard::Begins(notice), Heard::Ends(result)] = pair else {
+                panic!("step {i} is out of order");
+            };
+            assert_eq!((&notice.step, result), (&steps[i], &results[i]));
+            match i {
+                0 => {
+                    assert_eq!(notice.place, Some(Rect::new(120, 150, 80, 30)));
+                    assert_eq!(notice.window, Some(EDITOR_ID));
+                    assert_eq!(
+                        (notice.role.as_str(), notice.name.as_str()),
+                        ("button", "Add")
+                    );
+                    assert!(!notice.real_input && !notice.secret);
+                }
+                1 => assert_eq!((notice.place, notice.window), (None, None)),
+                _ => {
+                    assert_eq!(notice.place, Some(Rect::new(122, 392, 296, 20)));
+                    assert_eq!(notice.to, Some(Rect::new(300, 500, 1, 1)));
+                    assert!(notice.to_role.is_empty() && notice.to_name.is_empty());
+                    assert!(notice.real_input);
+                }
+            }
+        }
+        // Under a limit too.
+        let point = Step::Hover {
+            target: Target::Point { x: 960, y: 130 },
+        };
+        d.act_within(&point, &Anywhere).unwrap();
+        let notice = watcher.only_notice();
+        assert_eq!(notice.place, Some(Rect::new(960, 130, 1, 1)));
+        assert_eq!(notice.window, Some(NOTES_ID));
+    }
+
+    #[test]
+    fn a_watcher_hears_what_a_drag_ends_on() {
+        let (d, watcher) = watched();
+        let drag = Step::Drag {
+            from: Target::Ref("e8".into()),
+            to: Target::Ref("e9".into()),
+            via: vec![],
+            button: MouseButton::Left,
+        };
+        d.act(&[drag], true);
+        let notice = watcher.only_notice();
+        assert_eq!(notice.name, "Alpha");
+        assert_eq!(notice.to, Some(Rect::new(122, 412, 296, 20)));
+        assert_eq!(
+            (notice.to_role.as_str(), notice.to_name.as_str()),
+            ("listitem", "Beta")
+        );
+    }
+
+    #[test]
+    fn a_step_that_is_turned_down_only_ends() {
+        struct Nowhere;
+        impl Bounds for Nowhere {
+            fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+                Err(Error::new(ErrorCode::OutOfScope, "outside"))
+            }
+            fn keyboard(&self) -> Result<()> {
+                self.points(&[])
+            }
+            fn step(&self, _: &Step) -> Result<()> {
+                self.points(&[])
+            }
+        }
+        let (d, watcher) = watched();
+        let ended = |watcher: &Recorder| -> Vec<Effect> {
+            let effects = watcher.take().into_iter().map(|heard| match heard {
+                Heard::Ends(result) => result.effect,
+                Heard::Begins(notice) => panic!("began: {:?}", notice.step),
+            });
+            effects.collect()
+        };
+        // Disabled, gone, without the action. The skipped one is not told of.
+        d.act(&[invoke("e5"), invoke("e1")], true);
+        d.act(
+            &[invoke("e99"), invoke("e3"), typed("x", Some("e99"))],
+            false,
+        );
+        use Effect::{Failed, Refused};
+        assert_eq!(ended(&watcher), [Refused, Failed, Refused, Failed]);
+        let click = Step::Click {
+            target: Target::Ref("e1".into()),
+            button: MouseButton::Left,
+            count: 1,
+            with: String::new(),
+        };
+        let hold = Step::Hold {
+            chord: "a".into(),
+            ms: 20,
+        };
+        for step in [&click, &hold, &invoke("e1")] {
+            d.act_within(step, &Nowhere).unwrap();
+        }
+        d.stop("test");
+        d.act(&[click, Step::Wait { ms: 1 }], false);
+        assert_eq!(ended(&watcher), [Refused; 5]);
+    }
+
+    /// Changes the scene while it holds a step up.
+    struct During(Box<dyn Fn() + Send + Sync>);
+
+    impl StepWatcher for During {
+        fn begins(&self, _: &StepNotice) {
+            (self.0)();
+        }
+        fn ends(&self, _: &StepResult) {}
+    }
+
+    /// Run a step under bounds while this happens to the scene in the
+    /// watcher's time. Also returns the points the bounds were asked about
+    /// after that.
+    fn run_during(
+        step: Step,
+        what: impl Fn(&FakeDesktop) + Send + Sync + 'static,
+    ) -> (StepResult, Vec<(i32, i32)>) {
+        #[derive(Default)]
+        struct Asked(Mutex<Vec<(i32, i32)>>);
+        impl Bounds for Asked {
+            fn points(&self, points: &[(i32, i32)]) -> Result<()> {
+                self.0.lock().unwrap().extend(points);
+                Ok(())
+            }
+            fn keyboard(&self) -> Result<()> {
+                Ok(())
+            }
+            fn step(&self, _: &Step) -> Result<()> {
+                Ok(())
+            }
+        }
+        let (d, asked) = (Arc::new(FakeDesktop::new()), Arc::new(Asked::default()));
+        let (scene, before) = (d.clone(), asked.clone());
+        d.watch_steps(Some(Arc::new(During(Box::new(move || {
+            what(&scene);
+            before.0.lock().unwrap().clear();
+        })))));
+        let result = d.act_within(&step, &*asked).unwrap();
+        d.watch_steps(None);
+        let points = std::mem::take(&mut *asked.0.lock().unwrap());
+        (result, points)
+    }
+
+    fn click(target: Target) -> Step {
+        Step::Click {
+            target,
+            button: MouseButton::Left,
+            count: 1,
+            with: String::new(),
+        }
+    }
+
+    fn drag(from: Target, to: Target) -> Step {
+        Step::Drag {
+            from,
+            to,
+            via: vec![],
+            button: MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn a_stop_while_the_watcher_holds_a_step_up_ends_every_kind_of_step() {
+        let on = |r: &str| Target::Ref(r.into());
+        let hold = Step::Hold {
+            chord: "a".into(),
+            ms: 20,
+        };
+        let steps = [
+            click(on("e1")),
+            drag(on("e8"), on("e9")),
+            hold,
+            typed("x", None),
+            typed("x", Some("e3")),
+            invoke("e1"),
+            Step::Open { target: "x".into() },
+        ];
+        for step in steps {
+            let (r, _) = run_during(step.clone(), |d| d.stop("test"));
+            assert_eq!(
+                (r.effect, r.error),
+                (Effect::Refused, Some(ErrorCode::Stopped)),
+                "{step:?}"
+            );
+            assert!(r.changes.is_empty(), "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_hidden_when_its_field_became_a_password_field_meanwhile() {
+        // The page moves the keyboard to its password field.
+        let (r, _) = run_during(typed("hunter2", None), |d| {
+            for e in &mut d.lock().windows[0].elements {
+                e.focused = e.r == "e6";
+            }
+        });
+        assert_eq!(r.step, "type <7 chars>");
+        assert_eq!((r.effect, r.changes.len()), (Effect::Unverified, 0));
+        // The field itself turns into one, or goes away.
+        let hides = |d: &FakeDesktop| {
+            let mut g = d.lock();
+            let (wi, ei) = g.locate("e3").unwrap();
+            g.windows[wi].elements[ei].password = true;
+        };
+        let leaves = |d: &FakeDesktop| d.lock().windows[0].elements.retain(|e| e.r != "e3");
+        let set = Step::Set {
+            target: "e3".into(),
+            text: "hunter2".into(),
+        };
+        for step in [set, typed("hunter2", Some("e3"))] {
+            let (hidden, _) = run_during(step.clone(), hides);
+            let (gone, _) = run_during(step, leaves);
+            for r in [&hidden, &gone] {
+                assert!(r.step.contains("<7 chars>"), "{}", r.step);
+                let all = serde_json::to_string(r).unwrap();
+                assert!(!all.contains("hunter2"), "{all}");
+            }
+            assert_eq!(gone.error, Some(ErrorCode::StaleRef));
+        }
+    }
+
+    #[test]
+    fn a_control_that_moved_or_left_meanwhile_is_looked_for_again() {
+        let on = |r: &str| Target::Ref(r.into());
+        let moves = |d: &FakeDesktop| {
+            let mut g = d.lock();
+            let (wi, ei) = g.locate("e9").unwrap();
+            g.windows[wi].elements[ei].rect = Rect::new(500, 600, 20, 10);
+        };
+        let leaves = |d: &FakeDesktop| d.lock().windows[0].elements.retain(|e| e.r != "e9");
+        for step in [click(on("e9")), drag(on("e8"), on("e9"))] {
+            let (r, asked) = run_during(step.clone(), moves);
+            assert_eq!(r.error, None, "{}", r.detail);
+            assert_eq!(asked.last(), Some(&(510, 605)), "{step:?}");
+            assert!(!asked.contains(&(270, 422)), "the old place");
+            let (r, _) = run_during(step, leaves);
+            assert_eq!(r.error, Some(ErrorCode::StaleRef));
+        }
+    }
+
+    #[test]
+    fn a_window_that_came_meanwhile_gets_nothing() {
+        let at = |x, y| Target::Point { x, y };
+        let covers = |d: &FakeDesktop| d.place(NOTES_ID, Rect::new(100, 100, 600, 600));
+        for step in [
+            click(at(300, 500)),
+            Step::Hover {
+                target: at(300, 500),
+            },
+            drag(at(300, 500), Target::Ref("e9".into())),
+            drag(Target::Ref("e9".into()), at(300, 500)),
+        ] {
+            assert_eq!(run_during(step.clone(), |_| {}).0.error, None);
+            let (r, _) = run_during(step.clone(), covers);
+            assert_eq!(r.error, Some(ErrorCode::Refused), "{step:?}");
+        }
+        let hold = Step::Hold {
+            chord: "a".into(),
+            ms: 20,
+        };
+        for step in [typed("x", None), hold] {
+            let (r, _) = run_during(step.clone(), |d| d.cover(0x99));
+            assert_eq!(r.error, Some(ErrorCode::Refused), "{step:?}");
+        }
+    }
+
+    #[test]
+    fn a_watcher_never_gets_the_text_for_a_password_field() {
+        let (d, watcher) = watched();
+        let set = Step::Set {
+            target: "e6".into(),
+            text: "pw".into(),
+        };
+        let empty = Step::Set {
+            target: "e6".into(),
+            text: String::new(),
+        };
+        for (step, want) in [
+            (set, empty),
+            (typed("pw", Some("e6")), typed("", Some("e6"))),
+        ] {
+            d.act(&[step], true);
+            let notice = watcher.only_notice();
+            assert_eq!((notice.secret, &notice.step), (true, &want));
+            assert_eq!(notice.place, Some(Rect::new(120, 340, 300, 28)));
+        }
+        // The keyboard is in the name field.
+        d.act(&[typed("hi", None)], true);
+        let notice = watcher.only_notice();
+        assert_eq!((notice.secret, notice.step), (false, typed("hi", None)));
+        assert_eq!(notice.name, "Name:");
+        // In the other window no control has it, so nobody knows.
+        let notes = WindowSel::Id(NOTES_ID);
+        d.act(&[Step::Focus { window: notes }], true);
+        assert_eq!(watcher.only_notice().window, Some(NOTES_ID));
+        d.act(&[typed("hi", None)], true);
+        let notice = watcher.only_notice();
+        assert_eq!((notice.secret, notice.step), (true, typed("", None)));
+    }
+
+    #[test]
+    fn a_watcher_that_is_gone_or_panics_changes_nothing() {
+        let run = |d: &FakeDesktop| -> Vec<_> {
+            let steps = [invoke("e1"), typed("a", Some("e3")), invoke("e5")];
+            let results = d.act(&steps, true).into_iter();
+            let kinds = |r: StepResult| {
+                let kinds: Vec<_> = r.changes.into_iter().map(|c| c.kind).collect();
+                (r.step, r.effect, r.route, r.detail, r.error, kinds)
+            };
+            results.map(kinds).collect()
+        };
+        let plain = run(&FakeDesktop::new());
+        let (d, watcher) = watched();
+        d.watch_steps(None);
+        assert_eq!(run(&d), plain);
+        assert!(watcher.take().is_empty());
+        let breaks = Arc::new(Recorder {
+            breaks: true,
+            ..Recorder::default()
+        });
+        let d = FakeDesktop::new();
+        d.watch_steps(Some(breaks.clone()));
+        assert_eq!(run(&d), plain);
+        assert_eq!(breaks.take().len(), 5);
+        assert_eq!(d.status().state, RunState::Ready);
     }
 
     #[test]

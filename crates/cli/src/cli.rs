@@ -16,8 +16,10 @@ use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
 use crate::client::{self, Door};
+use crate::presence::{self, Settings};
+use crate::question::{Answer, NotAsked, Pace};
 use crate::shorthand::{self, Outer};
-use crate::{bench, help, host, parse, pipe, print, state, steps, usage, Common, Fail};
+use crate::{bench, demo, help, host, parse, pipe, print, state, steps, usage, Common, Fail};
 
 /// The steps file of `act --json FILE` may be this large.
 const MAX_STEPS_FILE: usize = 1024 * 1024;
@@ -39,6 +41,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "resume" => resume(rest, common),
         "limit" => limit(rest, common),
         "serve" => serve(rest, common),
+        "demo" => demo::command(rest, common),
         "bench" => bench_command(rest, common),
         // Every word after `pilot` belongs to the pilot, `--help` included.
         "pilot" => pilot(rest),
@@ -493,29 +496,67 @@ fn host_gone(fake: bool) -> Result<bool, Fail> {
     Ok(true)
 }
 
+/// Why nobody is asked on the fake desktop.
+const FAKE_NOBODY: &str = "the fake desktop has nobody to ask";
+
 /// Ask the person at the PC. Only this and [`ask_person_within`] open the
 /// box: `resume` here, and in the engine host a wider `limit`. The fake
-/// desktop has no person to ask: with `--fake` the answer is No.
-pub(crate) fn ask_person(fake: bool, title: &str, question: &str) -> bool {
+/// desktop has no person to ask: with `--fake` this is an error, as when no
+/// box can be shown.
+pub(crate) fn ask_person(fake: bool, title: &str, question: &str) -> Answer {
     if fake {
-        crate::warn("the fake desktop has nobody to ask: the answer is No");
-        return false;
+        return Err(FAKE_NOBODY.into());
     }
     pipe::ask_yes_no(title, question)
 }
 
 /// The same for the `clipboard` of the engine host, with a box that closes
 /// by itself after `wait`. That is a No.
-pub(crate) fn ask_person_within(fake: bool, title: &str, question: &str, wait: Duration) -> bool {
+pub(crate) fn ask_person_within(fake: bool, title: &str, question: &str, wait: Duration) -> Answer {
     if fake {
-        crate::warn("the fake desktop has nobody to ask: the answer is No");
-        return false;
+        return Err(FAKE_NOBODY.into());
     }
     pipe::ask_yes_no_within(title, question, wait)
 }
 
-fn ask_to_resume(fake: bool, question: &str) -> bool {
-    ask_person(fake, "DeskHawk: let agents use this PC again?", question)
+/// The title of the box of `resume`.
+pub(crate) const RESUME_TITLE: &str = "DeskHawk: let agents use this PC again?";
+
+/// The folders with a stop or a limit that holds for an engine: its own, the
+/// default one, where a stop made with the stop key is also on record, and the
+/// one that an older version used. The fake desktop has only its own.
+#[derive(Debug, PartialEq, Eq)]
+struct Folders {
+    own: Option<PathBuf>,
+    default: Option<PathBuf>,
+    old: Option<PathBuf>,
+}
+
+impl Folders {
+    fn of(fake: bool) -> Self {
+        let real = |dir: fn() -> Option<PathBuf>| if fake { None } else { dir() };
+        Self {
+            own: state::dir(fake),
+            default: real(state::default_dir),
+            old: real(state::old_dir),
+        }
+    }
+}
+
+/// The questions of `resume` are kept in the folder that an engine host uses
+/// for its own: the default one, whatever folder the variable names.
+fn resume_pace(fake: bool, own: Option<PathBuf>, default: Option<PathBuf>) -> Pace {
+    Pace::new(if fake { own } else { default })
+}
+
+/// An error says why the person was not asked.
+fn ask_to_resume(fake: bool, question: &str) -> Answer {
+    resume_pace(fake, state::dir(fake), state::default_dir())
+        .ask(RESUME_TITLE, || ask_person(fake, RESUME_TITLE, question))
+        .map_err(|e| match e {
+            NotAsked::NotNow(why) => why,
+            NotAsked::NoBox(why) => format!("the person was not asked: {why}"),
+        })
 }
 
 /// `deskhawk resume`: only a Yes in the native box lifts a stop.
@@ -525,15 +566,8 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         return help();
     }
     let name = common.client_name()?;
-    let dir = state::dir(common.fake);
-    // A stop made with the stop key is also on record in the default folder.
-    let on_record = dir.as_deref().and_then(state::read_stop).or_else(|| {
-        if common.fake {
-            None
-        } else {
-            state::default_dir().as_deref().and_then(state::read_stop)
-        }
-    });
+    let Folders { own, default, old } = Folders::of(common.fake);
+    let on_record = state::stop_on_record(own.iter().chain(&default).chain(&old));
     let mut door = Door::existing(common.fake, &name)?;
     let live = match &mut door {
         Some(door) => {
@@ -547,25 +581,19 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         print("deskhawk is not stopped: nothing to resume\n");
         return Ok(0);
     };
-    if !ask_to_resume(common.fake, &state::resume_question(&record)) {
-        print("still stopped: nothing was changed\n");
-        return Ok(0);
+    match ask_to_resume(common.fake, &state::resume_question(&record)) {
+        Ok(true) => {}
+        Ok(false) => {
+            print("still stopped: nothing was changed\n");
+            return Ok(0);
+        }
+        Err(why) => {
+            print(&format!("still stopped: {why}\n"));
+            return Ok(0);
+        }
     }
-    // With no state folder of its own, a real host can still have a record
-    // of the stop key in the default folder.
-    let default = if common.fake {
-        None
-    } else {
-        state::default_dir()
-    };
-    if let Some(dir) = dir.as_deref().or(default.as_deref()) {
-        state::clear_stops(dir, default.as_deref()).map_err(|e| {
-            Fail::Runtime(format!(
-                "cannot remove the stop record in {}: {e}",
-                dir.display()
-            ))
-        })?;
-    }
+    state::clear_stops(own.iter().chain(&default), old.as_ref())
+        .map_err(|why| Fail::Runtime(format!("still stopped: {why}")))?;
     // The stopped engine cannot be started again: end its host and let a
     // fresh one take its place.
     if let Some(mut door) = door {
@@ -735,7 +763,7 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let p = parse(
         "serve",
         rest,
-        &["--idle-exit-s"],
+        &["--idle-exit-s", "--presence", "--pace"],
         &["--shutdown"],
         0,
         &mut common,
@@ -743,6 +771,14 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     if common.help {
         return help();
     }
+    let var = |name: &str| std::env::var(name).ok();
+    let (presence, warnings) = Settings::read(
+        p.text("--presence"),
+        p.text("--pace"),
+        var(presence::MODE_VAR).as_deref(),
+        var(presence::PACE_VAR).as_deref(),
+    )
+    .map_err(usage)?;
     if p.flags.contains(&"--shutdown") {
         let name = common.client_name()?;
         let Some(mut door) = Door::existing(common.fake, &name)? else {
@@ -767,13 +803,26 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     if !common.fake && !crate::ENGINE_BUILT {
         return Err(usage(crate::NO_ENGINE));
     }
+    for warning in &warnings {
+        crate::warn(warning);
+    }
+    // The fake desktop is on no screen, so there is nothing to show.
+    let screen: Option<presence::Starter> = if common.fake {
+        None
+    } else {
+        Some(Box::new(presence::overlay))
+    };
+    let folders = Folders::of(common.fake);
     let options = host::Options {
         pipe: client::pipe_name(common.fake)?,
         idle_exit_s,
-        state_dir: state::dir(common.fake),
-        default_dir: state::default_dir(),
+        state_dir: folders.own,
+        default_dir: folders.default,
+        old_dir: folders.old,
         audit: Audit::from_env(common.fake),
         fake: common.fake,
+        presence,
+        screen,
     };
     host::leave_callers_folder().map_err(|e| {
         Fail::Runtime(format!(
@@ -804,6 +853,7 @@ fn bench_command(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         fixture: p.text("--fixture").map(PathBuf::from),
         fake: common.fake,
         sizes: p.flags.contains(&"--sizes"),
+        json: common.json,
     };
     bench::run(&options, &mut std::io::stdout().lock())
 }
@@ -1029,13 +1079,33 @@ mod tests {
             let result = run(command, &args, Common::default());
             assert!(matches!(result, Err(Fail::Usage(_))), "{command} {args:?}");
         }
-        // The fake desktop has no person: no box opens, and the answer is No.
-        assert!(!ask_person_within(
-            true,
-            "title",
-            "question",
-            Duration::ZERO
-        ));
+        // The fake desktop has no person: no box opens, and that is no No.
+        let asked = ask_person_within(true, "title", "question", Duration::ZERO);
+        assert_eq!(asked, Err(FAKE_NOBODY.into()));
+        assert_eq!(ask_person(true, "title", "question"), asked);
+    }
+
+    /// Only the names are looked at: no test reads one of these folders.
+    #[test]
+    fn a_real_engine_has_the_default_and_the_old_folder_and_the_fake_one_has_not() {
+        let real = Folders::of(false);
+        assert_eq!(real.default, state::default_dir());
+        assert_eq!(real.old, state::old_dir());
+        assert!(real.default.is_some());
+        assert_eq!(real.old.is_some(), cfg!(windows));
+        assert_ne!(real.default, real.old);
+        let fake = Folders::of(true);
+        assert_eq!((fake.default, fake.old), (None, None));
+    }
+
+    /// A `resume` with a state folder of its own still counts with the
+    /// questions of the engine hosts.
+    #[test]
+    fn resume_keeps_the_pace_of_the_engine_hosts() {
+        let (own, default) = (PathBuf::from("own"), PathBuf::from("default"));
+        let pace = |fake| resume_pace(fake, Some(own.clone()), Some(default.clone()));
+        assert_eq!(pace(false).folder(), Some(default.as_path()));
+        assert_eq!(pace(true).folder(), Some(own.as_path()));
     }
 
     #[test]

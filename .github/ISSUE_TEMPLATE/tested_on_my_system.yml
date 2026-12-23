@@ -1,6 +1,5 @@
 name: Tested on my system
-description: Tell us what worked and what did not on your macOS or Linux desktop, or with the voice pilot and your own API key
-labels: [platform-test]
+description: Tell us what worked and what did not on your Windows, macOS or Linux desktop, with your agent (Claude Code in a terminal, Codex, Cursor, an MCP app), or with the voice pilot and your own API key
 body:
   - type: input
     id: system
@@ -16,6 +15,11 @@ body:
       description: The output of `deskhawk --version`
     validations:
       required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent
+      description: The agent or app that ran DeskHawk and its version, and whether it used the commands or the MCP server. Write "none" when you typed the commands yourself.
   - type: checkboxes
     id: worked
     attributes:

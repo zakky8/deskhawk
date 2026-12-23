@@ -146,7 +146,7 @@ foreach ($vk in 0x11, 0x12, 0x10, 0x58) { [Native.Task]::keybd_event($vk, 0, 0, 
 foreach ($vk in 0x58, 0x10, 0x12, 0x11) { [Native.Task]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
 Start-Sleep -Seconds 2
 $s = Step status
-if ($s.Out -notmatch 'stopped') { Bad "the stop key did not stop the engine" }
+if ($s.Out -notmatch '(?m)^stopped:') { Bad "the stop key did not stop the engine" }
 $r = Step act focus Notepad then key a
 if ($r.Code -eq 0 -or $r.Out -notmatch 'stopped') { Bad "a step ran after the stop" }
 
@@ -156,7 +156,8 @@ function Resume-With([int]$button, [string]$name) {
     $null = $p.Handle
     $box = Find-Box 'DeskHawk: let agents use this PC again?'
     if ($box -eq [IntPtr]::Zero) { Bad "the resume box did not appear"; if (-not $p.HasExited) { $p.Kill() }; return '' }
-    # 6 is Yes, 7 is No.
+    # 6 is Yes, 7 is No. A Yes in the first second does nothing.
+    if ($button -eq 6) { Start-Sleep -Seconds 2 }
     $null = [Native.Task]::PostMessageW($box, 0x0111, [IntPtr]$button, [IntPtr]::Zero)
     if (-not $p.WaitForExit(20000)) { Bad "resume did not end"; $p.Kill() }
     $out = (Get-Content "$name.out.txt", "$name.err.txt" -ErrorAction SilentlyContinue | Out-String)
@@ -166,7 +167,9 @@ function Resume-With([int]$button, [string]$name) {
 $out = Resume-With 7 'resume1'
 if ($out -notmatch 'still stopped') { Bad "No did not keep the stop" }
 $s = Step status
-if ($s.Out -notmatch 'stopped') { Bad "the engine is not stopped after No" }
+if ($s.Out -notmatch '(?m)^stopped:') { Bad "the engine is not stopped after No" }
+# After a No the question is not put again for 30 seconds.
+Start-Sleep -Seconds 31
 $out = Resume-With 6 'resume2'
 if ($out -notmatch '(?m)^resumed') { Bad "Yes did not lift the stop" }
 $r = Step act focus Notepad then key a

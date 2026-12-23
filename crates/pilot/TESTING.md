@@ -145,7 +145,7 @@ The prompt is written for the real desktop, where the screen is your own.
 With `--desktop fake` the "screen" is the fake window described above.
 
 The answers are kept per combination in
-`%LOCALAPPDATA%\DeskHawk\pilot-consent.json` (or in the folder named by
+`%USERPROFILE%\.deskhawk\pilot-consent.json` (or in the folder named by
 `DESKHAWK_STATE_DIR`). Delete that file to be asked again. Anything but
 `yes` ends the program with "cancelled. Nothing was sent." and exit code 3.
 

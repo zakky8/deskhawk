@@ -1,3 +1,8 @@
+---
+title: "Benchmarks: speed and reply size"
+description: Measured times and reply sizes for reading and controlling Windows apps as text, with the test machine, date and command.
+---
+
 # Benchmarks
 
 Every number on this page was measured on one PC, with `deskhawk bench` unless a section says otherwise. Run it on yours:
@@ -7,7 +12,7 @@ cargo build --release
 target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixture.exe
 ```
 
-`bench` prints counts and timings only. It never prints a window title or any text from the screen.
+`bench` prints counts and timings only. It never prints a window title or any text from the screen. Add `--json` to get the same as one JSON object (the fields are in [commands.md](commands.md#engine-control)).
 
 ## Test machine
 
@@ -18,10 +23,10 @@ target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixtur
 | Memory | 15 GB usable |
 | System | Windows 11, build 26300 |
 | Display scaling | 150% |
-| Build | release profile, Rust 1.95.0 |
+| Build | a build from before 0.1.6, release profile, Rust 1.95.0 |
 | Runs | 30 per measurement |
 
-Timings are wall-clock milliseconds for one whole call, seen from the caller.
+Timings are wall-clock milliseconds for one whole call, seen from the caller. They were not measured again for 0.2.0.
 
 ## Reading
 
@@ -36,7 +41,7 @@ Timings are wall-clock milliseconds for one whole call, seen from the caller.
 | `windows` | 0.301 | 0.237 | 0.416 |
 | `status` | 0.071 | 0.056 | 0.108 |
 
-The maximum in each row is the first call. The engine reads a window from the system once, keeps the result in memory, and reads again only after the system reports a change in that window. A first read took 21 to 57 ms for the 54-element and 395-element windows. The first read of the 108-element window took 646 ms; the cause was not investigated.
+The engine keeps a window's last read in memory. For up to 100 ms it answers `see` from there, unless the system has reported a change in that window. After that, `see` reads the window again. `bench` makes its calls one right after the other, so most of them are answered from memory, and the medians are for calls like that. A `see` that comes later pays for a new read, and the maximum of its row is the better guide to that cost. `windows` and `status` read no window's controls. These tables include the first call of each row; today's `bench` reports it apart and leaves it out of the median, the minimum and the maximum, so its numbers do not compare with these. Which call set each maximum was not recorded. The slowest `see` took 21 to 57 ms for the 54-element and 395-element windows. It took 646 ms for the 108-element window; the cause was not investigated.
 
 ## Acting
 
@@ -80,6 +85,25 @@ Text in the picture is read with the text recogniser built into Windows. Without
 
 A model pays roughly one token for four bytes of English text.
 
+### What MCP adds
+
+The program also has an optional [MCP server](mcp.md). An app that uses it loads the tool list and the instructions in every session. Measured on 2026-12-23:
+
+| Item | Size |
+|---|---|
+| Tool list, eleven tools | 8,030 bytes |
+| Instructions | 899 bytes |
+| Both, in every session | 8,929 bytes |
+
+A reply carries the same text as the command and is wrapped in one JSON message. These replies were measured on the same day in an earlier build, and come from the built-in fake desktop, which has two small windows:
+
+| Reply | Command | MCP message | Of that, text | MCP with `DESKHAWK_MCP_STRUCTURED=1` |
+|---|---|---|---|---|
+| `see`, the focused window | 467 bytes | 583 bytes | 466 bytes | 1,802 bytes |
+| `act`, two steps | 245 bytes | 353 bytes | 244 bytes | 1,027 bytes |
+
+Nothing is sent twice unless `DESKHAWK_MCP_STRUCTURED=1` asks for the data as JSON next to the text. To repeat the first table, run `deskhawk bench --sizes`. For the second, start `deskhawk mcp`, send it a `tools/call` for `see` and one for `act`, and count the bytes of each line it answers with; your own windows give other numbers.
+
 ## What a whole task costs to read
 
 These are the replies of every command in a task, added up. The command lines the agent writes are not counted, and neither is the skill file above, which is read once.
@@ -90,11 +114,11 @@ These are the replies of every command in a task, added up. The command lines th
 | Fill in a form on a web page in Edge and read the result | The same CI run | 5 | 1,516 bytes |
 | Open Calculator, press 127 × 46 =, read the result | Windows 11, the test machine above, 2026-12-20 | 4 | 4,863 bytes |
 
-The CI job prints the first two lines on every run ([windows-tasks.ps1](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/windows-tasks.ps1)). The third is a run on the test machine on 2026-12-20. It is not the run in the README's recording, which was made on 2026-12-23: its script sent one `act` command for each key, and its replies were not measured. The run of 2026-12-20 had `deskhawk limit Calculator` set, its first command used `--changes off` and the others `--changes Calculator`, so changes in other windows are not in its replies. The CI tasks ran with no limit and the default `--changes`.
+The CI job prints the first two lines on every run ([windows-tasks.ps1](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/windows-tasks.ps1)). The third was run from a script on the test machine on 2026-12-20. It is not the run in the README's recording, which was made on 2026-12-23: its script sent one `act` command for each key, and its replies were not measured. The run of 2026-12-20 had `deskhawk limit Calculator` set, its first command used `--changes off` and the others `--changes Calculator`, so changes in other windows are not in its replies. The CI tasks ran with no limit and the default `--changes`.
 
 In tokens these are estimates, because no tokenizer was run: at four bytes a token the three tasks come to about 820, 380 and 1,220 tokens, and at three bytes a token to about 1,090, 510 and 1,620. Replies are full of numbers and punctuation, so the higher figure may be the closer one.
 
-For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` visual tokens and lists a 1920×1080 image at 2,691 tokens on Claude 4.7 and later models ([source](https://platform.claude.com/docs/en/build-with-claude/vision), read 2026-12-20). Tools that work from screenshots often send a smaller image: by the same formula 1280×800 is `46 × 29` = 1,334 tokens. So the replies of each whole task above come to about what one screenshot costs: less than a full-HD one, and for the Calculator task about the same as a 1280×800 one. With the skill file counted (6,499 bytes, about 1,600 to 2,200 tokens, read once in a session), a session's first task comes to about as much as one such screenshot, or more. How many screenshots a screenshot-based agent would need for the same tasks was not measured, and no other tool was run, so none of this is a measured saving.
+For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` visual tokens and lists a 1920×1080 image at 2,691 tokens on Claude 4.7 and later models ([source](https://platform.claude.com/docs/en/build-with-claude/vision), read 2026-12-23). Tools that work from screenshots often send a smaller image: by the same formula 1280×800 is `46 × 29` = 1,334 tokens. So the replies of each whole task above come to about what one screenshot costs: less than a full-HD one, and for the Calculator task about the same as a 1280×800 one. With the skill file counted (6,499 bytes, about 1,600 to 2,200 tokens, read once in a session), the Calculator task comes to about 2,840 to 3,790 tokens, two to three times one 1280×800 screenshot. How many screenshots a screenshot-based agent would need for the same tasks was not measured, and no other tool was run, so none of this is a measured saving.
 
 ## Linux, on a virtual machine
 

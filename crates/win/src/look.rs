@@ -39,7 +39,7 @@ fn metric(index: SYSTEM_METRICS_INDEX) -> i32 {
 }
 
 /// The rectangle that spans every monitor.
-fn virtual_screen() -> Rect {
+pub fn virtual_screen() -> Rect {
     Rect::new(
         metric(SM_XVIRTUALSCREEN),
         metric(SM_YVIRTUALSCREEN),

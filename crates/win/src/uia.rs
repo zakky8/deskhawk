@@ -712,6 +712,27 @@ pub(crate) fn focused_is_password(uia: &Uia) -> Result<bool> {
     }
 }
 
+/// Is this element a password field now? Asks the app.
+///
+/// The system's own provider for a plain edit field keeps the answer it gave
+/// first for as long as the element is held (measured), so a control with a
+/// window of its own is asked again through a new element.
+pub(crate) fn is_password(uia: &Uia, element: &IUIAutomationElement) -> bool {
+    // SAFETY: valid interface pointers; the handle is only passed back.
+    unsafe {
+        let again = || {
+            let window = element.CurrentNativeWindowHandle()?;
+            if window.is_invalid() {
+                return Ok(false.into());
+            }
+            uia.automation
+                .ElementFromHandle(window)?
+                .CurrentIsPassword()
+        };
+        password_or_unknown(element.CurrentIsPassword()) || password_or_unknown(again())
+    }
+}
+
 /// The element that has keyboard focus.
 pub(crate) fn focused(uia: &Uia) -> Result<Mta<IUIAutomationElement>> {
     // SAFETY: valid interface pointers.
@@ -747,12 +768,12 @@ pub(crate) fn holds_focus(uia: &Uia, element: &IUIAutomationElement) -> Result<b
 
 /// All text of a field, asked from the app. `None` when it cannot be read, is
 /// longer than `most` UTF-16 units, or belongs to what may be a password.
-pub(crate) fn field_text(element: &IUIAutomationElement, most: usize) -> Option<String> {
+pub(crate) fn field_text(uia: &Uia, element: &IUIAutomationElement, most: usize) -> Option<String> {
+    if is_password(uia, element) {
+        return None;
+    }
     // SAFETY: a live element; the strings are owned here.
     let text = unsafe {
-        if password_or_unknown(element.CurrentIsPassword()) {
-            return None;
-        }
         let value = element
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .and_then(|p| p.CurrentValue())
@@ -783,6 +804,60 @@ mod tests {
     use super::*;
     use windows::core::BOOL;
     use windows::Win32::Foundation::E_FAIL;
+
+    /// The field is far from every screen, so nobody sees it.
+    #[test]
+    fn a_field_that_becomes_a_password_field_is_noticed_on_the_element_held() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        const EM_SETPASSWORDCHAR: u32 = 0xCC;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            // SAFETY: a window of this thread, which serves it until told to
+            // end; the system takes it away with the thread.
+            unsafe {
+                let field = CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    w!("Edit"),
+                    w!("a text"),
+                    WS_POPUP | WS_VISIBLE,
+                    27_000,
+                    27_000,
+                    80,
+                    20,
+                    None,
+                    None,
+                    None,
+                    None,
+                );
+                let thread = windows::Win32::System::Threading::GetCurrentThreadId();
+                tx.send((field.expect("a field").0 as usize, thread))
+                    .unwrap();
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&msg);
+                }
+            }
+        });
+        let (field, thread) = rx.recv().unwrap();
+        let engine = crate::engine::Engine::bare();
+        let read = move |uia: &Uia| {
+            let field = HWND(field as *mut core::ffi::c_void);
+            // SAFETY: the window lives until the end of the test.
+            unsafe {
+                let held = uia.automation.ElementFromHandle(field).unwrap();
+                let before = is_password(uia, &held);
+                SendMessageW(field, EM_SETPASSWORDCHAR, Some(WPARAM(42)), Some(LPARAM(0)));
+                Ok((before, is_password(uia, &held)))
+            }
+        };
+        let answers = engine.pool.run(std::time::Duration::from_secs(10), read);
+        // SAFETY: a message to the thread this test started.
+        unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.unwrap();
+        owner.join().unwrap();
+        assert_eq!(answers.unwrap(), (false, true));
+    }
 
     #[test]
     fn only_an_app_that_does_not_have_the_property_counts_as_one_without_a_shortcut() {

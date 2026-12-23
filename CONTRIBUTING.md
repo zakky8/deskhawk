@@ -2,7 +2,7 @@
 
 Thank you for helping. Two things are most useful right now:
 
-- **Testing on macOS and Linux.** CI runs each backend against a calculator app, but nobody has used them on their own desktop yet. The steps are in `crates/mac/TESTING.md` and `crates/linux/TESTING.md`.
+- **Testing on macOS and Linux.** CI runs each backend against a calculator app, but no person has reported using them on their own desktop yet. The steps are in `crates/mac/TESTING.md` and `crates/linux/TESTING.md`.
 - **Testing the voice pilot with your own API key.** It is built from the providers' documentation and has never talked to a live service. The steps are in `crates/pilot/TESTING.md`.
 
 Open a "Tested on my system" issue with what worked and what did not.
@@ -22,7 +22,7 @@ Some tests send real mouse and keyboard input to a small test window. They are m
 cargo test --workspace -- --ignored --test-threads=1
 ```
 
-Run them on a desktop you are not using for anything else at that moment. Those in `crates/win/tests/desktop.rs` need a part of the title of a Notepad window in `DESKHAWK_TEST_WINDOW` and fail without it; with `--no-fail-fast` before the first `--` the others run all the same.
+Run them on a desktop you are not using for anything else at that moment. Those in `crates/win/tests/desktop.rs` need a part of the title of a Notepad window in `DESKHAWK_TEST_WINDOW` and fail without it; with `--no-fail-fast` before the first `--` the others run all the same. The paste tests use your clipboard and put its old content back; they need plain text on it.
 
 On macOS and Linux, build and test as the `TESTING.md` of that backend says.
 

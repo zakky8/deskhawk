@@ -1,11 +1,13 @@
 //! DeskHawk for Linux: the [`Desktop`] backed by AT-SPI over D-Bus, with
 //! real input, the guard and `look` on X11.
 //!
-//! **Written without a Linux desktop.** It compiles for
-//! `x86_64-unknown-linux-gnu` and its pure modules are tested. Of `os/`, the
-//! parts that `docs/status.md` and section 12 of `TESTING.md` name have talked
-//! to a real accessibility bus and X server, on a virtual display. The rest of
-//! `TESTING.md` is the list of what a tester has to try.
+//! **Run on Linux only in CI and on a virtual display.** Jobs on hosted Ubuntu
+//! machines run the unit tests and drive one GTK calculator, on a virtual X11
+//! desktop and in a headless Wayland session. More of `os/` has talked to a
+//! real accessibility bus and X server on a virtual display: `docs/status.md`
+//! and section 12 of `TESTING.md` name those parts. No person has reported
+//! using it on their own desktop. The rest of `TESTING.md` is the list of what
+//! a tester has to try.
 //!
 //! How it fits together:
 //!

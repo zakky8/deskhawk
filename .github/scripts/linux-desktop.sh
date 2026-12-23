@@ -45,6 +45,21 @@ refused() { # refused WORD args...: the command must fail and its output hold WO
   if [ $code -eq 0 ] || ! echo "$out" | grep -q "$word"; then echo "NOT refused as expected"; fail=1; fi
 }
 box() { timeout 30 xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1; }
+closed() { # closed WINDOW: wait up to 3 seconds until that box is gone
+  for _ in $(seq 1 15); do xdotool getwindowname "$1" >/dev/null 2>&1 || return 0; sleep 0.2; done
+  return 1
+}
+press_yes() { # press_yes PID: a Yes is asked for twice, and counts after a second
+  for n in 1 2; do
+    win=$(box); [ -n "$win" ] || break
+    sleep 2
+    xdotool windowactivate --sync "$win" key alt+y
+    closed "$win" || { xdotool windowactivate --sync "$win" key Tab Return; closed "$win"; }
+    echo "pressed Yes in box $n ($win)"
+  done
+  sleep 3
+  if kill -0 "$1" 2>/dev/null; then echo "Yes could not be pressed"; pkill zenity; fail=1; fi
+}
 
 mousepad >/dev/null 2>&1 &
 sleep 6
@@ -57,7 +72,7 @@ px=$((ox + ow / 2)); py=$((oy + oh / 2))
 echo "a point in the second app: $px,$py"
 
 step limit galculator | tee limit.txt
-grep -q '^limit: galculator' limit.txt || { echo "the limit was not set"; fail=1; }
+grep -q '^limit: "galculator"' limit.txt || { echo "the limit was not set"; fail=1; }
 step windows | tee w3.txt
 grep -q 'outside the limit' w3.txt || { echo "no count of windows outside the limit"; fail=1; }
 refused out_of_scope see --window Mousepad
@@ -76,14 +91,13 @@ if [ -n "$win" ]; then
   xdotool windowactivate --sync "$win" key Escape
   wait $pid; code=$?; cat off1.txt; echo "[exit $code]"
   { [ $code -eq 1 ] && grep -q 'the limit is unchanged' off1.txt; } || { echo "No did not keep the limit"; fail=1; }
-  step limit | tee l2.txt; grep -q '^limit: galculator' l2.txt || { echo "the limit changed after No"; fail=1; }
+  step limit | tee l2.txt; grep -q '^limit: "galculator"' l2.txt || { echo "the limit changed after No"; fail=1; }
 
+  # After a No the question is not put again for 30 seconds.
+  refused 'not asked again yet' limit --off
+  sleep 31
   "$D" limit --off > off2.txt 2>&1 & pid=$!
-  win=$(box)
-  [ -n "$win" ] && xdotool windowactivate --sync "$win" key alt+y
-  sleep 3
-  if kill -0 $pid 2>/dev/null; then win=$(box); [ -n "$win" ] && xdotool windowactivate --sync "$win" key Tab Return; sleep 3; fi
-  if kill -0 $pid 2>/dev/null; then echo "Yes could not be pressed"; pkill zenity; fail=1; fi
+  press_yes $pid
   wait $pid; code=$?; cat off2.txt; echo "[exit $code]"
   { [ $code -eq 0 ] && grep -q '^no limit' off2.txt; } || { echo "Yes did not remove the limit"; fail=1; }
   step windows | tee w4.txt; grep -qi mousepad w4.txt || { echo "the second app is still hidden"; fail=1; }
@@ -110,7 +124,7 @@ grep -q 'stop_key' st0.txt || { echo "the stop key is not active"; fail=1; }
 xdotool key ctrl+alt+shift+x
 sleep 2
 step status | tee st1.txt
-grep -q 'stopped' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
+grep -q '^stopped:' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
 refused stopped act invoke "$seven"
 
 "$D" resume > r1.txt 2>&1 & pid=$!
@@ -119,12 +133,9 @@ if [ -n "$win" ]; then
   xdotool windowactivate --sync "$win" key Escape
   wait $pid; cat r1.txt
   grep -q 'still stopped' r1.txt || { echo "No did not keep the stop"; fail=1; }
+  sleep 31
   "$D" resume > r2.txt 2>&1 & pid=$!
-  win=$(box)
-  [ -n "$win" ] && xdotool windowactivate --sync "$win" key alt+y
-  sleep 3
-  if kill -0 $pid 2>/dev/null; then win=$(box); [ -n "$win" ] && xdotool windowactivate --sync "$win" key Tab Return; sleep 3; fi
-  if kill -0 $pid 2>/dev/null; then echo "Yes could not be pressed"; pkill zenity; fail=1; fi
+  press_yes $pid
   wait $pid; cat r2.txt
   grep -q '^resumed' r2.txt || { echo "Yes did not lift the stop"; fail=1; }
   step see --window galculator --max 120 | tee see.txt

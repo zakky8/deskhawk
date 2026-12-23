@@ -1,6 +1,6 @@
 [package]
 name = "deskhawk-overlay"
-description = "DeskHawk on screen: the tool's own pointer, a status pill and an input bar, in click-through windows that are left out of screen capture."
+description = "DeskHawk on screen: a badge, the tool's own pointer, outlines, key caps and a tray icon, in click-through windows that are left out of screen capture."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,28 @@ repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+deskhawk-core = { workspace = true }
+png = { workspace = true }
+
+[build-dependencies]
+serde_json = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

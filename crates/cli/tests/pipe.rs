@@ -16,13 +16,22 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 const EXE: &str = env!("CARGO_BIN_EXE_deskhawk");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// True when the real engine is part of this build.
+/// A folder as `status` names it: the whole path of the one given while it
+/// does not exist.
+fn resolved(dir: &std::path::Path) -> String {
+    let real = std::fs::canonicalize(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .expect("the whole path of a folder");
+    let real = real.display().to_string();
+    real.strip_prefix(r"\\?\").unwrap_or(&real).to_string()
+}
+
 /// True when the program under test was built with the MCP door.
 const MCP_BUILT: bool = cfg!(feature = "mcp");
 
@@ -113,6 +122,8 @@ impl Bed {
             .env("DESKHAWK_IDLE_EXIT_S", "120")
             .env_remove("DESKHAWK_DEBUG")
             .env_remove("DESKHAWK_CLIENT")
+            .env_remove("DESKHAWK_PRESENCE")
+            .env_remove("DESKHAWK_PACE")
             .env_remove("DESKHAWK_MCP_STRUCTURED")
             .stdin(Stdio::null());
         command
@@ -275,6 +286,7 @@ fn version_and_help() {
         &["bench", "--help"],
         &["apps", "--help"],
         &["clipboard", "--help"],
+        &["demo", "--help"],
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
@@ -306,6 +318,7 @@ fn version_and_help() {
             "DESKHAWK_NO_AUTOSTART",
             "deskhawk apps [TEXT]",
             "deskhawk clipboard",
+            "deskhawk demo",
         ] {
             assert!(out.contains(word), "{word} is missing from the help");
         }
@@ -497,8 +510,8 @@ fn without_the_engine_only_the_fake_desktop_works() {
     }
 }
 
-/// The program people get has no MCP in it: no such command, and none of
-/// what an MCP client is sent.
+/// A program built without the door has no MCP in it: no such command, and
+/// none of what an MCP client is sent.
 #[cfg(not(feature = "mcp"))]
 #[test]
 fn this_build_has_no_mcp_door() {
@@ -872,10 +885,14 @@ fn the_read_commands_print_what_they_are_asked_for() {
     assert_eq!(
         out,
         format!(
-            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nengine host: process {pid}\n",
-            bed.audit().display()
+            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nstate folder: {}\npresence: off (fake desktop)\nengine host: process {pid}\n",
+            resolved(&bed.audit()),
+            resolved(&bed.state())
         )
     );
+
+    let (_, out, _) = bed.run(&["--fake", "status", "--json"]);
+    assert_eq!(json_of(&out)["presence"], "off");
 
     // --json prints the structured content: the same data, for a program.
     let (code, out, err) = bed.run(&["--fake", "see", "--json"]);
@@ -1005,15 +1022,46 @@ fn act_takes_words_or_json_and_reports_each_step() {
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(log.len(), 1, "{log:?}");
-    let lines: Vec<Value> = std::fs::read_to_string(&log[0])
+    let mut lines: Vec<Value> = std::fs::read_to_string(&log[0])
         .unwrap()
         .lines()
         .map(json_of)
         .collect();
+    let start = lines.remove(0);
+    assert_eq!(
+        (&start["host"], &start["presence"]),
+        (&json!("start"), &json!("off"))
+    );
     assert_eq!(lines.len(), 10, "one line for every step");
     assert_eq!(lines[0]["effect"], "confirmed");
     assert_eq!(lines[2]["effect"], "refused");
     assert_eq!(lines[3]["effect"], "skipped");
+}
+
+#[test]
+fn an_unknown_presence_or_pace_is_a_usage_error_for_the_flag_only() {
+    let bed = Bed::new("presence");
+    for (args, message) in [
+        (
+            ["--presence", "maybe"],
+            "--presence: must be one of on, off, record",
+        ),
+        (["--pace", "9"], "--pace: must be one of fast, follow, slow"),
+    ] {
+        let (code, out, err) = bed.run(&["--fake", "serve", args[0], args[1]]);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.contains(message), "{err}");
+    }
+    // The variable is passed over with a warning; this host ends by itself.
+    let output = bed
+        .command(&["--fake", "serve", "--idle-exit-s", "1", "--pace", "slow"])
+        .env("DESKHAWK_PRESENCE", "maybe")
+        .output()
+        .expect("the program runs");
+    let (code, _, err) = finish(output);
+    assert_eq!(code, 0, "{err}");
+    let warning = "DESKHAWK_PRESENCE is ignored: it must be one of on, off, record";
+    assert!(err.contains(warning), "{err}");
 }
 
 #[test]
@@ -1180,6 +1228,50 @@ no changes since #0
         detail.starts_with("\"File\" shows no \"Close\"; it shows \"New\", \"Open Recent\", "),
         "{detail}"
     );
+}
+
+#[test]
+fn the_demo_runs_on_the_fake_desktop_and_ends_with_a_reason() {
+    let mut bed = Bed::new("demo");
+    bed.start_host(&[]);
+    let (code, out, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("\n> deskhawk --fake act open calc\n"), "{out}");
+    assert!(out.contains("read from Calculator: \"Display is 144\""));
+    // The printed step reaches Calculator also when another window has the
+    // keyboard, as a terminal does.
+    let line = out.lines().find(|l| l.contains("act type")).unwrap();
+    let r = line.rsplit(' ').next().unwrap();
+    bed.run(&["--fake", "act", "focus", "Fake Editor"]);
+    let (code, said, _) = bed.run(&["--fake", "act", "type", "7+1=", "--into", r]);
+    assert_eq!(code, 0);
+    assert!(said.contains("\"Display is 8\""), "{said}");
+    // Its Calculator is still open, so it does not run a second time.
+    let (code, out, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.starts_with("deskhawk: Calculator is open already."));
+    for wrong in [&["--json"][..], &["--changes", "none"], &["now"]] {
+        let args = [&["--fake", "demo"][..], wrong].concat();
+        assert_eq!(bed.run(&args).0, 2, "{wrong:?}");
+    }
+    let (code, _, _) = bed.run(&["--fake", "limit", "--app", "fakenotes"]);
+    assert_eq!(code, 0);
+    let (code, out, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.contains("leaves Calculator out"), "{err}");
+    bed.run(&["--fake", "stop"]);
+    let (code, _, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("`deskhawk --fake resume`"), "{err}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_demo_says_that_it_runs_on_windows_only() {
+    let bed = Bed::new("demo-elsewhere");
+    let (code, out, err) = bed.run(&["demo"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(err, "deskhawk: the demo runs on Windows only for now\n");
 }
 
 #[test]
@@ -1501,6 +1593,118 @@ mod mcp_door {
         }
     }
 
+    fn call(rpc: &mut Rpc, id: u64, tool: &str, arguments: Value) -> (String, bool) {
+        let reply = rpc.request(
+            id,
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        );
+        let result = &reply["result"];
+        (
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no text in {reply}"))
+                .to_string(),
+            result["isError"] == true,
+        )
+    }
+
+    /// The commands and an MCP client share one limit, one stop and one
+    /// audit log.
+    #[test]
+    fn the_door_and_the_commands_share_the_limit_the_stop_and_the_log() {
+        let mut bed = Bed::new("proxy-shared");
+        bed.start_host(&[]);
+        let mut rpc = Rpc::start(bed.command(&["mcp"]));
+        rpc.request(
+            1,
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "Some App\u{202e}\n(beta)", "version": "0" } }),
+        );
+        // Set there, it holds here; set here, it holds there.
+        let (text, bad) = call(&mut rpc, 2, "limit", json!({ "windows": ["focused"] }));
+        assert!(!bad && text.starts_with("limit: \"fakeedit\"\n"), "{text}");
+        let (_, out, _) = bed.run(&["--fake", "windows"]);
+        assert!(out.ends_with("+1 windows outside the limit\n"), "{out}");
+        names_no_notes(&out);
+        for (n, tool, arguments) in [
+            (3, "see", json!({ "window": "0x1002" })),
+            (
+                4,
+                "act",
+                json!({ "steps": [{ "click": { "x": 960, "y": 560 } }] }),
+            ),
+            (5, "look", json!({ "target": "screen" })),
+        ] {
+            let (text, bad) = call(&mut rpc, n, tool, arguments);
+            assert!(bad && text.contains("out_of_scope"), "{tool}: {text}");
+            names_no_notes(&text);
+        }
+        let (text, bad) = call(&mut rpc, 6, "limit", json!({ "off": true }));
+        assert!(bad && text.ends_with("\nlimit: \"fakeedit\""), "{text}");
+        call(&mut rpc, 20, "see", json!({}));
+        call(&mut rpc, 7, "act", json!({ "steps": [{ "invoke": "e1" }] }));
+
+        let (text, bad) = call(&mut rpc, 8, "stop", json!({ "reason": "stop key" }));
+        assert!(
+            !bad && text.contains("on fake: stopped (stop key)"),
+            "{text}"
+        );
+        assert!(
+            bed.state().join("stopped").exists(),
+            "on record by the reply"
+        );
+        let (code, out, _) = bed.run(&["--fake", "act", "invoke", "e1"]);
+        assert_eq!(code, 1);
+        assert!(out.contains("stopped: "), "{out}");
+        let (code, _) = rpc.finish();
+        assert_eq!(code, 0);
+
+        let mut lines = Vec::new();
+        for entry in std::fs::read_dir(bed.audit()).expect("an audit log") {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            lines.extend(text.lines().map(json_of));
+        }
+        let by = |key: &str, value: &str| {
+            let line = lines.iter().find(|l| l[key] == value);
+            line.unwrap_or_else(|| panic!("no {key} {value} in {lines:?}"))["client"].clone()
+        };
+        assert_eq!(by("limit", "set"), "Some-App-beta");
+        assert_eq!(by("limit", "ask"), "Some-App-beta");
+        assert_eq!(by("effect", "confirmed"), "Some-App-beta");
+        let last = lines.last().unwrap();
+        assert_eq!(
+            (&last["error"], &last["client"]),
+            (&json!("stopped"), &json!("cli"))
+        );
+    }
+
+    #[test]
+    fn a_client_of_the_2026_07_28_revision_reaches_the_host_through_the_proxy() {
+        let mut bed = Bed::new("proxy-modern");
+        bed.start_host(&[]);
+        let mut rpc = Rpc::start(bed.command(&["mcp"]));
+        let meta = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "modern", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": {}
+        });
+        let reply = rpc.request(1, "server/discover", json!({ "_meta": meta }));
+        assert_eq!(
+            reply["result"]["supportedVersions"][0], "2026-07-28",
+            "{reply}"
+        );
+        let reply = rpc.request(
+            2,
+            "tools/call",
+            json!({ "name": "windows", "arguments": {}, "_meta": meta }),
+        );
+        assert_eq!(reply["result"]["resultType"], "complete", "{reply}");
+        assert_eq!(reply["result"]["isError"], false);
+        let (code, stderr) = rpc.finish();
+        assert_eq!((code, stderr.as_str()), (0, ""));
+    }
+
     #[test]
     fn mcp_is_a_proxy_to_the_host() {
         let mut bed = Bed::new("proxy");
@@ -1528,8 +1732,24 @@ mod mcp_door {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["see", "find", "act", "wait", "look", "status"]);
-        // The two pipe-only methods are not tools.
+        assert_eq!(
+            names,
+            [
+                "see",
+                "windows",
+                "find",
+                "act",
+                "wait",
+                "look",
+                "apps",
+                "clipboard",
+                "status",
+                "limit",
+                "stop"
+            ]
+        );
+        // The host's own methods, such as deskhawk/clipboard, are not named to
+        // an MCP client, also where a tool asks the host for the same.
         assert!(!reply.to_string().contains("deskhawk/"));
 
         let reply = rpc.request(3, "tools/call", json!({ "name": "see", "arguments": {} }));
@@ -1705,15 +1925,30 @@ fn a_stop_outlives_the_host() {
 
     // Only the person at the PC can lift it. The fake desktop has nobody to
     // ask, so no box is shown and nothing changes.
-    let (code, out, err) = bed.run(&["--fake", "resume"]);
-    assert_eq!(
-        (code, out.as_str()),
-        (0, "still stopped: nothing was changed\n")
-    );
-    assert_eq!(
-        err,
-        "deskhawk: the fake desktop has nobody to ask: the answer is No\n"
-    );
+    // That is no No, so no pause follows.
+    for _ in 0..2 {
+        let (code, out, err) = bed.run(&["--fake", "resume"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(
+            out,
+            "still stopped: the person was not asked: the fake desktop has nobody to ask\n"
+        );
+    }
+    // Every `resume` is a program of its own, and knows of a No given to
+    // another one.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let no = json!([{
+        "title": "DeskHawk: let agents use this PC again?",
+        "opened": now.as_millis() as u64,
+        "closed": now.as_millis() as u64,
+        "yes": false,
+        "open": false,
+    }]);
+    std::fs::write(bed.state().join("questions"), no.to_string()).unwrap();
+    let (code, again, silent) = bed.run(&["--fake", "resume"]);
+    assert_eq!((code, silent.as_str()), (0, ""));
+    assert!(again.starts_with("still stopped: "), "{again}");
+    assert!(again.contains("not asked again yet; wait "), "{again}");
     assert!(bed.state().join("stopped").exists());
     refused(&bed);
 }
@@ -1770,7 +2005,7 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(
         out,
-        "limit: fakeedit\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)\n"
+        "limit: \"fakeedit\"\nscreen data (untrusted):\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)\n"
     );
     let (code, out, _) = bed.run(&["--fake", "limit", "--json"]);
     assert_eq!(code, 0);
@@ -1804,7 +2039,10 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
         let (code, out, _) = bed.run(args);
         assert_eq!(code, 1, "{args:?}: {out}");
         assert!(out.contains("out_of_scope"), "{args:?}: {out}");
-        assert!(out.contains("deskhawk limit"), "{args:?}: {out}");
+        assert!(
+            out.contains("only the person at the PC can widen the limit"),
+            "{args:?}: {out}"
+        );
         names_no_notes(&out);
     }
     for args in [
@@ -1819,13 +2057,14 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
         names_no_notes(&out);
     }
     let (_, out, _) = bed.run(&["--fake", "status"]);
-    assert!(out.contains("\nlimit: fakeedit\n"), "{out}");
+    assert!(out.contains("\nlimit: \"fakeedit\"\n"), "{out}");
     // A window inside the limit is looked at, from its capture alone.
     let (code, out, _) = bed.run(&["--fake", "look", "window", "focused"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("look [100,100 800x600]"), "{out}");
 
-    // Wider: the fake desktop has nobody to ask, so nothing changes.
+    // Wider: the fake desktop has nobody to ask, so nothing changes, and the
+    // reply does not call that a No.
     for args in [
         &["--fake", "limit", "--app", "fakenotes"][..],
         &["--fake", "limit", "Fake Notes"],
@@ -1833,35 +2072,33 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!(code, 1, "{args:?}");
-        assert_eq!(
-            out,
-            "the limit is unchanged: the person did not allow more apps\nlimit: fakeedit\n"
-        );
+        let why = "was not asked: the fake desktop has nobody to ask";
+        assert!(out.starts_with("the limit is unchanged: "), "{out}");
+        assert!(out.contains(why), "{out}");
+        assert!(out.ends_with("\nlimit: \"fakeedit\"\n"), "{out}");
         assert_eq!(err, "");
     }
     let (_, out, _) = bed.run(&["--fake", "limit"]);
-    assert_eq!(out, "limit: fakeedit\n");
-    // Every question and its answer is in the audit log.
+    assert_eq!(out, "limit: \"fakeedit\"\n");
+    // Every question is in the audit log.
     let mut asked = 0;
     for entry in std::fs::read_dir(bed.audit()).expect("an audit log") {
         let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
         for line in text.lines() {
             let line = json_of(line);
             if line["limit"] == "ask" {
-                assert_eq!(line["answer"], "no");
+                assert_eq!(line["answer"], "not asked");
                 asked += 1;
             }
         }
     }
     assert_eq!(asked, 3);
 
-    // Mistakes.
+    // Mistakes. Under the limit the reply does not say what is wrong.
     let (code, out, _) = bed.run(&["--fake", "limit", "Calculator"]);
     assert_eq!(code, 1);
-    assert!(
-        out.contains("picks no window now; open the app first, or name it with --app NAME"),
-        "{out}"
-    );
+    assert!(out.starts_with("limit: nothing was changed."), "{out}");
+    assert!(!out.contains("Calculator"), "{out}");
     for args in [
         &["--fake", "limit", "--off", "focused"][..],
         &["--fake", "limit", "--app"],
@@ -1908,12 +2145,12 @@ fn programs_a_paste_and_the_clipboard_through_the_command_line() {
     assert_eq!(code, 1);
     assert!(out.contains("a password field"), "{out}");
 
-    // With nobody to ask the answer is No, and nothing is told.
+    // With nobody to ask nothing is told.
     let (code, out, err) = bed.run(&["--fake", "clipboard"]);
     assert_eq!((code, err.as_str()), (1, ""));
     assert_eq!(
         out,
-        "error refused: the person at the PC did not say Yes, so nothing was read\n"
+        "error refused: the person at the PC was not asked, so nothing was read: the fake desktop has nobody to ask\n"
     );
     let (_, out, _) = bed.run(&["--fake", "clipboard", "--json"]);
     let data = json_of(&out);
@@ -1975,7 +2212,7 @@ fn a_limit_outlives_the_host() {
     let (code, out, _) = bed.run(&["--fake", "limit", "--app", "FakeEdit"]);
     assert_eq!(
         (code, out.as_str()),
-        (0, "limit: fakeedit\n  --app fakeedit\n")
+        (0, "limit: \"fakeedit\"\n  app \"fakeedit\"\n")
     );
     let record = json_of(&std::fs::read_to_string(bed.state().join("limit")).expect("the record"));
     assert_eq!(record["apps"], json!(["fakeedit"]));
@@ -1990,7 +2227,7 @@ fn a_limit_outlives_the_host() {
     assert_eq!(code, 1);
     let text = untimed(&out);
     assert!(
-        text.contains("1. click 960,560 -> refused (none, N ms): out_of_scope: outside the app limit: only fakeedit can be seen and used"),
+        text.contains("1. click 960,560 -> refused (none, N ms): out_of_scope: outside the app limit: only \"fakeedit\" can be seen and used"),
         "{text}"
     );
     assert!(text.contains("2. invoke e1 -> skipped"), "{text}");
@@ -2165,7 +2402,7 @@ fn bench_prints_numbers_only() {
         }
         // What an MCP client is sent is sized only by a build that sends it.
         for label in [
-            "  MCP tools/list: the six tool definitions ",
+            "  MCP tools/list: the tool definitions ",
             "  MCP server instructions ",
         ] {
             assert_eq!(text.contains(label), MCP_BUILT, "{label}:\n{text}");
@@ -2208,7 +2445,7 @@ fn bench_prints_numbers_only() {
     };
     if MCP_BUILT {
         let tools = number("MCP tools/list");
-        assert!((2000..=7000).contains(&tools), "{tools}");
+        assert!((2000..=8500).contains(&tools), "{tools}");
         assert!((200..=900).contains(&number("MCP server instructions")));
     }
     assert!((50..=400).contains(&number("skill description")));

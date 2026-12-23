@@ -13,8 +13,8 @@
 use std::collections::HashSet;
 
 use deskhawk_core::closing;
-use deskhawk_core::menu::{shown_items, Menus};
-use deskhawk_core::{Element, Error, ErrorCode, Result, WindowInfo};
+use deskhawk_core::menu::{shown_items, verdict, Menus, Pressed, View};
+use deskhawk_core::{Effect, Element, Error, ErrorCode, Result, WindowInfo};
 use deskhawk_scene::rank::match_rank;
 
 /// The elements of one window, as they were read last.
@@ -147,6 +147,72 @@ pub(crate) fn rank(item: &Element, name: &str) -> Option<u8> {
     whole.into_iter().chain(bare).min()
 }
 
+/// The number of the command behind an item of a classic menu, which UI
+/// Automation gives it as its id: "305" as seen on Windows 11, "Item 305" as
+/// other versions are known to write it.
+pub(crate) fn command(item: &Element) -> Option<u32> {
+    let number = item.aid.strip_prefix("Item ").unwrap_or(&item.aid);
+    number.parse().ok()
+}
+
+/// Is this the text of a classic menu item with this name? The text has a `&`
+/// before the letter that is underlined and can have the shortcut behind a
+/// tab, and the name can have both or neither.
+pub(crate) fn fits_text(name: &str, text: &str) -> bool {
+    let bare = |s: &str| {
+        let before = s.split('\t').next().unwrap_or_default();
+        before.replace('&', "").trim().to_string()
+    };
+    let name = bare(name);
+    !name.is_empty() && name == bare(text)
+}
+
+/// Put the check mark that the system keeps for a classic menu on an item.
+/// UI Automation tells nothing of such a mark. Of an item without one it
+/// cannot be said whether it ever shows one, so nothing is put on that. What
+/// UI Automation does tell stays.
+fn put_mark(item: &mut Element, marked: Option<bool>) {
+    let told = is(item, "checked") || is(item, "unchecked");
+    if marked == Some(true) && !told {
+        item.states.push("checked".to_string());
+    }
+}
+
+/// The same for what there is to see after the press. The item went with its
+/// menu then, and the system still tells of its mark.
+fn put_mark_after(elements: &mut Vec<Element>, item: &Element, marked: Option<bool>) {
+    if marked.is_none() {
+        return;
+    }
+    let same = |e: &&mut Element| (&e.r, &e.name) == (&item.r, &item.name);
+    if let Some(there) = elements.iter_mut().find(same) {
+        return put_mark(there, marked);
+    }
+    let mut gone = item.clone();
+    gone.states.retain(|s| s != "checked");
+    put_mark(&mut gone, marked);
+    elements.push(gone);
+}
+
+/// What came of a press, with the check mark that the system kept for the item
+/// right before it (`was`) and keeps for it now (`is`) seen as if the window
+/// told of it. Without a certain mark before the press, the one after it tells
+/// of no change, so it is left out. See [`verdict`].
+pub(crate) fn came_of_it(
+    window: &WindowInfo,
+    mut pressed: Pressed,
+    closed: &View,
+    mut after: View,
+    (was, is): (Option<bool>, Option<bool>),
+    on_screen: impl FnOnce() -> Result<Vec<WindowInfo>>,
+) -> (Effect, String) {
+    put_mark(&mut pressed.item, was);
+    if let Some(elements) = &mut after.elements {
+        put_mark_after(elements, &pressed.item, was.and(is));
+    }
+    verdict(window, &pressed, closed, &after, on_screen)
+}
+
 /// The refusal of an item that would close the window or end its program.
 /// `shortcuts` is what the app said when it was asked for those of the item.
 /// It can be the shortcut alone that tells such an item, so one whose
@@ -209,7 +275,6 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
-    use deskhawk_core::menu::View;
     use deskhawk_core::Rect;
 
     /// "e1 menuitem File" at a depth.
@@ -440,6 +505,100 @@ mod tests {
             assert!(text.contains("could not be told"), "{text}");
             assert!(text.contains("it went wrong"), "{text}");
         }
+    }
+
+    #[test]
+    fn the_mark_that_the_system_keeps_is_seen_after_the_menu_closed() {
+        let item = Element {
+            aid: "305".into(),
+            ..el(3, "e7 menuitem Status bar")
+        };
+        assert_eq!(command(&item), Some(305));
+        let older = Element {
+            aid: "Item 305".into(),
+            ..item.clone()
+        };
+        assert_eq!(command(&older), Some(305));
+        assert_eq!(command(&el(3, "e7 menuitem 305")), None);
+
+        let view = |elements: Vec<Element>| View {
+            elements: Some(elements),
+            partial: false,
+            windows: Some(vec![window()]),
+        };
+        let press_of = |item: &Element, was: Option<bool>, is: Option<bool>| {
+            let pressed = Pressed {
+                item: item.clone(),
+                asked: "Status bar".into(),
+                before: view(plain()),
+                still_running: false,
+                error: None,
+                left_open: "",
+            };
+            let seen = || Ok(vec![window()]);
+            let (closed, after) = (view(plain()), view(plain()));
+            came_of_it(&window(), pressed, &closed, after, (was, is), seen)
+        };
+        let press = |was, is| press_of(&item, was, is);
+        let (effect, said) = press(Some(false), Some(true));
+        assert_eq!(
+            (effect, said.as_str()),
+            (Effect::Confirmed, "the item is checked now")
+        );
+        let (effect, said) = press(Some(true), Some(false));
+        assert_eq!(
+            (effect, said.as_str()),
+            (Effect::Confirmed, "the item is no longer checked")
+        );
+        // It has the mark it had: the program may set it later.
+        assert_eq!(press(Some(true), Some(true)).0, Effect::Unverified);
+        // Without a mark before and after it may be one that never has any.
+        assert_eq!(press(Some(false), Some(false)).0, Effect::NoChange);
+        // What it had before is not certain, so it may be the mark it had.
+        let (effect, said) = press(None, Some(true));
+        assert_eq!(effect, Effect::NoChange, "{said}");
+        // Not a classic menu: the system keeps nothing.
+        assert_eq!(press(None, None).0, Effect::NoChange);
+        // UI Automation told of a mark, and the item went with its menu: of
+        // the mark now nobody tells.
+        let told = Element {
+            states: vec!["checked".into()],
+            ..item.clone()
+        };
+        let (effect, said) = press_of(&told, None, None);
+        assert_eq!(effect, Effect::Unverified, "{said}");
+    }
+
+    #[test]
+    fn the_text_of_a_menu_fits_the_name_without_its_letter_and_shortcut() {
+        for (name, text) in [
+            ("Save", "&Save\tCtrl+S"),
+            ("Save\tCtrl+S", "&Save\tCtrl+S"),
+            ("Save", "Save"),
+            ("Find & Replace", "&Find && Replace"),
+        ] {
+            assert!(fits_text(name, text), "{name} {text}");
+        }
+        for (name, text) in [
+            ("Save", "Save &As..."),
+            ("Save", "&Close"),
+            ("Save", ""),
+            ("", ""),
+            ("&", "&"),
+        ] {
+            assert!(!fits_text(name, text), "{name} {text}");
+        }
+    }
+
+    #[test]
+    fn a_mark_that_ui_automation_tells_stays() {
+        let mut item = el(3, "e7 menuitem Status bar");
+        item.states.push("unchecked".into());
+        put_mark(&mut item, Some(true));
+        assert_eq!(item.states, ["unchecked"]);
+        let mut all = vec![item.clone()];
+        put_mark_after(&mut all, &item, Some(true));
+        assert_eq!((all.len(), &all[0].states), (1, &item.states));
     }
 
     #[test]

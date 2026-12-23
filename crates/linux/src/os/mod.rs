@@ -2,10 +2,12 @@
 //! reading, events and accessibility actions; X11 for the window manager's
 //! view of windows, real input, the guard and the screen.
 //!
-//! **Written without a Linux desktop.** Everything in this folder compiles
-//! for Linux. Only the parts that section 12 of `TESTING.md` names have
-//! talked to a real accessibility bus and X server, on a virtual display.
-//! The rest of that file lists what to try.
+//! **Run on Linux only in CI and on a virtual display.** Everything in this
+//! folder compiles for Linux. What the desktop jobs of CI cover, and the parts
+//! that section 12 of `TESTING.md` names, have talked to a real accessibility
+//! bus and X server, on hosted Ubuntu machines and on a virtual display. No
+//! person has reported using it on their own desktop. The rest of that file
+//! lists what to try.
 //!
 //! What a session allows:
 //!
@@ -971,6 +973,10 @@ impl System for LinuxSystem {
 
     fn choose(&self, item: &Handle, now: &dyn Fn() -> Result<()>) -> Result<()> {
         self.choose_item(item, now)
+    }
+
+    fn shows(&self, item: &Handle) -> Result<bool> {
+        Ok(self.states(item)? & STATE_SHOWING != 0)
     }
 
     fn menu_key(&self, keys: &[Key], now: &dyn Fn() -> Result<()>) -> Result<()> {

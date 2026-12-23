@@ -8,6 +8,11 @@
 //! around it; when both folders hold one, only what both allow is allowed. A
 //! limit file that cannot be read or understood allows nothing.
 //!
+//! On Windows a limit that a version up to 0.1.6 left in the folder it used
+//! (see [`crate::state::old_dir`]) still counts as a third record. No new
+//! limit is written there: a wider one that the person allowed is written over
+//! the record that is there, and `--off` removes it.
+//!
 //! [`Limited`] stands between the engine and every door of the host (the
 //! tools, and the engine's own door), so no option a client sends can widen
 //! what it reaches. A narrower limit needs nobody's approval. Any other
@@ -19,7 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
@@ -29,15 +34,22 @@ use std::time::{Duration, Instant, SystemTime};
 use deskhawk_core::menu;
 use deskhawk_core::place::{fits_in_call, Display};
 use deskhawk_core::{
-    drag_echo, listed_owners, program_named, Bounds, Change, ChangeKind, Desktop, Effect,
-    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton, Program,
-    Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepResult, Target,
-    WaitResult, WaitUntil, WindowInfo, WindowSel, MAX_STEPS, MAX_WAIT_MS,
+    drag_echo, listed_owners, program_called, program_named, Bounds, Change, ChangeKind, Desktop,
+    Effect, ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton,
+    Program, Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice,
+    StepResult, StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel,
+    MAX_STEPS, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
 
 use crate::audit::{Audit, Utc};
-use crate::format::{hex_id, plain, quote};
+use crate::clipboard::Waits;
+use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
+use crate::marks::is_mark;
+use crate::presence::{open_goes_on, unseen};
+use crate::question::{person_is_free, Answer, NotAsked, Pace};
+use crate::server::Caller;
+use crate::tools::NOTICE;
 
 /// The file in the state folder that holds the limit.
 pub const LIMIT_FILE: &str = "limit";
@@ -47,8 +59,30 @@ pub const QUESTION_TITLE: &str = "DeskHawk: let agents use more apps?";
 const RELOAD: Duration = Duration::from_millis(250);
 /// How often a wait under a limit looks again.
 const POLL: Duration = Duration::from_millis(50);
+/// How often a `wait_for` step under a limit looks for a stop.
+const STOP_LOOK_MS: u64 = 500;
 /// Longest app name taken, in characters.
 const MAX_APP_CHARS: usize = 64;
+/// Most apps one request may put into a limit.
+pub(crate) const MAX_APPS: usize = 32;
+/// Most apps one question may add, so the box shows every one of them.
+const MAX_ADDED: usize = 10;
+/// Combining marks taken in a row. More of them draw over the lines around.
+const MAX_MARKS: usize = 2;
+/// The question must fit a screen of 1366 by 768 at 100% and one of 1920 by
+/// 1080 at 150%, buttons included. The second has less room: its taskbar (72),
+/// the title bar, the margins and the row of buttons leave 834 pixels, which
+/// are 33 lines of 9 point Segoe UI. Three are for how to answer.
+const QUESTION_LINES: usize = 30;
+/// The width its lines are taken to have, in pixels at 100%. The box can be
+/// wider on both screens; less only makes the count higher.
+const QUESTION_WIDTH: usize = 700;
+/// Names shown from a list that may be shortened, on at most two lines.
+const FEW: usize = 5;
+/// The one answer, while a limit is set, to a request whose windows cannot
+/// all be used. It is the same whatever the reason, so that it tells nothing
+/// about windows outside the limit.
+const NOT_ALL_USABLE: &str = "limit: nothing was changed. Not all the windows asked for can be used, and while an app limit is set the reply does not say which or why. Give the names of the apps instead (apps, or --app in a terminal)";
 /// Refs remembered before those of closed windows are dropped.
 const MAX_REFS: usize = 200_000;
 /// Why no step runs while a question box is open, this one or another.
@@ -70,6 +104,10 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// How far a wait for quiet has got: quiet since when, and the last change
+/// it has looked at.
+pub type QuietSoFar = std::cell::Cell<Option<(Instant, u64)>>;
+
 /// What the limit allows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Allowed {
@@ -82,10 +120,11 @@ pub enum Allowed {
     Unreadable(String),
 }
 
-/// The apps as one line: `calculatorapp, notepad`.
+/// The apps as one line: `"calculatorapp", "notepad"`. A program chooses its
+/// own name, so the quotes keep it apart from the words around it.
 fn names<'a>(apps: impl IntoIterator<Item = &'a String>) -> String {
     apps.into_iter()
-        .map(|a| plain(a, 40))
+        .map(|a| format!("\"{}\"", plain(a, 40)))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -142,9 +181,7 @@ impl Allowed {
                 plain(why, 200)
             ),
         };
-        format!(
-            "outside the app limit: {what}; only the person at the PC can change the limit, with `deskhawk limit`"
-        )
+        format!("outside the app limit: {what}; only the person at the PC can widen the limit")
     }
 
     /// The limit in JSON: `null`, the list of apps, or an empty list and the
@@ -168,15 +205,27 @@ fn as_kept(name: &str) -> String {
 }
 
 /// An app name as a limit holds it: trimmed and lower case (`notepad`,
-/// `calculatorapp`). A name with a folder in it is refused, and so are the
-/// programs that show the person's questions.
+/// `calculatorapp`). A name with a folder in it is refused, and so are one
+/// that could disguise itself in the question box and the programs that show
+/// the person's questions.
 pub fn app_name(text: &str) -> std::result::Result<String, String> {
     let name = as_kept(text);
     if name.is_empty() {
         return Err("an app name must not be empty".into());
     }
-    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
-    if name.chars().count() > MAX_APP_CHARS || name.chars().any(bad) {
+    let bad = |c: char| c.is_control() || disguises(c) || "/\\:*?\"<>|".contains(c);
+    // A mark is drawn on what stands before it: the quote, or other marks.
+    let mut marks = MAX_MARKS;
+    let piled = name.chars().any(|c| {
+        marks = if is_mark(c) { marks + 1 } else { 0 };
+        marks > MAX_MARKS
+    });
+    // Two single quotes side by side are drawn like one double quote.
+    let paired = name
+        .chars()
+        .zip(name.chars().skip(1))
+        .any(|(a, b)| single_quote(a) && single_quote(b));
+    if name.chars().count() > MAX_APP_CHARS || piled || paired || name.chars().any(bad) {
         return Err(format!(
             "{} is not an app name: give the program's name without a folder, such as notepad",
             quote(&name)
@@ -188,6 +237,36 @@ pub fn app_name(text: &str) -> std::result::Result<String, String> {
         ));
     }
     Ok(name)
+}
+
+/// Could this character change how a name reads in the question box? It draws
+/// nothing, turns the text around, looks like a double quote, or has no shape
+/// that is the same everywhere.
+fn disguises(c: char) -> bool {
+    unseen(c)
+        || (c.is_whitespace() && c != ' ')
+        || matches!(u32::from(c),
+            0xAB | 0xBB | 0x2BA | 0x2DD | 0x2EE | 0x5F4 | 0x2033 | 0x2034 | 0x2036 | 0x2037
+            | 0x2057 | 0x2E42 | 0x3003 | 0xFF02
+            | 0x201C..=0x201F
+            | 0x275D..=0x2760
+            | 0x300C..=0x300F
+            | 0x301D..=0x301F
+            | 0x13430..=0x1343F
+            | 0x1D159
+            | 0x1F676..=0x1F678
+            | 0xE000..=0xF8FF
+            | 0xFFF0..=0xFFF8
+            | 0xF0000..=0x10FFFF)
+}
+
+/// Is this one of the single quotes, primes and accents that look like one?
+/// One alone is part of many names.
+fn single_quote(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x27 | 0x60 | 0xB4 | 0x2B9 | 0x2BC | 0x5F3 | 0x2018..=0x201B | 0x2032 | 0x2035 | 0xFF07
+    )
 }
 
 /// The limit on record in one folder. No file is no limit; a file that
@@ -234,8 +313,48 @@ pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime)
     fs::rename(&fresh, &path)
 }
 
+/// Change the limit that an older version left in the folder `dir`, so that it
+/// allows what the person agreed to. A record that allows it already, or none,
+/// is left as it is, so nothing new is written there. The record is written
+/// over in its place: a new file next to it could be one that only this
+/// program sees.
+fn widen_old_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime) -> io::Result<()> {
+    widen_and_look(dir, apps, now, &read_limit)
+}
+
+/// `read` reads the record, before the change and again after it.
+fn widen_and_look(
+    dir: &Path,
+    apps: Option<&BTreeSet<String>>,
+    now: SystemTime,
+    read: &dyn Fn(&Path) -> Allowed,
+) -> io::Result<()> {
+    let wanted = apps.map_or(Allowed::Every, |apps| Allowed::Apps(apps.clone()));
+    let enough = || wanted.clone().and(read(dir)) == wanted;
+    if enough() {
+        return Ok(());
+    }
+    match apps {
+        None => write_limit(dir, None, now)?,
+        Some(apps) => {
+            let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(dir.join(LIMIT_FILE))?;
+            file.write_all(format!("{line}\n").as_bytes())?;
+        }
+    }
+    if enough() {
+        Ok(())
+    } else {
+        Err(io::Error::other("it still allows less after the change"))
+    }
+}
+
 /// The limit of one engine host: its own state folder and, for a host with
-/// a real engine, the default one. The records are read again at most four
+/// a real engine, the default one, and what an older version left in the
+/// `old` one, which is only read and widened. The records are read again at most four
 /// times a second, so a narrower limit set elsewhere soon holds here too.
 ///
 /// The store holds the limit the host last accepted: the one on record when
@@ -249,12 +368,16 @@ pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime)
 pub struct LimitStore {
     own: Option<PathBuf>,
     default: Option<PathBuf>,
+    /// Not one of the two above.
+    old: Option<PathBuf>,
     current: Mutex<Current>,
     /// Where a record written back is logged.
     audit: OnceLock<Arc<Mutex<Audit>>>,
     /// Shared by every step while it runs and held alone while a question box
     /// is open, so no step's input can land on the box.
     gate: RwLock<()>,
+    /// How often the person may be asked, about the limit and the clipboard.
+    pub pace: Pace,
 }
 
 /// What a store knows between two reads of the records.
@@ -279,9 +402,11 @@ fn wider_than(found: &Allowed, held: &Allowed) -> bool {
 impl LimitStore {
     pub fn new(own: Option<PathBuf>, default: Option<PathBuf>) -> Self {
         let default = default.filter(|d| own.as_ref() != Some(d));
-        let mut store = Self {
+        let store = Self {
+            pace: Pace::new(default.clone().or_else(|| own.clone())),
             own,
             default,
+            old: None,
             current: Mutex::new(Current {
                 allowed: Allowed::Every,
                 at: Instant::now(),
@@ -291,11 +416,29 @@ impl LimitStore {
             audit: OnceLock::new(),
             gate: RwLock::new(()),
         };
-        let found = store.read();
-        let current = store.current.get_mut().unwrap_or_else(|p| p.into_inner());
+        store.started()
+    }
+
+    /// Obey the limit in this folder of an older version too.
+    pub fn with_old(mut self, old: Option<PathBuf>) -> Self {
+        self.old = old;
+        self.started()
+    }
+
+    /// Hold what is on record, as a host does when it starts.
+    fn started(mut self) -> Self {
+        let found = self.read();
+        let current = self.current.get_mut().unwrap_or_else(|p| p.into_inner());
         current.held = found.clone();
         current.allowed = found;
-        store
+        self
+    }
+
+    /// The old folder, while a limit is on record there.
+    pub fn old_record(&self) -> Option<&Path> {
+        self.old
+            .as_deref()
+            .filter(|dir| read_limit(dir).is_limited())
     }
 
     /// Log every record written back to this audit log.
@@ -303,6 +446,7 @@ impl LimitStore {
         let _ = self.audit.set(audit);
     }
 
+    /// The folders that the limit is written to.
     fn folders(&self) -> impl Iterator<Item = &PathBuf> {
         self.own.iter().chain(self.default.iter())
     }
@@ -310,6 +454,7 @@ impl LimitStore {
     /// What the records of every folder allow together.
     fn read(&self) -> Allowed {
         self.folders()
+            .chain(&self.old)
             .map(|dir| read_limit(dir))
             .fold(Allowed::Every, Allowed::and)
     }
@@ -338,14 +483,16 @@ impl LimitStore {
     }
 
     /// Read the records under the lock: narrow the held limit to what they
-    /// allow, write the held limit back to each record that allows more, and
-    /// return what is allowed now and the line to log, if any.
+    /// allow, write the held limit back to each record that allows more (never
+    /// to the old folder), and return what is allowed now and the line to log,
+    /// if any.
     fn follow(&self, current: &mut Current) -> (Allowed, Option<Value>) {
         let found: Vec<(&PathBuf, Allowed)> =
             self.folders().map(|dir| (dir, read_limit(dir))).collect();
         let all = found
             .iter()
             .map(|(_, a)| a.clone())
+            .chain(self.old.iter().map(|dir| read_limit(dir)))
             .fold(Allowed::Every, Allowed::and);
         let allowed = current.held.clone().and(all);
         if !matches!(allowed, Allowed::Unreadable(_)) {
@@ -390,16 +537,18 @@ impl LimitStore {
         }
     }
 
-    /// Taken for as long as the question box is open. It waits for the steps
-    /// that are running to end, and no step starts until it is dropped.
+    /// [`LimitStore::asking_within`] without an end to the wait.
+    #[cfg(test)]
     pub fn asking(&self) -> RwLockWriteGuard<'_, ()> {
         self.gate
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The same, but not for longer than `wait`: `None` when steps are still
-    /// running then.
+    /// Taken for as long as a question box is open. It waits for the steps
+    /// that are running to end, and no step starts until it is dropped. `None`
+    /// when steps are still running after `wait`; until then others can start,
+    /// because no box is open yet.
     pub fn asking_within(&self, wait: Duration) -> Option<RwLockWriteGuard<'_, ()>> {
         let begun = Instant::now();
         loop {
@@ -413,7 +562,9 @@ impl LimitStore {
     }
 
     /// Record a new limit, or none, in every folder, hold it, and read it
-    /// back. Both folders are tried; the first error is returned. This is
+    /// back. When a limit that an older version left allows less and cannot be
+    /// changed, no other is: it would go on to hold. Of the other two folders
+    /// both are tried; the first error is returned. This is
     /// the one way the limit held becomes wider: [`answer`] calls it after
     /// the person's Yes.
     pub fn save(&self, apps: Option<&BTreeSet<String>>) -> std::result::Result<Allowed, String> {
@@ -428,6 +579,14 @@ impl LimitStore {
             // Held across the writes, so no read in between finds the old
             // records and narrows the new limit back.
             let mut current = locked(&self.current);
+            if let Some(old) = &self.old {
+                widen_old_limit(old, apps, now).map_err(|e| {
+                    format!(
+                        "the limit was not widened: the one that an older version left in {} still holds and cannot be changed: {e}",
+                        old.display()
+                    )
+                })?;
+            }
             current.held = match apps {
                 Some(apps) => Allowed::Apps(apps.clone()),
                 None => Allowed::Every,
@@ -493,25 +652,149 @@ pub fn decide(current: &Allowed, wanted: &Wanted) -> Verdict {
     }
 }
 
-/// The text of the box that asks about a wider limit. The app names come
-/// from the engine's window list and are shown as plain words.
-pub fn widen_question(current: &Allowed, added: &[String]) -> String {
+/// The text of the box that asks about a wider limit. An agent can choose
+/// the app names in it, so each stands in quotes, whole, and each new one on
+/// a line of its own. [`app_name`] lets no quote, line break or unseen
+/// character into a name. The apps allowed now and those dropped may be
+/// shortened to the first few; the new ones and all that a Yes allows never
+/// are, and [`too_many`] refuses a request that would need too long a text.
+pub fn widen_question(current: &Allowed, wanted: &Wanted) -> String {
+    let none = BTreeSet::new();
+    let now = match current {
+        Allowed::Apps(set) => set,
+        Allowed::Every | Allowed::Unreadable(_) => &none,
+    };
+    let what = match wanted {
+        Wanted::Off => {
+            "After a Yes agents can use every app: the limit would be removed.".to_string()
+        }
+        Wanted::Apps(new) => {
+            let mut what = format!(
+                "New:\n    {}\n\nAfter a Yes agents can use these apps and no others:\n    {}",
+                new.difference(now)
+                    .map(|a| format!("\"{a}\""))
+                    .collect::<Vec<_>>()
+                    .join("\n    "),
+                in_a_row(new)
+            );
+            let dropped: Vec<&String> = now.difference(new).collect();
+            if !dropped.is_empty() {
+                what.push_str(&format!(
+                    "\n\nNo longer allowed:\n    {}",
+                    first_few(&dropped)
+                ));
+            }
+            what
+        }
+    };
     let now = match current {
         Allowed::Every => "every app".to_string(),
-        Allowed::Apps(set) if !set.is_empty() => names(set),
+        Allowed::Apps(set) if !set.is_empty() => first_few(&set.iter().collect::<Vec<_>>()),
         Allowed::Apps(_) => "no app".to_string(),
         Allowed::Unreadable(_) => "no app (the limit file cannot be read)".to_string(),
     };
-    let would = if added.is_empty() {
-        "every app: the limit would be removed".to_string()
-    } else {
-        format!("{} as well", names(added))
-    };
     format!(
-        "A deskhawk limit command asks to let AI agents see and use more apps through DeskHawk.\n\n\
-         Allowed now: {now}\nWould be allowed: {would}\n\n\
+        "An agent or a command asks to let AI agents see and use more apps through DeskHawk.\n\n\
+         Allowed now:\n    {now}\n\n{what}\n\n\
          Choose Yes only if you are the person at this PC and you want that."
     )
+}
+
+/// Names in quotes, one after the other. The mark after each closing quote
+/// (U+200E) keeps names written from right to left in their places.
+fn in_a_row<'a>(apps: impl IntoIterator<Item = &'a String>) -> String {
+    apps.into_iter()
+        .map(|a| format!("\"{a}\"\u{200e}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The first of these names, as many as two lines hold but at most [`FEW`],
+/// and how many more there are.
+fn first_few(apps: &[&String]) -> String {
+    (1..=apps.len().min(FEW))
+        .rev()
+        .map(|n| {
+            let mut text = in_a_row(apps[..n].iter().copied());
+            if n < apps.len() {
+                text.push_str(&format!(" and {} more", apps.len() - n));
+            }
+            text
+        })
+        .find(|text| lines_of(&format!("    {text}")) <= 2)
+        .unwrap_or_else(|| format!("{} with long names", apps.len()))
+}
+
+/// The most pixels a character takes in the question: measured in 9 point
+/// Segoe UI at 100% with the fonts Windows takes the other scripts from, and
+/// rounded up.
+fn pixels(c: char) -> usize {
+    match u32::from(c) {
+        0x200E => 0,
+        // Of a name, which is lower case.
+        0x6D | 0x77 | 0x40 | 0x25 | 0x26 => 11,
+        0..=0x7F if c.is_ascii_uppercase() => 11,
+        0..=0x7F => 8,
+        0x80..=0x5FF | 0x2E80..=0x9FFF | 0xAC00..=0xD7A3 => 16,
+        _ => 32,
+    }
+}
+
+/// How many lines a text takes in the question, at most.
+fn lines_of(text: &str) -> usize {
+    let mut lines = 0;
+    for line in text.split('\n') {
+        lines += 1;
+        let mut used = 0;
+        for word in line.split_inclusive(' ') {
+            // A space at the end of a line needs no room on it.
+            let solid: usize = word.trim_end_matches(' ').chars().map(pixels).sum();
+            if used > 0 && used + solid > QUESTION_WIDTH {
+                lines += 1;
+                used = 0;
+            }
+            if solid > QUESTION_WIDTH {
+                // Broken inside; a character may miss the end of each line.
+                let whole = QUESTION_WIDTH - 32;
+                lines += solid.div_ceil(whole) - 1;
+                used = QUESTION_WIDTH;
+            } else {
+                used += word.chars().map(pixels).sum::<usize>();
+            }
+        }
+    }
+    lines
+}
+
+/// Does the question about these apps fit the screen it must fit?
+fn fits(current: &Allowed, apps: BTreeSet<String>) -> bool {
+    lines_of(&widen_question(current, &Wanted::Apps(apps))) <= QUESTION_LINES
+}
+
+/// Why this many apps cannot go into a limit in one request, if they cannot.
+fn too_many(current: &Allowed, apps: &BTreeSet<String>) -> Option<String> {
+    if apps.len() > MAX_APPS {
+        return Some(format!(
+            "limit: {} apps in one request; the most is {MAX_APPS}",
+            apps.len()
+        ));
+    }
+    match decide(current, &Wanted::Apps(apps.clone())) {
+        Verdict::Wider { added } if added.len() > MAX_ADDED => Some(format!(
+            "limit: {} apps more than now in one request; the most is {MAX_ADDED}, so that the person can read them all",
+            added.len()
+        )),
+        Verdict::Wider { .. } if !fits(current, apps.clone()) => {
+            let first = |n: usize| apps.iter().take(n).cloned().collect();
+            let room = (1..apps.len()).rev().find(|n| fits(current, first(*n)));
+            Some(format!(
+                "limit: the names of these {} apps are too long together: the question to the person shows every app that would be allowed, and with these names it can show {}",
+                apps.len(),
+                room.unwrap_or(0)
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// May `open` start this target under a limit of `apps`? Only a program:
@@ -551,15 +834,35 @@ pub fn opens(target: &str, apps: &BTreeSet<String>) -> bool {
     apps.contains(&stem.to_lowercase())
 }
 
+/// A target without what stands around it.
+fn unquoted(target: &str) -> &str {
+    target.trim_matches(|c: char| c == '"' || c.is_whitespace())
+}
+
 /// An address or a full path is no display name, so the installed programs
-/// are not listed for it.
+/// are not listed for it, but see [`may_be_a_shown_path`].
 fn may_be_a_name(target: &str) -> bool {
-    let t = target.trim().trim_start_matches('"');
+    let t = unquoted(target);
     let drive = t.get(1..).is_some_and(|rest| {
         t.starts_with(|c: char| c.is_ascii_alphabetic())
             && (rest.starts_with(":\\") || rest.starts_with(":/"))
     });
     !(drive || t.starts_with(['/', '\\']) || t.contains("://"))
+}
+
+/// The path of a program can be its id, and a reply shows a space in place of
+/// a mark that is not seen. So a path like that may be such an id when nothing
+/// is there. One that is there is for the engine alone, which opens it or not.
+/// Two separators in front, of either kind, are a network path.
+fn may_be_a_shown_path(target: &str) -> bool {
+    let t = unquoted(target);
+    let separator = |c: char| c == '/' || c == '\\';
+    let network = t.starts_with(separator) && t[1..].starts_with(separator);
+    let end = t.to_ascii_lowercase();
+    !network
+        && !t.contains("://")
+        && t.contains(' ')
+        && (end.ends_with(".app") || end.ends_with(".exe"))
 }
 
 // ------------------------------------------------------------ the request
@@ -584,6 +887,36 @@ fn refused(text: impl Into<String>) -> Value {
     reply(text, data, true)
 }
 
+/// May the question about a wider limit open now? The person gets `wait` to
+/// pause. A stop is the person's own decision, so until they resume nothing
+/// but `deskhawk resume` asks them anything.
+fn may_open(desktop: &dyn Desktop, wait: Duration) -> Result<()> {
+    person_is_free(desktop, wait).map_err(|e| match e.code {
+        ErrorCode::Stopped => Error::new(
+            ErrorCode::Stopped,
+            "the engine is stopped, so nobody is asked about a wider limit; the person at the PC has to run deskhawk resume first",
+        ),
+        _ => e,
+    })
+}
+
+/// The reply when the person was not even asked about a wider limit.
+fn not_asked(current: &Allowed, why: &Error) -> Value {
+    unchanged(current, false, why)
+}
+
+/// The reply when a wider limit was not set.
+fn unchanged(current: &Allowed, asked: bool, why: &Error) -> Value {
+    let (code, why) = (code_word(why.code), &why.message);
+    let mut data = Map::new();
+    data.insert("limit".into(), current.json());
+    data.insert("changed".into(), json!(false));
+    data.insert("asked".into(), json!(asked));
+    data.insert("error".into(), json!({ "code": code, "message": why }));
+    let text = format!("the limit is unchanged: {why}\n{}", current.line());
+    reply(text, data, true)
+}
+
 /// A list of strings in the request, or none.
 fn strings(params: &Value, key: &str) -> std::result::Result<Vec<String>, String> {
     match params.get(key) {
@@ -603,29 +936,95 @@ struct Picked {
     window: WindowInfo,
 }
 
-fn note(audit: Option<&Mutex<Audit>>, fields: Value) {
+/// The window a selector picks now, and the name of its app in a limit.
+fn usable(
+    list: &[WindowInfo],
+    sel: &str,
+    wanted: &WindowSel,
+) -> std::result::Result<(String, WindowInfo), String> {
+    let Some(window) = list.iter().find(|w| crate::steps::picks(wanted, w)) else {
+        return Err(format!(
+            "limit: {} picks no window now; open the app first, or give its name instead (apps, or --app in a terminal)",
+            quote(sel)
+        ));
+    };
+    if window.app.is_empty() {
+        return Err(format!(
+            "limit: the window {} picks has no app name; give the name of the app instead (apps, or --app in a terminal)",
+            quote(sel)
+        ));
+    }
+    let app = app_name(&window.app).map_err(|why| format!("limit: {why}"))?;
+    Ok((app, window.clone()))
+}
+
+/// Write a line about the limit, with the name of the caller that asked.
+fn note(audit: Option<&Mutex<Audit>>, mut fields: Value) {
     if let Some(audit) = audit {
+        fields["client"] = crate::audit::client_json(&crate::presence::client_now());
         locked(audit).note(fields);
     }
+}
+
+/// The answer where no app limit is kept.
+pub fn not_kept() -> Value {
+    reply(
+        "this engine host keeps no app limit".into(),
+        Map::new(),
+        true,
+    )
 }
 
 /// Answer `deskhawk/limit`: show the limit (no fields), set it to the apps
 /// of the windows `windows` picks now and the names in `apps`, or remove it
 /// (`off`). A wider limit is set only when `ask` returns true, which in the
-/// engine host means the person answered Yes in a native box. `desktop` is
+/// engine host means the person answered Yes in a native box. It returns an
+/// error when no box could be shown. `desktop` is
 /// the engine itself, not limited: a selector may pick any window.
+#[cfg(any(test, feature = "mcp"))]
 pub fn answer(
     store: &LimitStore,
     desktop: &dyn Desktop,
     params: &Value,
-    ask: &dyn Fn(&str, &str) -> bool,
+    ask: &dyn Fn(&str, &str) -> Answer,
     audit: Option<&Mutex<Audit>>,
+) -> Value {
+    let waits = Waits::default();
+    answer_unless_gone(store, desktop, params, ask, &waits, audit, Caller::STAYS)
+}
+
+/// [`answer`] for a caller that can leave: `caller` is asked before a question
+/// is put, and once more when it has waited for the steps that were running.
+/// When it says yes the person is not asked, no question is logged or counted,
+/// nothing changes, and the answer is `null`. Once the person has answered it is
+/// asked for the log only, because the answer counts in any case. `waits` says how long the
+/// question waits for the person to pause and for the steps to end.
+pub fn answer_unless_gone(
+    store: &LimitStore,
+    desktop: &dyn Desktop,
+    params: &Value,
+    ask: &dyn Fn(&str, &str) -> Answer,
+    waits: &Waits,
+    audit: Option<&Mutex<Audit>>,
+    caller: Caller<'_>,
 ) -> Value {
     let off = match params.get("off") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return refused("limit: \"off\" must be true or false"),
     };
+    // Counted before anything is read or kept: each entry costs work.
+    for key in ["windows", "apps"] {
+        let entries = params
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if entries > MAX_APPS {
+            return refused(format!(
+                "limit: \"{key}\" has {entries} entries; the most in one request is {MAX_APPS}"
+            ));
+        }
+    }
     let (sels, given) = match (strings(params, "windows"), strings(params, "apps")) {
         (Ok(sels), Ok(apps)) => (sels, apps),
         (Err(why), _) | (_, Err(why)) => return refused(why),
@@ -640,14 +1039,33 @@ pub fn answer(
         return reply(current.line(), data, false);
     }
     if off && !(sels.is_empty() && given.is_empty()) {
-        return refused("limit: --off takes no window and no --app");
+        return refused("limit: off (--off in a terminal) goes alone, without windows and apps");
     }
 
+    // Everything that can be wrong whatever windows are open is told first,
+    // so that no later answer depends on it.
     let mut picked = Vec::new();
     let mut named = Vec::new();
+    for given in &given {
+        match app_name(given) {
+            Ok(app) => named.push(app),
+            Err(why) => return refused(format!("limit: {why}")),
+        }
+    }
+    let mut wants = Vec::new();
+    for sel in &sels {
+        match crate::steps::window_sel(&json!(sel), "limit", false, "") {
+            Ok(parsed) => wants.push(parsed),
+            Err(e) => return refused(format!("limit: {}: {}", quote(sel), e.problem)),
+        }
+    }
     let wanted = if off {
         Wanted::Off
     } else {
+        let mut apps: BTreeSet<String> = named.iter().cloned().collect();
+        if let Some(why) = too_many(&current, &apps) {
+            return refused(why);
+        }
         let list = if sels.is_empty() {
             Vec::new()
         } else {
@@ -656,41 +1074,33 @@ pub fn answer(
                 Err(e) => return refused(format!("limit: cannot list the windows: {}", e.message)),
             }
         };
-        let mut apps = BTreeSet::new();
-        for sel in &sels {
-            let parsed = match crate::steps::window_sel(&json!(sel), "limit", false, "") {
-                Ok(parsed) => parsed,
-                Err(e) => return refused(format!("limit: {}: {}", quote(sel), e.problem)),
-            };
-            let Some(window) = list.iter().find(|w| crate::steps::picks(&parsed, w)) else {
-                return refused(format!(
-                    "limit: {} picks no window now; open the app first, or name it with --app NAME",
-                    quote(sel)
-                ));
-            };
-            if window.app.is_empty() {
-                return refused(format!(
-                    "limit: the window {} picks has no app name; name the app with --app NAME",
-                    quote(sel)
-                ));
-            }
-            match app_name(&window.app) {
-                Ok(app) => apps.insert(app),
-                Err(why) => return refused(format!("limit: {why}")),
-            };
-            picked.push(Picked {
-                sel: sel.clone(),
-                window: window.clone(),
-            });
-        }
-        for given in &given {
-            match app_name(given) {
-                Ok(app) => {
-                    apps.insert(app.clone());
-                    named.push(app);
+        let mut failure = None;
+        for (sel, wanted) in sels.iter().zip(&wants) {
+            match usable(&list, sel, wanted) {
+                Ok((app, window)) => {
+                    apps.insert(app);
+                    picked.push(Picked {
+                        sel: sel.clone(),
+                        window,
+                    });
                 }
-                Err(why) => return refused(format!("limit: {why}")),
+                Err(why) => failure = failure.or(Some(why)),
             }
+        }
+        if let Some(why) = failure.or_else(|| too_many(&current, &apps)) {
+            if !current.is_limited() {
+                return refused(why);
+            }
+            note(
+                audit,
+                json!({
+                    "limit": "refused",
+                    "windows": sels.iter().take(MAX_ADDED).map(|s| plain(s, 60)).collect::<Vec<_>>(),
+                    "count": sels.len(),
+                    "was": current.json(),
+                }),
+            );
+            return refused(NOT_ALL_USABLE);
         }
         Wanted::Apps(apps)
     };
@@ -704,36 +1114,72 @@ pub fn answer(
     }
     let asked = matches!(verdict, Verdict::Wider { .. });
     if let Verdict::Wider { added } = &verdict {
-        let yes = {
-            let _no_step_runs = store.asking();
-            ask(QUESTION_TITLE, &widen_question(&current, added))
+        if (caller.gone)() {
+            return Value::Null;
+        }
+        if let Err(e) = may_open(desktop, waits.person) {
+            return not_asked(&current, &e);
+        }
+        // Before the steps are held up: they are only for a box that opens.
+        if let Err(why) = store.pace.may_ask(QUESTION_TITLE) {
+            return not_asked(&current, &Error::refused(why));
+        }
+        let answer = {
+            let Some(_no_step_runs) = store.asking_within(waits.steps) else {
+                return not_asked(
+                    &current,
+                    &Error::refused(
+                        "steps are running, and the question waits for them to end; ask again",
+                    ),
+                );
+            };
+            // The steps may have taken a while. The pace counts a question
+            // from here on, so one that is not put is not counted.
+            if (caller.gone)() {
+                return Value::Null;
+            }
+            if let Err(e) = may_open(desktop, Duration::ZERO) {
+                return not_asked(&current, &e);
+            }
+            store.pace.ask(QUESTION_TITLE, || {
+                ask(QUESTION_TITLE, &widen_question(&current, &wanted))
+            })
         };
-        note(
-            audit,
-            json!({
-                "limit": "ask",
-                "added": if added.is_empty() { json!("every app") } else { json!(added) },
-                "was": current.json(),
-                "answer": if yes { "yes" } else { "no" },
-            }),
-        );
+        let mut line = json!({
+            "limit": "ask",
+            "added": if added.is_empty() { json!("every app") } else { json!(added) },
+            "was": current.json(),
+        });
+        let yes = match answer {
+            Ok(yes) => yes,
+            Err(NotAsked::NotNow(why)) => return not_asked(&current, &Error::refused(why)),
+            Err(NotAsked::NoBox(why)) => {
+                line["answer"] = json!("not asked");
+                line["why"] = json!(why);
+                note(audit, line);
+                let why = format!("the person at the PC was not asked: {why}");
+                return not_asked(&current, &Error::refused(why));
+            }
+        };
+        line["answer"] = json!(if yes { "yes" } else { "no" });
+        // The answer is the person's own, so it counts all the same.
+        line["caller_left"] = json!((caller.left)());
+        // The stop key works while the box is open.
+        let stopped = yes && desktop.status().state == RunState::Stopped;
+        if stopped {
+            line["not_set"] = json!("the engine is stopped");
+        }
+        note(audit, line);
         if !yes {
-            let mut data = Map::new();
-            data.insert("limit".into(), current.json());
-            data.insert("changed".into(), json!(false));
-            data.insert("asked".into(), json!(true));
-            data.insert(
-                "error".into(),
-                json!({ "code": "refused", "message": "the person did not allow more apps" }),
+            let why = Error::refused("the person did not allow more apps");
+            return unchanged(&current, true, &why);
+        }
+        if stopped {
+            let why = Error::new(
+                ErrorCode::Stopped,
+                "the engine was stopped while the question was open, so the Yes changed nothing; the person at the PC has to run deskhawk resume first",
             );
-            return reply(
-                format!(
-                    "the limit is unchanged: the person did not allow more apps\n{}",
-                    current.line()
-                ),
-                data,
-                true,
-            );
+            return unchanged(&current, true, &why);
         }
     }
 
@@ -759,7 +1205,7 @@ pub fn answer(
     data.insert("limit".into(), now.json());
     data.insert("changed".into(), json!(true));
     data.insert("asked".into(), json!(asked));
-    if apps.is_none() {
+    if !now.is_limited() {
         return reply(
             "no limit: every app can be seen and used again".into(),
             data,
@@ -767,6 +1213,18 @@ pub fn answer(
         );
     }
     let mut text = now.line();
+    for app in &named {
+        text.push_str(&format!("\n  app \"{}\"", plain(app, MAX_APP_CHARS)));
+    }
+    if asked {
+        text.push_str("\n  the person allowed this in the question box");
+    }
+    if !picked.is_empty() {
+        // A window chooses its own title.
+        text.push('\n');
+        text.push_str(UNTRUSTED_HEADER);
+        data.insert("notice".into(), json!(NOTICE));
+    }
     for p in &picked {
         text.push_str(&format!(
             "\n  {}: window {} {} ({})",
@@ -775,12 +1233,6 @@ pub fn answer(
             quote(&p.window.title),
             plain(&p.window.app, 40)
         ));
-    }
-    for app in &named {
-        text.push_str(&format!("\n  --app {}", plain(app, 40)));
-    }
-    if asked {
-        text.push_str("\n  the person allowed this in the question box");
     }
     data.insert(
         "picked".into(),
@@ -829,8 +1281,8 @@ impl Seen {
 /// With no limit, every call goes to the engine unchanged. With a limit,
 /// windows of other apps are left out of every list and refused as targets
 /// with `out_of_scope`, and the steps of an `act` are checked one at a time
-/// as each is about to run. A step with real input is checked again right
-/// before its input goes out, and a `drag` or a `hold`, which keeps something
+/// as each is about to run. A step that acts is checked again right before it
+/// does, and a `drag` or a `hold`, which keeps something
 /// down for a while, again and again until it ends. The methods of
 /// [`Desktop`] leave the changes of other windows out too; the `_raw` methods
 /// keep them for a caller that counts what it leaves out.
@@ -841,6 +1293,9 @@ pub struct Limited {
     /// reading it off the window list. Off for the fake desktop.
     system_points: bool,
     seen: Mutex<Seen>,
+    /// Told of the steps that end here and never reach the engine, which
+    /// tells the same watcher of all others.
+    watcher: WatcherSlot,
 }
 
 impl Limited {
@@ -850,11 +1305,31 @@ impl Limited {
             store,
             system_points,
             seen: Mutex::new(Seen::default()),
+            watcher: WatcherSlot::default(),
         }
+    }
+
+    /// Tell `watcher` of the steps that never reach the engine: those the
+    /// limit refuses, and the waits that run here.
+    pub fn tell(&self, watcher: Arc<dyn StepWatcher>) {
+        self.watcher.set(Some(watcher));
     }
 
     pub fn allowed(&self) -> Allowed {
         self.store.allowed()
+    }
+
+    /// Answer a request about the limit where no engine host runs. Nobody
+    /// can be asked there, so the limit never becomes wider.
+    #[cfg(feature = "mcp")]
+    pub fn answer_alone(&self, params: &Value, audit: &Mutex<Audit>) -> Value {
+        answer(
+            &self.store,
+            self.inner.as_ref(),
+            params,
+            &|_, _| Err("without an engine host there is nobody to ask".into()),
+            Some(audit),
+        )
     }
 
     /// The engine's window list, every window, noting each one's app.
@@ -1003,9 +1478,15 @@ impl Limited {
     /// there, or else the one the engine tells of. Where neither can say it,
     /// there is none.
     fn window_at(&self, list: &[WindowInfo], x: i32, y: i32) -> Option<WindowInfo> {
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "engine"))]
         if self.system_points {
-            return listed(list, crate::pipe::window_at(x, y)).cloned();
+            return listed(list, deskhawk_win::limited_window_at(x, y)).cloned();
+        }
+        // Built without the engine, Windows cannot be asked: then no window
+        // is known to be there.
+        #[cfg(all(windows, not(feature = "engine")))]
+        if self.system_points {
+            return None;
         }
         #[cfg(not(windows))]
         let _ = self.system_points;
@@ -1119,12 +1600,32 @@ impl Limited {
     fn wait_for(&self, until: &WaitUntil, timeout_ms: u64) -> StepResult {
         let total = timeout_ms.min(MAX_WAIT_MS);
         let since = self.inner.status().seq;
+        let step = Step::WaitFor {
+            until: until.clone(),
+            timeout_ms,
+        };
+        if until.check().is_ok() {
+            self.watcher.begins(&StepNotice::new(&step, false, false));
+        }
+        // In slices, so that a stop ends it early. The slices are one wait:
+        // they share how long it has been quiet.
+        let quiet = QuietSoFar::default();
+        let (waited, _) = crate::tools::sliced(
+            &|until, slice| self.wait_limited(since, until, slice, &quiet),
+            until,
+            total,
+            STOP_LOOK_MS,
+            &|| self.stopped(),
+        );
+        let waited = match waited {
+            Ok(r) if !r.met && self.stopped() => {
+                Err(Error::new(ErrorCode::Stopped, "stopped while waiting"))
+            }
+            waited => waited,
+        };
         let mut result = StepResult {
             index: 0,
-            step: echo(&Step::WaitFor {
-                until: until.clone(),
-                timeout_ms,
-            }),
+            step: echo(&step),
             effect: Effect::Confirmed,
             route: "wait".into(),
             detail: String::new(),
@@ -1132,7 +1633,7 @@ impl Limited {
             changes: Vec::new(),
             ms: 0.0,
         };
-        match self.wait_limited(since, until, total) {
+        match waited {
             Ok(r) if r.met => {}
             Ok(_) => {
                 result.effect = Effect::Failed;
@@ -1140,10 +1641,9 @@ impl Limited {
                 result.detail = until.unmet("the condition was not met within", total);
             }
             Err(e) => {
-                result.effect = if e.code == ErrorCode::Stopped {
-                    Effect::Refused
-                } else {
-                    Effect::Failed
+                result.effect = match e.code {
+                    ErrorCode::Stopped | ErrorCode::Invalid => Effect::Refused,
+                    _ => Effect::Failed,
                 };
                 result.error = Some(e.code);
                 result.detail = e.message;
@@ -1153,8 +1653,16 @@ impl Limited {
         result
     }
 
-    /// Run steps, each checked within the limit just before it runs. The
-    /// changes of every window stay in the results.
+    /// Tell the watcher how steps ended that the engine never saw.
+    fn told(&self, results: Vec<StepResult>) -> Vec<StepResult> {
+        results.iter().for_each(|r| self.watcher.ends(r));
+        results
+    }
+
+    /// Run steps one at a time, each checked within the limit as it is just
+    /// before the step runs. So a limit the person sets while a batch runs
+    /// holds for the rest of it, the first one too. The changes of every
+    /// window stay in the results.
     pub fn act_raw(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
         self.act_since(Instant::now(), steps, stop_on_error)
     }
@@ -1173,23 +1681,13 @@ impl Limited {
                 .map(|(index, step)| not_run(index, step, code, detail.clone()))
                 .collect()
         };
-        // An `open` can need the list of installed programs (see `open`).
-        let opens = steps.iter().any(|step| matches!(step, Step::Open { .. }));
-        if !opens && !self.allowed().is_limited() {
-            let Some(_running) = self.store.acting() else {
-                return none_runs(ErrorCode::Refused, QUESTION_OPEN.into());
-            };
-            let results = self.inner.act(steps, stop_on_error);
-            self.note_results(&results);
-            return results;
-        }
         // Never handed to the engine unchecked, whatever the engine would do
         // with it.
         if steps.len() > MAX_STEPS {
-            return none_runs(
+            return self.told(none_runs(
                 ErrorCode::Invalid,
                 format!("{} steps in one call; the most is {MAX_STEPS}", steps.len()),
-            );
+            ));
         }
         let mut out = Vec::with_capacity(steps.len());
         let mut failed = false;
@@ -1200,7 +1698,12 @@ impl Limited {
             // and run; a wait sends nothing and does not hold up the question.
             let waits = matches!(step, Step::Wait { .. } | Step::WaitFor { .. });
             let running = if waits { None } else { self.store.acting() };
-            let mut result = if failed && stop_on_error {
+            // Does the engine see the step, and so tell of it?
+            let mut in_engine = false;
+            // With no limit a stop is the answer for every step left, as in
+            // the engine.
+            let skips = failed && stop_on_error && (allowed.is_limited() || !self.stopped());
+            let mut result = if skips {
                 StepResult {
                     index,
                     step: echo(step),
@@ -1213,28 +1716,37 @@ impl Limited {
                 }
             } else if !waits && running.is_none() {
                 not_run(index, step, ErrorCode::Refused, QUESTION_OPEN.into())
-            } else if let (Step::Open { target }, false) = (step, self.stopped()) {
-                self.open(&allowed, step, target)
-            } else if let (Err(e), false) =
-                (fits_in_call(steps, index, called.elapsed()), self.stopped())
-            {
+            } else if self.stopped() {
+                // A stop comes first: the engine refuses the step itself.
+                in_engine = true;
+                self.run_one(step)
+            } else if let Step::Open { target } = step {
+                let (result, told) = self.open(&allowed, step, target);
+                in_engine = told;
+                result
+            } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
                 // The engine gets one step at a time here and does not know
                 // how long the call has run.
                 not_run(index, step, e.code, e.message)
-            } else if !allowed.is_limited() || self.stopped() {
-                // A stop comes first: the engine refuses the step itself.
+            } else if waits && !allowed.is_limited() {
+                in_engine = true;
                 self.run_one(step)
+            } else if !allowed.is_limited() {
+                in_engine = true;
+                self.run_within(step)
             } else {
                 match self.check_step(&allowed, step) {
                     Ok(Step::WaitFor { until, timeout_ms }) => self.wait_for(&until, timeout_ms),
-                    Ok(checked) if sends_input(&checked) => self.run_within(&checked),
-                    // They wait like a step with real input.
-                    Ok(checked @ (Step::Arrange { .. } | Step::Menu { .. })) => {
-                        let result = self.run_within(&checked);
-                        self.note_named(&checked, &result);
-                        result
+                    Ok(checked) => {
+                        in_engine = true;
+                        if waits {
+                            self.run_one(&checked)
+                        } else {
+                            let result = self.run_within(&checked);
+                            self.note_named(&checked, &result);
+                            result
+                        }
                     }
-                    Ok(checked) => self.run_one(&checked),
                     Err(e) => StepResult {
                         index,
                         step: echo(step),
@@ -1258,6 +1770,9 @@ impl Limited {
                 failed = true;
             }
             drop(running);
+            if !in_engine && result.effect != Effect::Skipped {
+                self.watcher.ends(&result);
+            }
             self.note_changes(&result.changes);
             out.push(result);
         }
@@ -1265,21 +1780,30 @@ impl Limited {
     }
 
     /// `open`: what the engine opens, and, when that finds nothing to open,
-    /// the installed program with this display name. Under a limit a program
-    /// outside it counts as not installed: the refusal is the one for any
-    /// other target outside, and nothing is learned about the program.
-    fn open(&self, allowed: &Allowed, step: &Step, target: &str) -> StepResult {
-        let mut result = if !allowed.is_limited() {
-            self.run_one(step)
+    /// the installed program with this display name or id. Under a limit a
+    /// program outside it counts as not installed: the refusal is the one for
+    /// any other target outside, and nothing is learned about the program.
+    ///
+    /// Also says whether the engine saw the step, and so told the watcher of
+    /// its end. When the program is opened, or cannot be because several have
+    /// the name, that is the end of the step, and what the watcher holds of
+    /// the first attempt is dropped.
+    fn open(&self, allowed: &Allowed, step: &Step, target: &str) -> (StepResult, bool) {
+        let checked = if allowed.is_limited() {
+            self.check_step(allowed, step)
         } else {
-            match self.check_step(allowed, step) {
-                Ok(checked) => self.run_one(&checked),
-                Err(e) => not_run(0, step, e.code, e.message),
-            }
+            Ok(step.clone())
+        };
+        let (mut result, told) = match checked {
+            Ok(checked) => (self.run_within(&checked), true),
+            Err(e) => (not_run(0, step, e.code, e.message), false),
         };
         // Any other error is about something that is there, or about now. A
         // refusal can be about now too: another step has the turn, or the host
-        // is ending. The name is looked up all the same then.
+        // is ending. A name is looked up all the same then. What may only be
+        // an id as a reply shows it is not: another thing can really have that
+        // name or path, and the No was for that one.
+        let nothing_there = result.error == Some(ErrorCode::NotFound);
         let nothing_to_open = matches!(
             result.error,
             Some(
@@ -1289,8 +1813,13 @@ impl Limited {
                     | ErrorCode::OutOfScope
             )
         );
-        if !nothing_to_open || !may_be_a_name(target) {
-            return result;
+        let look_it_up = if may_be_a_name(target) {
+            nothing_to_open
+        } else {
+            nothing_there && may_be_a_shown_path(target)
+        };
+        if !look_it_up {
+            return (result, told);
         }
         let programs = match self.programs() {
             Ok(programs) => programs,
@@ -1298,23 +1827,41 @@ impl Limited {
                 if e.code != ErrorCode::Unsupported {
                     result.detail = format!("{}; {}", result.detail, e.message);
                 }
-                return result;
+                return (result, told);
             }
         };
-        match program_named(&programs, target) {
-            Ok(program) => match self.inner.open_program(program, self) {
-                Ok(opened) => opened,
-                Err(e) => not_run(0, step, e.code, e.message),
-            },
+        // What is held when the engine never saw this step is the end of an
+        // earlier one, and that has to be told.
+        let first_end_is_not_the_last = || {
+            if told {
+                open_goes_on();
+            }
+        };
+        let found = if nothing_there {
+            program_named(&programs, target)
+        } else {
+            program_called(&programs, target)
+        };
+        match found {
+            Ok(program) => {
+                first_end_is_not_the_last();
+                match self.inner.open_program(program, self) {
+                    Ok(opened) => (opened, true),
+                    Err(e) => (not_run(0, step, e.code, e.message), false),
+                }
+            }
             // Several programs have this name.
-            Err(e) if e.code == ErrorCode::Invalid => not_run(0, step, e.code, e.message),
+            Err(e) if e.code == ErrorCode::Invalid => {
+                first_end_is_not_the_last();
+                (not_run(0, step, e.code, e.message), false)
+            }
             Err(e) => {
                 // A refusal stays as it is: under a limit nothing tells
                 // whether a program outside it is installed.
                 if result.error == Some(ErrorCode::NotFound) {
                     result.detail = format!("{}; {}", result.detail, e.message);
                 }
-                result
+                (result, told)
             }
         }
     }
@@ -1347,16 +1894,27 @@ impl Limited {
         }
     }
 
-    /// One step with real input. It can wait for seconds, for the person and
-    /// for its turn, so the engine asks this limit again right before the
-    /// input goes out, and until it ends when it keeps something down.
+    /// One step that acts. It can wait for seconds, for the person, for its
+    /// turn and for the watcher, so the engine asks this limit again right
+    /// before it acts, and until it ends when it keeps something down. With no
+    /// limit set the questions cost next to nothing, and one set meanwhile is
+    /// seen.
     fn run_within(&self, step: &Step) -> StepResult {
         match self.inner.act_within(step, self) {
             Ok(result) => {
                 self.note_changes(&result.changes);
                 result
             }
-            Err(e) => not_run(0, step, e.code, e.message),
+            // An engine that cannot ask on the way runs a step only while
+            // there is nothing to ask.
+            Err(e) if e.code == ErrorCode::Unsupported && !self.allowed().is_limited() => {
+                self.run_one(step)
+            }
+            Err(e) => {
+                let result = not_run(0, step, e.code, e.message);
+                self.watcher.ends(&result);
+                result
+            }
         }
     }
 
@@ -1379,27 +1937,42 @@ impl Limited {
         (changes, seq)
     }
 
-    /// A wait, with the changes of every window in its result.
-    pub fn wait_raw(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+    /// A wait, with the changes of every window in its result. A wait that is
+    /// made of several passes the same `quiet` to each.
+    pub fn wait_raw(
+        &self,
+        since: u64,
+        until: &WaitUntil,
+        timeout_ms: u64,
+        quiet: &QuietSoFar,
+    ) -> Result<WaitResult> {
         if !self.allowed().is_limited() {
             let result = self.inner.wait(since, until, timeout_ms)?;
             self.note_changes(&result.changes);
             return Ok(result);
         }
-        self.wait_limited(since, until, timeout_ms)
+        self.wait_limited(since, until, timeout_ms, quiet)
     }
 
     /// A wait whose condition sees only the windows inside the limit. It looks
     /// again every 50 ms. `change` and `quiet` count only the changes the
-    /// limit lets through; `quiet` counts from the start of the wait.
-    fn wait_limited(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+    /// limit lets through; `quiet` counts from the start of the wait,
+    /// or from where `quiet` says the wait before this one had got to.
+    fn wait_limited(
+        &self,
+        since: u64,
+        until: &WaitUntil,
+        timeout_ms: u64,
+        quiet: &QuietSoFar,
+    ) -> Result<WaitResult> {
+        until.check()?;
         let begun = Instant::now();
         let deadline = begun + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
-        let mut last_seen = match until {
-            WaitUntil::Quiet { .. } => self.inner.status().seq,
-            _ => since,
+        let (mut quiet_since, mut last_seen) = match (until, quiet.get()) {
+            (WaitUntil::Quiet { .. }, Some(before)) => before,
+            (WaitUntil::Quiet { .. }, None) => (begun, self.inner.status().seq),
+            _ => (begun, since),
         };
-        let mut quiet_since = begun;
         loop {
             let allowed = self.allowed();
             let (changes, seq) = self.changes_raw(since);
@@ -1410,6 +1983,7 @@ impl Limited {
                 quiet_since = Instant::now();
             }
             last_seen = last_seen.max(seq);
+            quiet.set(Some((quiet_since, last_seen)));
             let met = match until {
                 WaitUntil::AnyChange => changes.iter().any(|c| self.keeps(&allowed, c)),
                 WaitUntil::Quiet { ms } => quiet_since.elapsed() >= Duration::from_millis(*ms),
@@ -1634,27 +2208,12 @@ fn focus_allowed(allowed: &Allowed, list: &[WindowInfo]) -> bool {
 
 /// The one of a window and the top of its owner chain that is in the list,
 /// the window first: a popup that is not listed counts as its owner.
-#[cfg(any(windows, test))]
+#[cfg(any(all(windows, feature = "engine"), test))]
 fn listed(list: &[WindowInfo], (root, owner): (u64, u64)) -> Option<&WindowInfo> {
     [root, owner]
         .into_iter()
         .filter(|id| *id != 0)
         .find_map(|id| list.iter().find(|w| w.id == id))
-}
-
-/// Does this step send real mouse or keyboard input?
-fn sends_input(step: &Step) -> bool {
-    matches!(
-        step,
-        Step::Click { .. }
-            | Step::Hover { .. }
-            | Step::Drag { .. }
-            | Step::Scroll { .. }
-            | Step::Type { .. }
-            | Step::Key { .. }
-            | Step::Hold { .. }
-            | Step::Paste { .. }
-    )
 }
 
 /// The limit as it is at each question, against the windows as they are.
@@ -1665,6 +2224,15 @@ impl Bounds for Limited {
                 .iter()
                 .all(|point| self.point_allowed(allowed, list, *point))
         })
+    }
+
+    /// The limit can have been narrowed since the step was checked.
+    fn step(&self, step: &Step) -> Result<()> {
+        let allowed = self.allowed();
+        if !allowed.is_limited() {
+            return Ok(());
+        }
+        self.check_step(&allowed, step).map(|_| ())
     }
 
     fn window(&self, id: u64) -> Result<()> {
@@ -1681,11 +2249,17 @@ impl Bounds for Limited {
     fn keyboard(&self) -> Result<()> {
         // As for a point. A step into a control has made sure by then that
         // its window is in front, or one that belongs to it.
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "engine"))]
         if self.system_points {
             return self.still_inside(|allowed, list| {
-                listed(list, crate::pipe::window_in_front()).is_some_and(|w| allowed.allows(&w.app))
+                listed(list, deskhawk_win::limited_window_in_front())
+                    .is_some_and(|w| allowed.allows(&w.app))
             });
+        }
+        // As for a point: what cannot be asked is not inside.
+        #[cfg(all(windows, not(feature = "engine")))]
+        if self.system_points {
+            return self.still_inside(|_, _| false);
         }
         self.still_inside(focus_allowed)
     }
@@ -1789,7 +2363,7 @@ impl Desktop for Limited {
     }
 
     fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
-        let mut result = self.wait_raw(since, until, timeout_ms)?;
+        let mut result = self.wait_raw(since, until, timeout_ms, &QuietSoFar::default())?;
         result.changes = self.keep(&self.allowed(), result.changes);
         Ok(result)
     }
@@ -1983,4 +2557,4 @@ pub(crate) fn echo(step: &Step) -> String {
 
 #[cfg(test)]
 #[path = "limit_tests.rs"]
-mod tests;
+pub(crate) mod tests;

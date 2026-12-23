@@ -47,8 +47,17 @@ jobs:
         shell: bash
         run: |
           packages="-p deskhawk -p deskhawk-pilot"
-          if [ "$RUNNER_OS" = "Windows" ]; then packages="$packages -p deskhawk-fixture"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            packages="$packages -p deskhawk-fixture"
+            # Hold the C runtime in the programs, so that they start on a PC
+            # without Microsoft's Visual C++ runtime.
+            export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static"
+          fi
           cargo build --release --locked --target ${{ matrix.target }} $packages
+      - name: The programs need no Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: bash
+        run: python .github/scripts/check_imports.py target/${{ matrix.target }}/release/*.exe
       - name: Package
         run: python .github/scripts/package.py ${{ matrix.target }} ${{ matrix.name }}
       - uses: actions/upload-artifact@v4

@@ -247,6 +247,10 @@ pub trait System: Send + Sync {
     /// right before the app is asked for that, as for `menu_op`.
     fn choose(&self, item: &Handle, now: &dyn Fn() -> Result<()>) -> Result<()>;
 
+    /// Does this item of a menu show now? One short question to its app, for
+    /// the last look before a key goes to the menu.
+    fn shows(&self, item: &Handle) -> Result<bool>;
+
     /// Press a key for the menu that is open. `now` is asked right before
     /// the key goes down, as for `menu_op`.
     fn menu_key(&self, keys: &[Key], now: &dyn Fn() -> Result<()>) -> Result<()>;

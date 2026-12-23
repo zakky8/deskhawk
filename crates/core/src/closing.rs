@@ -39,7 +39,8 @@ const MODIFIERS: &[&[&str]] = &[
 
 /// The ids the systems themselves give to such an item: the actions of a
 /// Mac program's own menu, and the Close command of a Windows window menu.
-const IDS: &[&str] = &["performClose:", "terminate:", "Item 61536"];
+/// Windows 11 gives the number of the command alone.
+const IDS: &[&str] = &["performClose:", "terminate:", "61536", "Item 61536"];
 
 /// What can stand around a shortcut or a key behind a name.
 const BRACKETS: &[char] = &['(', ')', '[', ']', '\u{ff08}', '\u{ff09}'];

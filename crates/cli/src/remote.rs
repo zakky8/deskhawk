@@ -20,6 +20,22 @@ use crate::tools::{self, FIND_MAX_CAP, LOOK_PX_CAP, LOOK_PX_MIN, SEE_MAX_CAP};
 
 /// The request every [`RemoteDesktop`] call makes.
 pub const METHOD: &str = "deskhawk/desktop";
+/// The field the engine host adds to the answer to `status`: whether it shows
+/// the person what agents do (`on`, `record`, `off` or `unavailable`).
+pub const PRESENCE: &str = "presence";
+/// The name of the field that says that what the host draws has stopped
+/// working. It is there only then, and false.
+pub const PRESENCE_ALIVE: &str = "presence_alive";
+
+/// What a status says the person is shown: `on`, `record`, `off` or
+/// `unavailable`, which it also is once the drawing has stopped. Empty when
+/// the host does not say, as an older one.
+pub fn presence_in(status: &serde_json::Value) -> &str {
+    if status[PRESENCE_ALIVE] == false {
+        return "unavailable";
+    }
+    status[PRESENCE].as_str().unwrap_or("")
+}
 
 fn value<T: Serialize>(v: &T) -> Result<Value> {
     serde_json::to_value(v).map_err(|e| Error::os(format!("cannot encode the answer: {e}")))
@@ -100,7 +116,7 @@ fn run(
             audit
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .record(&results);
+                .record(&crate::presence::client_now(), &results);
             value(&results)
         }
         "changes" => {
@@ -165,6 +181,7 @@ pub use client_side::RemoteDesktop;
 #[cfg(any(windows, unix))]
 mod client_side {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
 
     use deskhawk_core::place::Display;
@@ -190,6 +207,7 @@ mod client_side {
     pub struct RemoteDesktop {
         client: String,
         idle: Mutex<Vec<Door>>,
+        opened: AtomicU64,
     }
 
     impl RemoteDesktop {
@@ -204,14 +222,33 @@ mod client_side {
             let remote = Self {
                 client: client.to_string(),
                 idle: Mutex::new(Vec::new()),
+                opened: AtomicU64::new(0),
             };
             let door = remote.open()?;
             remote.give_back(door);
             Ok(remote)
         }
 
+        /// Whether the engine host shows the person what agents do, in the
+        /// words of [`presence_in`](super::presence_in). An error when the host did not answer, which
+        /// tells nothing about it.
+        pub fn presence(&self) -> Result<String> {
+            let status = self.ask(json!({ "op": "status" }))?;
+            Ok(super::presence_in(&status).to_string())
+        }
+
+        /// How many connections were opened so far. After a new one the engine
+        /// host can be another than before, so what was asked of it has to be
+        /// asked again.
+        pub fn connections(&self) -> u64 {
+            self.opened.load(Ordering::SeqCst)
+        }
+
         fn open(&self) -> Result<Door> {
-            Door::open(false, &self.client).map_err(|fail| Error::os(crate::fail_text(&fail)))
+            let door = Door::open(false, &self.client)
+                .map_err(|fail| Error::os(crate::fail_text(&fail)))?;
+            self.opened.fetch_add(1, Ordering::SeqCst);
+            Ok(door)
         }
 
         fn idle(&self) -> std::sync::MutexGuard<'_, Vec<Door>> {

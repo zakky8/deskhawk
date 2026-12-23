@@ -12,6 +12,8 @@
 //! every change. The rules are here and are tested with a pretend pasteboard;
 //! `mac/board.rs` holds the system's calls.
 
+use std::time::Duration;
+
 use deskhawk_core::{Error, Result};
 use deskhawk_scene::lend::{self, Keeper, Loan, Waits};
 use deskhawk_scene::paste::{with_the_old, Back, CHANGED, MARKED, NOT_WHOLE};
@@ -53,6 +55,11 @@ const MARKS: [&str; 7] = [
 /// More than this many bytes are not kept aside for a paste.
 const MOST_KEPT: usize = 64 * 1024 * 1024;
 
+/// How many times it is tried to put the old content back, and how long
+/// between two tries.
+const TRIES: usize = 3;
+const AGAIN: Duration = Duration::from_millis(20);
+
 /// One thing on the pasteboard: its types in their order, with their data.
 pub(crate) type Item = Vec<(String, Vec<u8>)>;
 
@@ -72,6 +79,10 @@ pub(crate) trait Calls: Clone + Send + Sync + 'static {
     /// Put these there, after the `clear` that returned this count. Fails when
     /// another program has taken the pasteboard since.
     fn write(&self, items: &[Item], count: i64) -> Result<()>;
+    /// Wait before another try. Another program can copy meanwhile.
+    fn pause(&self) {
+        std::thread::sleep(AGAIN);
+    }
 }
 
 fn is_one_of(name: &str, names: &[&str]) -> bool {
@@ -150,14 +161,27 @@ impl<C: Calls> Keeper for Owner<C> {
         if self.calls.count() != self.ours {
             return Ok(Back::Newer);
         }
-        let cleared = self.calls.clear();
-        if self.old.is_empty() {
-            return Ok(Back::Old);
-        }
-        match self.calls.write(&self.old, cleared) {
-            Ok(()) => Ok(Back::Old),
-            Err(_) if self.calls.count() != cleared => Ok(Back::Newer),
-            Err(e) => Err(e),
+        let mut tries = 0;
+        loop {
+            // Also before another try: a part may have been taken.
+            let cleared = self.calls.clear();
+            if self.old.is_empty() {
+                return Ok(Back::Old);
+            }
+            let Err(e) = self.calls.write(&self.old, cleared) else {
+                return Ok(Back::Old);
+            };
+            tries += 1;
+            if tries < TRIES {
+                self.calls.pause();
+            }
+            // After the pause: what was copied in it is newer and stays.
+            if self.calls.count() != cleared {
+                return Ok(Back::Newer);
+            }
+            if tries == TRIES {
+                return Err(e);
+            }
         }
     }
 }
@@ -241,7 +265,6 @@ fn text_of(name: &str, data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex, MutexGuard};
-    use std::time::Duration;
 
     use deskhawk_core::ErrorCode;
     use deskhawk_scene::paste::Lent;
@@ -370,6 +393,9 @@ mod tests {
             }
             state.on = items.to_vec();
             Ok(())
+        }
+        fn pause(&self) {
+            self.maybe_copy("pause");
         }
     }
 
@@ -500,9 +526,39 @@ mod tests {
         assert_eq!(error(lend(&fake, "new", PATIENT)).message, "not taken");
         assert_eq!(fake.on(), before);
         // Both fail: that is told.
-        fake.state().broken = 2;
+        fake.state().broken = 1 + TRIES;
         let e = error(lend(&fake, "new", PATIENT));
         assert!(e.message.contains("is not back"), "{}", e.message);
+    }
+
+    #[test]
+    fn old_content_that_is_not_taken_is_tried_again() {
+        for fails in 0..=TRIES {
+            let fake = copied();
+            let before = fake.on();
+            let mut loan = lend(&fake, "new", PATIENT).unwrap();
+            fake.state().broken = fails;
+            let back = loan.give_back();
+            if fails < TRIES {
+                assert_eq!(back.unwrap(), Back::Old, "{fails}");
+                assert_eq!(fake.on(), before, "{fails}");
+            } else {
+                assert_eq!(error(back).message, "not taken");
+            }
+            // Once for our text, and once for every try.
+            assert_eq!(fake.state().clears, 1 + TRIES.min(fails + 1));
+        }
+        // What is copied between two tries, or right before the second one is
+        // written, is newer and stays.
+        for (at, clears) in [(("pause", 1), 2), (("write", 2), 3)] {
+            let fake = copied();
+            let mut loan = lend(&fake, "new", PATIENT).unwrap();
+            fake.state().broken = 1;
+            fake.state().copies_at = Some(at);
+            assert_eq!(loan.give_back().unwrap(), Back::Newer, "{at:?}");
+            assert_eq!(fake.on()[0][0].1, b"newer", "{at:?}");
+            assert_eq!(fake.state().clears, clears, "{at:?}");
+        }
     }
 
     #[test]

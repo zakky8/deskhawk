@@ -498,6 +498,33 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_nobody_waits_for_any_more_never_begins() {
+        // As a call that moves the keyboard focus, when every worker is held up.
+        let pool = Pool::start(1500).unwrap();
+        for _ in 0..MAX_THREADS {
+            drop(pool.begin(None, |_| std::thread::sleep(400 * MS)));
+        }
+        let (began, saw) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mark = Arc::clone(&began);
+        let late = pool.run(100 * MS, move |_| {
+            mark.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(late.unwrap_err().code, ErrorCode::Timeout);
+        // The next one in the same queue does run.
+        let mark = Arc::clone(&saw);
+        let next = pool.run(2000 * MS, move |_| {
+            mark.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+        assert!(next.is_ok() && saw.load(Ordering::SeqCst));
+        assert!(!began.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn more_stuck_jobs_than_base_threads_do_not_hold_up_new_work() {
         let pool = Pool::start(1500).unwrap();
         for _ in 0..BASE_THREADS + 2 {

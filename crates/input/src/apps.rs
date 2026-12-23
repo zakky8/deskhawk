@@ -44,12 +44,16 @@ pub fn open(program: &Program, ready: &dyn Fn() -> Result<()>) -> Result<()> {
 
 /// What a shortcut starts, as the app limit names it. Nothing when it leads to
 /// no file on a drive: a web or network address can end in `notepad.exe` too,
-/// and what opens then is a browser or a file of another computer. Empty for
-/// a part of Windows that is not a file, such as the Control Panel.
-fn app_of_target(target: &str) -> Option<String> {
+/// and what opens then is a browser or a file of another computer. So can a
+/// drive letter that stands for a network folder: `on_network` tells that of a
+/// path. Empty for a part of Windows that is not a file, such as the Control
+/// Panel.
+fn app_of_target(target: &str, on_network: impl Fn(&str) -> bool) -> Option<String> {
     match target.as_bytes() {
         [b':', b':', b'{', ..] => Some(String::new()),
-        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => app_of(target),
+        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => {
+            app_of(target).filter(|_| !on_network(target))
+        }
         _ => None,
     }
 }
@@ -134,9 +138,9 @@ mod imp {
     };
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IKnownFolderManager, IShellItem,
-        IShellItem2, KnownFolderManager, SHCreateStreamOnFileEx, SHGetIDListFromObject,
-        ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST,
-        SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIGDN, SIGDN_NORMALDISPLAY,
+        IShellItem2, KnownFolderManager, PathIsNetworkPathW, SHCreateStreamOnFileEx,
+        SHGetIDListFromObject, ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI,
+        SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIGDN, SIGDN_NORMALDISPLAY,
         SIGDN_PARENTRELATIVEPARSING,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -214,6 +218,13 @@ mod imp {
         }
     }
 
+    /// Is this path on a drive letter that stands for a network folder? This
+    /// goes by the drive and does not look for the file.
+    pub fn on_network(path: &str) -> bool {
+        // SAFETY: a zero-terminated string that lives through the call.
+        unsafe { PathIsNetworkPathW(&HSTRING::from(path)) }.as_bool()
+    }
+
     /// What an entry starts, as [`app_of_target`] says it.
     fn app(item: &IShellItem, id: &str) -> Option<String> {
         // SAFETY: a plain call on a live item; `taken` frees the string.
@@ -222,7 +233,10 @@ mod imp {
             .ok()
             .and_then(|item| taken(unsafe { item.GetString(&PKEY_Link_TargetParsingPath) }));
         match target {
-            Some(target) => app_of_target(&target),
+            // No test sees which question is handed over here: that takes a
+            // drive letter that stands for a network folder. Both sides have
+            // their own.
+            Some(target) => app_of_target(&target, on_network),
             // No shortcut: a packaged app, whose manifest names the file. An
             // app without one runs in a program that is not known here.
             None => {
@@ -426,7 +440,8 @@ mod tests {
             ("C:\\x\\.exe", None),
             ("", None),
         ] {
-            assert_eq!(app_of_target(target).as_deref(), app, "{target:?}");
+            let is = app_of_target(target, |_| false);
+            assert_eq!(is.as_deref(), app, "{target:?}");
         }
         // The manifest of a package names its file from the package's folder.
         let packaged = app_of("app\\Two.Dots.EXE");
@@ -448,8 +463,31 @@ mod tests {
             "C:notepad.exe",
             "7:\\notepad.exe",
         ] {
-            assert_eq!(app_of_target(target), None, "{target:?}");
+            assert_eq!(app_of_target(target, |_| false), None, "{target:?}");
         }
+    }
+
+    #[test]
+    fn a_file_on_a_network_drive_is_no_program_of_this_pc() {
+        let z = |path: &str| path.starts_with(['Z', 'z']);
+        for target in ["Z:\\x.exe", "z:/x/tool.exe", "Z:\\console.msc"] {
+            assert_eq!(app_of_target(target, z), None, "{target:?}");
+        }
+        assert_eq!(app_of_target("C:\\Z\\x.exe", z).as_deref(), Some("x"));
+        // What is no file is on no drive, so nothing is asked about it.
+        let part = "::{26EE0668-A00A-44D7-9371-BEB064C98683}";
+        let asked = |_: &str| panic!("asked");
+        assert_eq!(app_of_target(part, asked).as_deref(), Some(""));
+    }
+
+    /// Asks the system about the drive that Windows is on, and about a path
+    /// that says itself that it is on another computer. No file is looked for.
+    #[cfg(windows)]
+    #[test]
+    fn the_system_tells_a_drive_of_this_pc_from_the_network() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert!(!imp::on_network(&format!("{windows}\\notepad.exe")));
+        assert!(imp::on_network("\\\\server\\share\\notepad.exe"));
     }
 
     /// What the thread did, in order.

@@ -28,6 +28,14 @@ pub const MAX_RUNS: usize = 1000;
 const CLIENT: &str = "bench";
 /// One window gets at most this long, so a slow app cannot hold the bench up.
 const WINDOW_BUDGET: Duration = Duration::from_secs(5);
+/// How long the bench rests before each call of a row "after a pause". The
+/// engine may answer `see` from what it read less than 100 ms ago. After this
+/// it reads the window again, as it does for an agent that calls seconds
+/// apart.
+const PAUSE: Duration = Duration::from_millis(150);
+/// One row "after a pause" takes about this long at most, and so does the
+/// focused window with every element, so that they add under ten seconds.
+const PAUSED_BUDGET: Duration = Duration::from_secs(2);
 /// How long the fixture may take to show its window.
 const FIXTURE_START: Duration = Duration::from_secs(15);
 /// How long a change may take to become readable before a run is given up.
@@ -76,7 +84,12 @@ pub struct Options {
     pub fake: bool,
     /// Print the sizes only, and time nothing.
     pub sizes: bool,
+    /// Print one JSON object at the end instead of lines.
+    pub json: bool,
 }
+
+/// Median, minimum and maximum, in milliseconds.
+type Spread = (f64, f64, f64);
 
 /// Samples of one measurement, in milliseconds.
 #[derive(Default)]
@@ -93,8 +106,33 @@ impl Samples {
         }
     }
 
-    /// Median, minimum, maximum.
-    fn summary(&self) -> Option<(f64, f64, f64)> {
+    /// The first call, and the median, minimum and maximum of the calls after
+    /// it, when there are any. The first one often pays for something that the
+    /// others do not, so it is no part of their numbers.
+    fn apart(&self) -> Option<(f64, Option<Spread>)> {
+        let (first, rest) = self.0.split_first()?;
+        Some((*first, Samples(rest.to_vec()).summary()))
+    }
+
+    /// The numbers of a row in words. `n` counts the first call too.
+    fn numbers(&self) -> Option<String> {
+        let n = self.0.len();
+        Some(match self.apart()? {
+            (first, Some((median, min, max))) => format!(
+                "median {median:>9.3} ms   min {min:>9.3}   max {max:>9.3}   first {first:>9.3}   n={n}"
+            ),
+            (first, None) => format!("first {first:>9.3} ms, no call after it   n={n}"),
+        })
+    }
+
+    /// The median of the calls after the first, or that one when it is alone.
+    fn typical(&self) -> Option<f64> {
+        let (first, rest) = self.apart()?;
+        Some(rest.map_or(first, |(median, ..)| median))
+    }
+
+    /// Median, minimum, maximum of all.
+    fn summary(&self) -> Option<Spread> {
         let mut v = self.0.clone();
         if v.is_empty() {
             return None;
@@ -110,20 +148,124 @@ impl Samples {
     }
 
     fn line(&self, label: &str) -> String {
-        match self.summary() {
-            Some((median, min, max)) => format!(
-                "  {label:<36} median {median:>9.3} ms   min {min:>9.3}   max {max:>9.3}   n={}",
-                self.0.len()
-            ),
+        match self.numbers() {
+            Some(numbers) => format!("  {label:<36} {numbers}"),
             None => format!("  {label:<36} no samples"),
         }
     }
 }
 
-fn put(out: &mut dyn Write, line: &str) {
-    // A closed pipe must not stop the bench half way through its clean-up.
-    let _ = writeln!(out, "{line}");
-    let _ = out.flush();
+/// Milliseconds as they are printed: to the microsecond.
+fn ms(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// What the bench has to say goes here: as lines while it runs, or gathered
+/// for one JSON object at its end.
+struct Paper<'a> {
+    out: &'a mut dyn Write,
+    json: Option<Gathered>,
+}
+
+/// The parts of the JSON object. It holds what the lines hold: numbers, and
+/// words of the bench's own.
+#[derive(Default)]
+struct Gathered {
+    section: Option<String>,
+    rows: Vec<Value>,
+    sizes: Vec<Value>,
+    notes: Vec<Value>,
+}
+
+impl<'a> Paper<'a> {
+    fn new(json: bool, out: &'a mut dyn Write) -> Self {
+        Self {
+            out,
+            json: json.then(Gathered::default),
+        }
+    }
+
+    fn print(&mut self, line: &str) {
+        // A closed pipe must not stop the bench half way through its clean-up.
+        let _ = writeln!(self.out, "{line}");
+        let _ = self.out.flush();
+    }
+
+    /// The first line. In JSON its parts are fields of the object.
+    fn title(&mut self, line: &str) {
+        if self.json.is_none() {
+            self.print(line);
+        }
+    }
+
+    /// The line over a group of rows.
+    fn heading(&mut self, line: &str) {
+        match &mut self.json {
+            Some(json) => json.section = Some(line.to_string()),
+            None => self.print(line),
+        }
+    }
+
+    /// One measurement. A name that begins with blanks is a part of the row
+    /// before it.
+    fn row(&mut self, name: &str, samples: &Samples) {
+        self.row_with(&samples.line(name), name, samples, json!({}));
+    }
+
+    /// The same with a line and with further fields of its own.
+    fn row_with(&mut self, line: &str, name: &str, samples: &Samples, more: Value) {
+        let Some(json) = &mut self.json else {
+            return self.print(line);
+        };
+        let first = samples.0.first().copied().map(ms);
+        let rest = samples.apart().and_then(|(_, rest)| rest);
+        let mut row = json!({
+            "section": json.section,
+            "name": name.trim_start(),
+            "n": samples.0.len(),
+            "first_ms": first,
+            "median_ms": rest.map(|(median, ..)| ms(median)),
+            "min_ms": rest.map(|(_, min, _)| ms(min)),
+            "max_ms": rest.map(|(.., max)| ms(max)),
+        });
+        if name.starts_with(' ') {
+            let whole = json.rows.iter().rev().find(|row| row["part_of"].is_null());
+            row["part_of"] = whole.map_or(Value::Null, |row| row["name"].clone());
+        }
+        if let (Value::Object(row), Value::Object(more)) = (&mut row, more) {
+            row.extend(more);
+        }
+        json.rows.push(row);
+    }
+
+    /// One size, which is in bytes unless its name says otherwise.
+    fn size(&mut self, name: &str, size: usize) {
+        match &mut self.json {
+            Some(json) => json.sizes.push(json!({ "name": name, "size": size })),
+            None => self.print(&format!("  {name:<52} {size:>7}")),
+        }
+    }
+
+    /// Print the object, with these fields before what was gathered.
+    fn finish(&mut self, mut object: Value) {
+        let Some(json) = self.json.take() else { return };
+        object["rows"] = json.rows.into();
+        object["sizes"] = json.sizes.into();
+        object["notes"] = json.notes.into();
+        self.print(&object.to_string());
+    }
+}
+
+/// A line that is neither a heading nor a measurement.
+fn put(out: &mut Paper<'_>, line: &str) {
+    match &mut out.json {
+        Some(_) if line.is_empty() => {}
+        Some(json) => json.notes.push(json!({
+            "section": json.section,
+            "text": line.trim_start(),
+        })),
+        None => out.print(line),
+    }
 }
 
 /// One tool call through the host, timed from this side of the pipe.
@@ -203,51 +345,29 @@ fn word(v: &Value) -> String {
 
 /// The sizes that need no engine: what is put in front of the model before
 /// the first call.
-fn fixed_sizes(out: &mut dyn Write) {
-    put(
-        out,
-        "sizes in bytes (a model pays roughly one token for four bytes)",
-    );
-    let line = |label: &str, n: usize| format!("  {label:<52} {n:>7}");
+fn fixed_sizes(out: &mut Paper<'_>) {
+    out.heading("sizes in bytes (a model pays roughly one token for four bytes)");
     #[cfg(feature = "mcp")]
     {
-        put(
-            out,
-            &line(
-                "MCP tools/list: the six tool definitions",
-                crate::tools::definitions().to_string().len(),
-            ),
+        out.size(
+            "MCP tools/list: the tool definitions",
+            crate::tools::definitions().to_string().len(),
         );
-        put(
-            out,
-            &line("MCP server instructions", crate::tools::INSTRUCTIONS.len()),
-        );
+        out.size("MCP server instructions", crate::tools::INSTRUCTIONS.len());
     }
-    put(
-        out,
-        &line(
-            "skill description (characters)",
-            crate::skill::description().chars().count(),
-        ),
+    out.size(
+        "skill description (characters)",
+        crate::skill::description().chars().count(),
     );
-    put(
-        out,
-        &line("SKILL.md, the whole file", crate::skill::TEXT.len()),
-    );
+    out.size("SKILL.md, the whole file", crate::skill::TEXT.len());
 }
 
 /// The size of one `see` reply, as text and as JSON.
-fn reply_sizes(out: &mut dyn Write, what: &str, sizes: Sizes) {
+fn reply_sizes(out: &mut Paper<'_>, what: &str, sizes: Sizes) {
     match sizes {
         Ok((text, json)) => {
-            put(
-                out,
-                &format!("  {:<52} {text:>7}", format!("see reply, {what}: text")),
-            );
-            put(
-                out,
-                &format!("  {:<52} {json:>7}", format!("see reply, {what}: --json")),
-            );
+            out.size(&format!("see reply, {what}: text"), text);
+            out.size(&format!("see reply, {what}: --json"), json);
         }
         Err(why) => put(out, &format!("  see reply, {what}: not read ({why})")),
     }
@@ -280,15 +400,12 @@ fn see_sizes(door: &mut Door, arguments: &Value, patience: Duration) -> Result<S
 
 /// `bench --sizes`: the sizes and nothing else. `fixture` is the checked
 /// path of the test window program, if one is to be started.
-fn run_sizes(opts: &Options, fixture: Option<&Path>, out: &mut dyn Write) -> Result<i32, Fail> {
-    put(
-        out,
-        &format!(
-            "deskhawk sizes {}, {}",
-            env!("CARGO_PKG_VERSION"),
-            Utc::now().iso()
-        ),
-    );
+fn run_sizes(opts: &Options, fixture: Option<&Path>, out: &mut Paper<'_>) -> Result<i32, Fail> {
+    out.title(&format!(
+        "deskhawk sizes {}, {}",
+        env!("CARGO_PKG_VERSION"),
+        Utc::now().iso()
+    ));
     fixed_sizes(out);
     let mut door = Door::open(opts.fake, CLIENT)?;
     let (what, sizes) = match fixture {
@@ -323,6 +440,19 @@ fn run_sizes(opts: &Options, fixture: Option<&Path>, out: &mut dyn Write) -> Res
 
 /// Run the bench. Returns the process exit code.
 pub fn run(opts: &Options, out: &mut dyn Write) -> Result<i32, Fail> {
+    let out = &mut Paper::new(opts.json, out);
+    let mut about = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "time": Utc::now().iso(),
+    });
+    let done = run_on(opts, out, &mut about)?;
+    out.finish(about);
+    Ok(done)
+}
+
+/// The same on this paper. What the JSON object says of the whole run goes
+/// into `about`.
+fn run_on(opts: &Options, out: &mut Paper<'_>, about: &mut Value) -> Result<i32, Fail> {
     // The fake desktop starts nothing, whatever `--fixture` names.
     let fixture = match &opts.fixture {
         Some(given) if !opts.fake => {
@@ -340,15 +470,16 @@ pub fn run(opts: &Options, out: &mut dyn Write) -> Result<i32, Fail> {
     let mut door = Door::open(opts.fake, CLIENT)?;
     let first_connect = begun.elapsed();
     let status = tool(&mut door, "status", json!({}))?;
-    put(
-        out,
-        &format!(
-            "deskhawk bench {} on {}, {}, {runs} runs",
-            env!("CARGO_PKG_VERSION"),
-            word(&status.data["platform"]),
-            Utc::now().iso()
-        ),
-    );
+    about["platform"] = json!(word(&status.data["platform"]));
+    about["runs"] = json!(runs);
+    about["host_pid"] = door.host["pid"].clone();
+    about["first_connect_ms"] = json!(ms(first_connect.as_secs_f64() * 1000.0));
+    out.title(&format!(
+        "deskhawk bench {} on {}, {}, {runs} runs",
+        env!("CARGO_PKG_VERSION"),
+        word(&status.data["platform"]),
+        Utc::now().iso()
+    ));
     put(
         out,
         &format!(
@@ -360,6 +491,22 @@ pub fn run(opts: &Options, out: &mut dyn Write) -> Result<i32, Fail> {
     put(
         out,
         "timings are wall-clock milliseconds for one whole call, seen from the caller",
+    );
+    put(
+        out,
+        "each row names its first call apart: median, min and max are of the calls after it, n counts them all",
+    );
+    put(out, "see is timed in two ways:");
+    put(
+        out,
+        "  in quick succession: one call right after the other, so most answers can come from the engine's memory",
+    );
+    put(
+        out,
+        &format!(
+            "  after a pause: {} ms of rest before each call, so the window is read again, as for an agent that calls seconds apart",
+            PAUSE.as_millis()
+        ),
     );
     put(
         out,
@@ -381,10 +528,7 @@ pub fn run(opts: &Options, out: &mut dyn Write) -> Result<i32, Fail> {
     let sized: (&str, Sizes);
     if opts.fake && opts.fixture.is_some() {
         put(out, "");
-        put(
-            out,
-            "fixture: the fake desktop's own window (nothing was started)",
-        );
+        out.heading("fixture: the fake desktop's own window (nothing was started)");
         failed |= !bench_acting(&mut door, FAKE_WINDOW, runs, out)?;
         let sizes = see_sizes(&mut door, &json!({ "window": FAKE_WINDOW }), AT_ONCE)?;
         sized = ("the fake desktop's window", sizes);
@@ -405,14 +549,14 @@ pub fn run(opts: &Options, out: &mut dyn Write) -> Result<i32, Fail> {
     Ok(i32::from(failed))
 }
 
-fn bench_status(door: &mut Door, fake: bool, runs: usize, out: &mut dyn Write) -> Result<(), Fail> {
+fn bench_status(door: &mut Door, fake: bool, runs: usize, out: &mut Paper<'_>) -> Result<(), Fail> {
     put(out, "");
-    put(out, "status");
+    out.heading("status");
     let mut calls = Samples::default();
     for _ in 0..runs {
         calls.add(tool(door, "status", json!({}))?.took);
     }
-    put(out, &calls.line("status, one connection"));
+    out.row("status, one connection", &calls);
     let mut connects = Samples::default();
     for _ in 0..runs {
         let begun = Instant::now();
@@ -420,7 +564,7 @@ fn bench_status(door: &mut Door, fake: bool, runs: usize, out: &mut dyn Write) -
         fresh.call("status", json!({}))?;
         connects.add(begun.elapsed());
     }
-    put(out, &connects.line("connect, hello and status"));
+    out.row("connect, hello and status", &connects);
     Ok(())
 }
 
@@ -434,9 +578,15 @@ struct SeeReport {
     error: Option<&'static str>,
 }
 
-/// Time `see` with these arguments: up to `runs` calls, within the
-/// per-window budget, stopping at the first error.
-fn time_see(door: &mut Door, arguments: &Value, runs: usize) -> Result<SeeReport, Fail> {
+/// Time `see` with these arguments: up to `runs` calls with this rest before
+/// each, within this budget, stopping at the first error.
+fn time_see(
+    door: &mut Door,
+    arguments: &Value,
+    runs: usize,
+    rest: Duration,
+    budget: Duration,
+) -> Result<SeeReport, Fail> {
     let mut r = SeeReport {
         whole: Samples::default(),
         read: Samples::default(),
@@ -448,6 +598,7 @@ fn time_see(door: &mut Door, arguments: &Value, runs: usize) -> Result<SeeReport
     };
     let begun = Instant::now();
     for _ in 0..runs {
+        std::thread::sleep(rest);
         let reply = tool(door, "see", arguments.clone())?;
         if reply.failed {
             r.error = Some(code(&reply.data));
@@ -460,17 +611,35 @@ fn time_see(door: &mut Door, arguments: &Value, runs: usize) -> Result<SeeReport
         r.listed = reply.data["elements"].as_array().map_or(0, Vec::len);
         r.total = reply.data["total"].as_u64().unwrap_or(0);
         r.has_tree = reply.data["has_tree"] == true;
-        if begun.elapsed() > WINDOW_BUDGET {
+        if begun.elapsed() > budget {
             break;
         }
     }
     Ok(r)
 }
 
-fn bench_focused(door: &mut Door, runs: usize, out: &mut dyn Write) -> Result<(), Fail> {
+fn bench_focused(door: &mut Door, runs: usize, out: &mut Paper<'_>) -> Result<(), Fail> {
     put(out, "");
-    put(out, "see, focused window (scope interactive, max 250)");
-    let r = time_see(door, &json!({}), runs)?;
+    out.heading("see, focused window (scope interactive, max 250)");
+    see_both_ways(door, &json!({}), runs, WINDOW_BUDGET, out)?;
+    put(out, "");
+    out.heading(&format!(
+        "see, focused window, every element (scope all, offscreen too, max {SEE_ALL_MAX})"
+    ));
+    let every = json!({ "scope": "all", "offscreen": true, "max": SEE_ALL_MAX });
+    see_both_ways(door, &every, runs, PAUSED_BUDGET, out)
+}
+
+/// `see` with these arguments in quick succession, within this budget, and
+/// after a pause.
+fn see_both_ways(
+    door: &mut Door,
+    arguments: &Value,
+    runs: usize,
+    budget: Duration,
+    out: &mut Paper<'_>,
+) -> Result<(), Fail> {
+    let r = time_see(door, arguments, runs, Duration::ZERO, budget)?;
     if let Some(first) = r.first_ms {
         put(
             out,
@@ -483,16 +652,25 @@ fn bench_focused(door: &mut Door, runs: usize, out: &mut dyn Write) -> Result<()
                 format!("  no accessibility data; first call {first:.3} ms")
             },
         );
-        put(out, &r.whole.line("see"));
-        put(out, &r.read.line("  of which the engine's read"));
     }
-    if let Some(code) = r.error {
-        put(
-            out,
-            &format!("  error {code} after {} calls", r.whole.0.len()),
-        );
+    see_rows(&r, "see in quick succession", out);
+    if r.error.is_none() {
+        let r = time_see(door, arguments, runs, PAUSE, PAUSED_BUDGET)?;
+        see_rows(&r, "see after a pause", out);
     }
     Ok(())
+}
+
+/// The rows of one way to call `see`.
+fn see_rows(r: &SeeReport, label: &str, out: &mut Paper<'_>) {
+    if !r.whole.0.is_empty() {
+        out.row(label, &r.whole);
+        out.row("  of which the engine's read", &r.read);
+    }
+    if let Some(code) = r.error {
+        let after = r.whole.0.len();
+        put(out, &format!("  {label}: error {code} after {after} calls"));
+    }
 }
 
 /// A window to read: its id as the selector the tools take, and whether it
@@ -507,10 +685,10 @@ struct Window {
 fn bench_windows(
     door: &mut Door,
     runs: usize,
-    out: &mut dyn Write,
+    out: &mut Paper<'_>,
 ) -> Result<Option<Vec<Window>>, Fail> {
     put(out, "");
-    put(out, "window list");
+    out.heading("window list");
     let mut times = Samples::default();
     let mut count = (0, 0);
     let mut readable = Vec::new();
@@ -539,7 +717,7 @@ fn bench_windows(
         out,
         &format!("  {} windows, {} with accessibility data", count.0, count.1),
     );
-    put(out, &times.line("windows"));
+    out.row("windows", &times);
     Ok(Some(readable))
 }
 
@@ -547,13 +725,11 @@ fn bench_each_window(
     door: &mut Door,
     windows: &[Window],
     runs: usize,
-    out: &mut dyn Write,
+    out: &mut Paper<'_>,
 ) -> Result<(), Fail> {
     put(out, "");
-    put(
-        out,
-        &format!(
-            "see, each window with accessibility data (scope all, offscreen too, max {SEE_ALL_MAX})"
+    out.heading(&format!(
+            "see, each window with accessibility data (scope all, offscreen too, max {SEE_ALL_MAX}), in quick succession"
         ),
     );
     let mut elements = 0;
@@ -562,24 +738,29 @@ fn bench_each_window(
         let number = index + 1;
         let arguments =
             json!({ "window": w.id, "scope": "all", "offscreen": true, "max": SEE_ALL_MAX });
-        let r = time_see(door, &arguments, runs)?;
+        let r = time_see(door, &arguments, runs, Duration::ZERO, WINDOW_BUDGET)?;
         let state = if w.minimized { " (minimized)" } else { "" };
-        match (r.whole.summary(), r.error) {
-            (Some((median, min, max)), error) => {
-                put(
-                    out,
+        match (r.whole.numbers(), r.error) {
+            (Some(numbers), error) => {
+                let mut more = json!({ "elements": r.total, "minimized": w.minimized });
+                if let Some(code) = error {
+                    more["error"] = json!(code);
+                }
+                out.row_with(
                     &format!(
-                        "  window {number:>2}{state}: {:>5} elements   median {median:>9.3} ms   min {min:>9.3}   max {max:>9.3}   n={}{}",
+                        "  window {number:>2}{state}: {:>5} elements   {numbers}{}",
                         r.total,
-                        r.whole.0.len(),
                         match error {
                             Some(code) => format!("   then error {code}"),
                             None => String::new(),
                         }
                     ),
+                    &format!("window {number}"),
+                    &r.whole,
+                    more,
                 );
                 elements += r.total;
-                medians.add_ms(median);
+                medians.add_ms(r.whole.typical().unwrap_or(f64::NAN));
             }
             (None, Some(code)) => put(out, &format!("  window {number:>2}{state}: error {code}")),
             (None, None) => {}
@@ -671,10 +852,10 @@ fn bench_fixture(
     door: &mut Door,
     path: &Path,
     runs: usize,
-    out: &mut dyn Write,
+    out: &mut Paper<'_>,
 ) -> Result<(bool, Sizes), Fail> {
     put(out, "");
-    put(out, "fixture: started for this bench, stopped at its end");
+    out.heading("fixture: started for this bench, stopped at its end");
     if engine_stopped(door)? {
         put(out, &format!("  not measured: {STOPPED}"));
         return Ok((false, Err("the engine is stopped")));
@@ -767,7 +948,7 @@ fn bench_acting(
     door: &mut Door,
     window: &str,
     runs: usize,
-    out: &mut dyn Write,
+    out: &mut Paper<'_>,
 ) -> Result<bool, Fail> {
     let add = match find_add(door, window)? {
         Ok(r) => r,
@@ -781,6 +962,7 @@ fn bench_acting(
     };
     let count_before = read_count(door, window)?;
     let see_arguments = json!({ "window": window });
+    let paused = time_see(door, &see_arguments, runs, PAUSE, PAUSED_BUDGET)?;
 
     let mut see = Samples::default();
     let mut see_after = Samples::default();
@@ -858,11 +1040,12 @@ fn bench_acting(
         }
     }
 
-    put(out, &see.line("see, nothing changed"));
-    put(out, &see_after.line("see, right after a change"));
-    put(out, &act.line("act: invoke Add, whole call"));
-    put(out, &engine_ms.line("  of which the step itself"));
-    put(out, &visible.line("act returned -> change read by wait"));
+    out.row("see, nothing changed", &see);
+    see_rows(&paused, "see, nothing changed, after a pause", out);
+    out.row("see, right after a change", &see_after);
+    out.row("act: invoke Add, whole call", &act);
+    out.row("  of which the step itself", &engine_ms);
+    out.row("act returned -> change read by wait", &visible);
     let words = |list: &[(String, usize)]| {
         if list.is_empty() {
             "none".to_string()
@@ -904,7 +1087,7 @@ fn bench_acting(
             put(out, &format!("  stopped early: {why}"));
             false
         }
-        None => done == runs,
+        None => done == runs && paused.error.is_none(),
     })
 }
 
@@ -914,13 +1097,10 @@ fn bench_command_line(
     door: &mut Door,
     fake: bool,
     runs: usize,
-    out: &mut dyn Write,
+    out: &mut Paper<'_>,
 ) -> Result<bool, Fail> {
     put(out, "");
-    put(
-        out,
-        "command line: a whole `deskhawk status`, process start to exit",
-    );
+    out.heading("command line: a whole `deskhawk status`, process start to exit");
     if engine_stopped(door)? {
         put(out, &format!("  not measured: {STOPPED}"));
         return Ok(false);
@@ -950,7 +1130,7 @@ fn bench_command_line(
             _ => bad += 1,
         }
     }
-    put(out, &times.line("deskhawk status"));
+    out.row("deskhawk status", &times);
     if bad > 0 {
         put(
             out,
@@ -973,13 +1153,75 @@ mod tests {
             s.add_ms(ms);
         }
         assert_eq!(s.summary(), Some((3.0, 1.0, 5.0)));
+        assert_eq!(s.apart(), Some((5.0, Some((2.0, 1.0, 3.0)))));
         s.add(Duration::from_millis(7));
         assert_eq!(s.summary(), Some((4.0, 1.0, 7.0)));
         s.add_ms(f64::NAN);
         assert_eq!(s.0.len(), 4);
-        assert!(s
-            .line("label")
-            .contains("median     4.000 ms   min     1.000   max     7.000   n=4"));
+        assert!(s.line("label").contains(
+            "median     3.000 ms   min     1.000   max     7.000   first     5.000   n=4"
+        ));
+        assert_eq!(s.typical(), Some(3.0));
+    }
+
+    #[test]
+    fn as_json_a_row_has_the_numbers_of_its_line() {
+        let mut out = Vec::new();
+        let mut paper = Paper::new(true, &mut out);
+        paper.title("only in the text");
+        put(&mut paper, "a note before all sections");
+        paper.heading("group");
+        paper.row("whole", &Samples(vec![5.0, 1.0, 2.0, 4.00049]));
+        paper.row("  of which", &Samples(vec![0.5]));
+        paper.row("  of which", &Samples(vec![]));
+        put(&mut paper, "");
+        put(&mut paper, "  a note");
+        paper.size("reply", 12);
+        paper.finish(json!({ "version": "1" }));
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        let part = |n: usize, first: Value| {
+            json!({ "section": "group", "name": "of which", "part_of": "whole", "n": n,
+                "first_ms": first, "median_ms": null, "min_ms": null, "max_ms": null })
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({
+                "version": "1",
+                "rows": [
+                    { "section": "group", "name": "whole", "n": 4, "first_ms": 5.0,
+                        "median_ms": 2.0, "min_ms": 1.0, "max_ms": 4.0 },
+                    part(1, json!(0.5)),
+                    part(0, json!(null)),
+                ],
+                "sizes": [{ "name": "reply", "size": 12 }],
+                "notes": [
+                    { "section": null, "text": "a note before all sections" },
+                    { "section": "group", "text": "a note" },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn one_call_alone_is_the_first_and_there_is_no_median() {
+        let s = Samples(vec![5.0]);
+        assert_eq!(s.apart(), Some((5.0, None)));
+        assert_eq!(s.typical(), Some(5.0));
+        let line = s.line("x");
+        assert!(line.ends_with("first     5.000 ms, no call after it   n=1"));
+        assert!(!line.contains("median"));
+        assert_eq!(Samples::default().typical(), None);
+    }
+
+    #[test]
+    fn the_rows_after_a_pause_add_under_ten_seconds() {
+        // The engine keeps an answer for 100 ms.
+        assert!(PAUSE > Duration::from_millis(100));
+        // Three rows after a pause and one more in quick succession, each
+        // with a last call that begins at the end of its time.
+        let last = PAUSE + Duration::from_millis(300);
+        assert!((PAUSED_BUDGET + last) * 4 < Duration::from_secs(10));
     }
 
     /// A folder of this test's own under `target`.

@@ -3,10 +3,10 @@
 //!
 //! The commands speak it to the engine host over the host's pipe: they say
 //! who they are with `deskhawk/hello` and then make `tools/call` requests.
-//! Nobody else sees that conversation, and it is all a default build has.
+//! Nobody else sees that conversation.
 //!
-//! With the `mcp` feature the same loop is also an MCP server, on stdio and
-//! (through `deskhawk mcp`, a proxy) on the pipe. It then speaks both eras
+//! With the `mcp` feature, which is on by default, the same loop is also an
+//! MCP server, on stdio and (through `deskhawk mcp`, a proxy) on the pipe. It then speaks both eras
 //! of that protocol, as the 2026-07-28 revision describes for a "dual-era"
 //! server:
 //!
@@ -18,7 +18,10 @@
 //!
 //! A reader thread parses lines and answers what needs no engine (broken
 //! lines, `ping`, cancellations). One worker runs every other request in the
-//! order it arrived. The output carries JSON-RPC lines and nothing else.
+//! order it arrived. A `stop` of an MCP client takes effect in the reader, so
+//! it never waits behind a long call. What may wait for the worker is
+//! limited in number and size. The output carries JSON-RPC lines and nothing
+//! else.
 
 use std::collections::HashSet;
 use std::io::{BufRead, ErrorKind, Write};
@@ -27,9 +30,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+#[cfg(feature = "mcp")]
+use deskhawk_core::Desktop;
 use serde_json::{json, Value};
 
 use crate::format::plain;
+use crate::presence::acting_as;
 #[cfg(feature = "mcp")]
 use crate::tools;
 use crate::tools::{ChangeView, CursorSlot, Session};
@@ -46,6 +52,8 @@ const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 #[cfg(feature = "mcp")]
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 #[cfg(feature = "mcp")]
+const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
+#[cfg(feature = "mcp")]
 const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 #[cfg(feature = "mcp")]
 const META_SUBSCRIPTION: &str = "io.modelcontextprotocol/subscriptionId";
@@ -57,6 +65,8 @@ const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 /// `deskhawk/shutdown` was refused: the host stays up.
 const SHUTDOWN_REFUSED: i64 = -32000;
+/// The request was not taken, or not run; it can be sent again.
+const NOT_RUN: i64 = -32010;
 /// `UnsupportedProtocolVersion` of the 2026-07-28 revision.
 #[cfg(feature = "mcp")]
 const UNSUPPORTED_VERSION: i64 = -32022;
@@ -66,7 +76,17 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 #[cfg(feature = "mcp")]
 const CACHE_TTL_MS: u64 = 300_000;
 /// Longest line accepted, so a broken client cannot fill memory.
-pub(crate) const MAX_LINE: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_LINE: usize = 4 * 1024 * 1024;
+/// Most requests of one connection that wait for their turn, and most bytes
+/// their lines have together.
+const MAX_WAITING: usize = 64;
+const MAX_WAITING_BYTES: usize = 4 * 1024 * 1024;
+/// Requests to stop that still wait beyond these, each of a short line.
+const STOPS_BEYOND: usize = 16;
+const SHORT_LINE: usize = 4096;
+/// Most `subscriptions/listen` requests open on one connection.
+#[cfg(feature = "mcp")]
+const MAX_SUBSCRIPTIONS: usize = 16;
 
 #[cfg(feature = "mcp")]
 fn supported() -> Vec<&'static str> {
@@ -293,10 +313,46 @@ fn is_plain_ping(method: &str, params: &Value) -> bool {
     method == "ping"
 }
 
-/// Does this request ask the engine to stop? `status` with `"stop":true`,
-/// or the engine's own door with the op `stop`.
+/// The name an MCP client gives itself (`clientInfo.name`), made into one
+/// that `--client` takes: every run of other characters becomes a dash, and
+/// it is cut to 64. A client that gives no usable name is `mcp`, and so is one
+/// that takes a name of DeskHawk's own callers or has `deskhawk` in it, with
+/// dots or dashes between the letters or not: the badge leaves dots out.
+#[cfg(feature = "mcp")]
+fn mcp_client_name(info: Option<&Value>) -> String {
+    let given = info
+        .and_then(|i| i.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut name = String::new();
+    for c in given.chars() {
+        if name.len() == 64 {
+            break;
+        }
+        if c.is_ascii_alphanumeric() || "._-".contains(c) {
+            name.push(c);
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let name = name.trim_end_matches('-');
+    let bare = name.replace(['.', '-', '_'], "").to_ascii_lowercase();
+    let ours = ["cli", "bench", "pilot"].contains(&bare.as_str()) || bare.contains("deskhawk");
+    if crate::is_client_name(name) && !ours {
+        name.to_string()
+    } else {
+        "mcp".to_string()
+    }
+}
+
+/// Does this request ask the engine to stop? The `stop` tool, `status` with
+/// `"stop":true`, or the engine's own door with the op `stop`.
 fn asks_to_stop(method: &str, params: &Value) -> bool {
     match method {
+        #[cfg(feature = "mcp")]
+        "tools/call" if params.get("name").and_then(Value::as_str) == Some("stop") => {
+            tools::stop_reason(params.get("arguments").unwrap_or(&Value::Null)).is_ok()
+        }
         "tools/call" => {
             params.get("name").and_then(Value::as_str) == Some("status")
                 && params
@@ -306,6 +362,18 @@ fn asks_to_stop(method: &str, params: &Value) -> bool {
                     == Some(true)
         }
         m if m == crate::remote::METHOD => params.get("op").and_then(Value::as_str) == Some("stop"),
+        _ => false,
+    }
+}
+
+/// Would this request act on the desktop, or ask the person something? One
+/// that still waits when the caller has left is not run any more.
+fn does_something(method: &str, params: &Value) -> bool {
+    let field = |name: &str| params.get(name).and_then(Value::as_str);
+    match method {
+        "tools/call" => matches!(field("name"), Some("act" | "limit" | "clipboard")),
+        "deskhawk/limit" | "deskhawk/clipboard" => true,
+        m if m == crate::remote::METHOD => field("op") == Some("act"),
         _ => false,
     }
 }
@@ -373,6 +441,29 @@ pub enum Outcome {
     Subscribed(Value),
 }
 
+/// Has the caller of a request left, or cancelled it?
+pub type Gone = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The caller of a request, as the work for it asks about it.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    /// Asked before the work goes on. Once it says yes the request is not
+    /// run, and the caller is told so.
+    pub gone: &'a dyn Fn() -> bool,
+    /// The same question for the log alone, about work that is done in any
+    /// case: the caller still gets the reply of the work.
+    pub left: &'a dyn Fn() -> bool,
+}
+
+impl Caller<'static> {
+    /// One that waits for its reply.
+    #[cfg(any(test, feature = "mcp"))]
+    pub const STAYS: Self = Self {
+        gone: &|| false,
+        left: &|| false,
+    };
+}
+
 /// What a connection on the engine host's pipe may ask of the host. An MCP
 /// conversation on stdio has no host and so has none of the extra methods.
 pub trait HostLink: Send + Sync {
@@ -399,13 +490,12 @@ pub trait HostLink: Send + Sync {
     fn call_ended(&self);
     /// `deskhawk/limit`: show, set or remove the app limit. The host asks
     /// the person itself before the limit becomes wider. The answer is
-    /// shaped like a tool result.
-    fn limit(&self, _params: &Value) -> Value {
-        json!({
-            "content": [{ "type": "text", "text": "this engine host keeps no app limit" }],
-            "structuredContent": {},
-            "isError": true,
-        })
+    /// shaped like a tool result. When a change has waited for another one,
+    /// or its question for running steps, `caller` is asked before it goes on
+    /// whether it is gone; once it is, nothing is done and the answer is not
+    /// used.
+    fn limit(&self, _params: &Value, _caller: Caller<'_>) -> Value {
+        crate::limit::not_kept()
     }
     /// `deskhawk/apps`: the installed programs inside the app limit, shaped
     /// like a tool result.
@@ -416,7 +506,10 @@ pub trait HostLink: Send + Sync {
     }
     /// `deskhawk/clipboard`: the text on the clipboard, once, after the host
     /// asked the person itself. The answer is shaped like a tool result.
-    fn clipboard(&self) -> Value {
+    /// `gone` is asked before the question and before the text is read; once
+    /// it says yes, nobody is asked, nothing is read, and the answer is not
+    /// used.
+    fn clipboard(&self, _gone: &dyn Fn() -> bool) -> Value {
         crate::clipboard::failed(&deskhawk_core::Error::unsupported(
             "this engine host does not read the clipboard",
         ))
@@ -433,10 +526,20 @@ pub struct Core {
     /// The caller has said who it is, with `deskhawk/hello` or, as an MCP
     /// client, with `initialize`: its requests need no version from then on.
     handshake_done: bool,
+    /// The name it gave with `deskhawk/hello` or `initialize`; empty without
+    /// one.
+    client: String,
+    /// It greeted with `deskhawk/hello`: a command or a program, not an MCP
+    /// client.
+    #[cfg(feature = "mcp")]
+    said_hello: bool,
     host: Option<Arc<dyn HostLink>>,
     /// Tool results also carry `structuredContent`. Off unless asked for:
     /// it repeats the text, and a model pays for both.
     structured: bool,
+    /// Asked about the request in progress: see [`Caller`].
+    gone: Gone,
+    left: Gone,
 }
 
 impl Core {
@@ -446,11 +549,22 @@ impl Core {
     }
 
     pub fn hosted(session: Session, host: Option<Arc<dyn HostLink>>, structured: bool) -> Self {
+        #[cfg(feature = "mcp")]
+        let session = {
+            let mut session = session;
+            session.set_host(host.clone());
+            session
+        };
         Self {
             session,
             handshake_done: false,
+            client: String::new(),
+            #[cfg(feature = "mcp")]
+            said_hello: false,
             host,
             structured,
+            gone: Arc::new(|| false),
+            left: Arc::new(|| false),
         }
     }
 
@@ -460,11 +574,7 @@ impl Core {
         match method {
             "deskhawk/hello" => {
                 let name = params.get("client").and_then(Value::as_str).unwrap_or("");
-                let valid = (1..=64).contains(&name.len())
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-                if !valid {
+                if !crate::is_client_name(name) {
                     return Some(error(
                         id,
                         INVALID_PARAMS,
@@ -474,8 +584,13 @@ impl Core {
                 }
                 let (slot, info) = host.hello(name);
                 self.session.bind(slot);
+                self.client = name.to_string();
                 // A named client needs no further handshake.
                 self.handshake_done = true;
+                #[cfg(feature = "mcp")]
+                {
+                    self.said_hello = true;
+                }
                 if let Some(wanted) = params.get("structured").and_then(Value::as_bool) {
                     self.structured = wanted;
                 }
@@ -494,11 +609,47 @@ impl Core {
                 Ok(()) => result(id, json!({})),
                 Err(why) => error(id, SHUTDOWN_REFUSED, why, None),
             }),
-            "deskhawk/limit" => Some(result(id, host.limit(params))),
+            "deskhawk/limit" => {
+                let (gone, left) = (self.gone.clone(), self.left.clone());
+                let caller = Caller {
+                    gone: &*gone,
+                    left: &*left,
+                };
+                let answer = acting_as(&self.client, || host.limit(params, caller));
+                Some(result(id, answer))
+            }
             "deskhawk/apps" => Some(result(id, host.apps(params))),
-            "deskhawk/clipboard" => Some(result(id, host.clipboard())),
+            "deskhawk/clipboard" => {
+                let gone = self.gone.clone();
+                let answer = acting_as(&self.client, || host.clipboard(&*gone));
+                Some(result(id, answer))
+            }
             _ => None,
         }
+    }
+
+    /// Will this request stop the engine? An MCP client's `status` never does,
+    /// and its `stop` only when it may call.
+    fn will_stop(&self, method: &str, params: &Value) -> bool {
+        #[cfg(feature = "mcp")]
+        if method == "tools/call" && !self.said_hello {
+            return params.get("name").and_then(Value::as_str) == Some("stop")
+                && era_of(self.handshake_done, params).is_ok()
+                && asks_to_stop(method, params);
+        }
+        asks_to_stop(method, params)
+    }
+
+    /// Who makes this request, as it names itself: an MCP client of the
+    /// per-request revision says so in every request.
+    fn caller(&self, params: &Value) -> String {
+        #[cfg(feature = "mcp")]
+        if !self.said_hello && (self.client.is_empty() || declares_modern(params)) {
+            return mcp_client_name(params.get("_meta").and_then(|m| m.get(META_CLIENT_INFO)));
+        }
+        #[cfg(not(feature = "mcp"))]
+        let _ = params;
+        self.client.clone()
     }
 
     /// `tools/call`, the one request every door makes: the body of its
@@ -532,9 +683,22 @@ impl Core {
                 None,
             )
         })?;
-        match self.session.call(name, arguments, &view, stop) {
+        #[cfg(feature = "mcp")]
+        if name == "status" && !self.said_hello {
+            if let Some(mistake) = tools::status_mistake(arguments) {
+                return Ok(mistake.to_result(self.structured));
+            }
+        }
+        let caller = self.caller(params);
+        let session = &mut self.session;
+        #[cfg(feature = "mcp")]
+        session.set_from_mcp(!self.said_hello);
+        #[cfg(feature = "mcp")]
+        session.set_gone(self.gone.clone(), self.left.clone());
+        let reply = acting_as(&caller, || session.call(name, arguments, &view, stop));
+        match reply {
             Some(mut reply) => {
-                if name == "status" {
+                if name == "status" || name == "stop" {
                     if let Some(host) = &self.host {
                         add_notes(&mut reply, &host.status_notes());
                     }
@@ -578,7 +742,8 @@ impl Core {
                 json!({ "err": deskhawk_core::Error::invalid(why) }),
             ));
         }
-        Some(result(id, self.session.desktop_door(params, stop)))
+        let answer = acting_as(&self.client, || self.session.desktop_door(params, stop));
+        Some(result(id, answer))
     }
 
     fn method_not_found(id: &Value, method: &str) -> Value {
@@ -639,7 +804,7 @@ impl Core {
         if let Some(reply) = self.desktop_door(id, method, params, stop) {
             return Outcome::Reply(reply);
         }
-        let era = match self.era(params) {
+        let era = match era_of(self.handshake_done, params) {
             Ok(era) => era,
             Err((code, message, data)) => return Outcome::Reply(error(id, code, message, data)),
         };
@@ -702,6 +867,9 @@ impl Core {
             .find(|v| *v == requested)
             .unwrap_or(LEGACY_VERSIONS[0]);
         self.handshake_done = true;
+        if !self.said_hello {
+            self.client = mcp_client_name(params.get("clientInfo"));
+        }
         debug(|| {
             format!(
                 "initialize: asked {}, answered {version}",
@@ -718,45 +886,46 @@ impl Core {
             }),
         )
     }
+}
 
-    /// Which revision a request is made under.
-    #[cfg(feature = "mcp")]
-    fn era(&self, params: &Value) -> Result<Era, (i64, String, Option<Value>)> {
-        let meta = params.get("_meta");
-        match meta.and_then(|m| m.get(META_VERSION)) {
-            None if self.handshake_done => Ok(Era::Legacy),
-            None => Err((
-                INVALID_PARAMS,
-                format!(
-                    "Invalid params: no protocol version. Open with initialize ({}), or name the version in params._meta[\"{META_VERSION}\"] ({})",
-                    LEGACY_VERSIONS.join(", "),
-                    MODERN_VERSIONS.join(", ")
-                ),
-                Some(json!({ "supported": supported() })),
-            )),
-            Some(Value::String(v)) if MODERN_VERSIONS.contains(&v.as_str()) => {
-                if meta.and_then(|m| m.get(META_CLIENT_CAPABILITIES)).is_some_and(Value::is_object) {
-                    Ok(Era::Modern)
-                } else {
-                    Err((
-                        INVALID_PARAMS,
-                        format!("Invalid params: params._meta needs \"{META_CLIENT_CAPABILITIES}\" (an object, which may be empty)"),
-                        None,
-                    ))
-                }
+/// Which revision a request is made under, on a connection that has
+/// `greeted` with a handshake or not.
+#[cfg(feature = "mcp")]
+fn era_of(greeted: bool, params: &Value) -> Result<Era, (i64, String, Option<Value>)> {
+    let meta = params.get("_meta");
+    match meta.and_then(|m| m.get(META_VERSION)) {
+        None if greeted => Ok(Era::Legacy),
+        None => Err((
+            INVALID_PARAMS,
+            format!(
+                "Invalid params: no protocol version. Open with initialize ({}), or name the version in params._meta[\"{META_VERSION}\"] ({})",
+                LEGACY_VERSIONS.join(", "),
+                MODERN_VERSIONS.join(", ")
+            ),
+            Some(json!({ "supported": supported() })),
+        )),
+        Some(Value::String(v)) if MODERN_VERSIONS.contains(&v.as_str()) => {
+            if meta.and_then(|m| m.get(META_CLIENT_CAPABILITIES)).is_some_and(Value::is_object) {
+                Ok(Era::Modern)
+            } else {
+                Err((
+                    INVALID_PARAMS,
+                    format!("Invalid params: params._meta needs \"{META_CLIENT_CAPABILITIES}\" (an object, which may be empty)"),
+                    None,
+                ))
             }
-            Some(Value::String(v)) if LEGACY_VERSIONS.contains(&v.as_str()) => Ok(Era::Legacy),
-            Some(Value::String(v)) => Err((
-                UNSUPPORTED_VERSION,
-                "Unsupported protocol version".to_string(),
-                Some(json!({ "supported": supported(), "requested": plain(v, 40) })),
-            )),
-            Some(_) => Err((
-                INVALID_PARAMS,
-                format!("Invalid params: \"{META_VERSION}\" must be a string"),
-                None,
-            )),
         }
+        Some(Value::String(v)) if LEGACY_VERSIONS.contains(&v.as_str()) => Ok(Era::Legacy),
+        Some(Value::String(v)) => Err((
+            UNSUPPORTED_VERSION,
+            "Unsupported protocol version".to_string(),
+            Some(json!({ "supported": supported(), "requested": plain(v, 40) })),
+        )),
+        Some(_) => Err((
+            INVALID_PARAMS,
+            format!("Invalid params: \"{META_VERSION}\" must be a string"),
+            None,
+        )),
     }
 }
 
@@ -766,6 +935,10 @@ struct Job {
     id: Value,
     method: String,
     params: Value,
+    /// The length of its line.
+    bytes: usize,
+    /// A stop that the reader has carried out.
+    stopped: bool,
 }
 
 #[derive(Default)]
@@ -774,6 +947,11 @@ struct Flags {
     pending: HashSet<String>,
     /// Pending requests the client has cancelled.
     cancelled: HashSet<String>,
+    /// Requests that wait for the worker, the bytes of their lines, and how
+    /// many of them are a stop the reader has carried out.
+    waiting: usize,
+    waiting_bytes: usize,
+    waiting_stops: usize,
     /// Open `subscriptions/listen` requests.
     #[cfg(feature = "mcp")]
     subscriptions: Vec<Value>,
@@ -842,6 +1020,34 @@ impl Shared {
         }
     }
 
+    /// Count a request that is about to wait for the worker. `false` when
+    /// too many wait already. A request that asks for a stop has more room.
+    fn admit(&self, job: &Job) -> bool {
+        let stops = job.stopped || asks_to_stop(&job.method, &job.params);
+        let mut flags = self.flags();
+        let fits = flags.waiting == 0 || flags.waiting_bytes + job.bytes <= MAX_WAITING_BYTES;
+        let admitted = if stops && job.bytes <= SHORT_LINE {
+            flags.waiting < MAX_WAITING + STOPS_BEYOND
+        } else {
+            flags.waiting < MAX_WAITING && fits
+        };
+        if admitted {
+            flags.waiting += 1;
+            flags.waiting_bytes += job.bytes;
+            flags.waiting_stops += usize::from(job.stopped);
+            flags.pending.insert(key(&job.id));
+        }
+        admitted
+    }
+
+    /// The worker has taken a request.
+    fn taken(&self, job: &Job) {
+        let mut flags = self.flags();
+        flags.waiting -= 1;
+        flags.waiting_bytes -= job.bytes;
+        flags.waiting_stops -= usize::from(job.stopped);
+    }
+
     fn is_cancelled(&self, k: &str) -> bool {
         self.flags().cancelled.contains(k)
     }
@@ -852,12 +1058,77 @@ pub(crate) fn line_too_long() -> Value {
     error(
         &Value::Null,
         PARSE_ERROR,
-        "Parse error: the line is longer than 8 MiB",
+        "Parse error: the line is longer than 4 MiB",
         None,
     )
 }
 
-fn read_loop<R: BufRead>(mut input: R, shared: &Shared, jobs: mpsc::Sender<Job>, hosted: bool) {
+/// The answer to a request that would act or ask, once the caller has left.
+fn input_ended(id: &Value) -> Value {
+    let why = "Not run: the input ended";
+    error(id, NOT_RUN, why, None)
+}
+
+/// The answer to a request that finds too many waiting.
+fn too_many_waiting(job: &Job) -> Value {
+    let why = if job.stopped {
+        "Too many requests wait for their turn, so this one has no full answer; the engine is stopped"
+    } else {
+        "Too many requests wait for their turn; this one was not run, send it again later"
+    };
+    error(&job.id, NOT_RUN, why, None)
+}
+
+/// Carries out the `stop` tool in the reader thread. The requests of a
+/// connection run one after another, and a stop must not wait for them. The
+/// request is still queued, and its reply reports the state then.
+#[cfg(feature = "mcp")]
+struct StopAtOnce {
+    desktop: Arc<dyn Desktop>,
+    host: Option<Arc<dyn HostLink>>,
+    /// A handshake was read before.
+    greeted: bool,
+}
+
+#[cfg(feature = "mcp")]
+impl StopAtOnce {
+    /// Look at a request before it is queued. `true` when it was a stop and
+    /// the engine is stopped now.
+    fn read(&mut self, method: &str, params: &Value) -> bool {
+        let has = |field: &str| params.get(field).is_some_and(Value::is_string);
+        match method {
+            "initialize" => self.greeted |= has("protocolVersion"),
+            "deskhawk/hello" => self.greeted |= has("client"),
+            "tools/call"
+                if params.get("name").and_then(Value::as_str) == Some("stop")
+                    && era_of(self.greeted, params).is_ok() =>
+            {
+                let arguments = params.get("arguments").unwrap_or(&Value::Null);
+                // A mistake in the arguments is for the reply to name.
+                if let Ok(reason) = tools::stop_reason(arguments) {
+                    if let Some(host) = &self.host {
+                        host.stop_requested();
+                    }
+                    self.desktop.stop(&reason);
+                    if let Some(host) = &self.host {
+                        host.stop_request_done();
+                    }
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+fn read_loop<R: BufRead>(
+    mut input: R,
+    shared: &Shared,
+    jobs: mpsc::Sender<Job>,
+    hosted: bool,
+    #[cfg(feature = "mcp")] mut stops: StopAtOnce,
+) {
     let mut line = Vec::new();
     loop {
         match read_line(&mut input, &mut line, MAX_LINE) {
@@ -883,8 +1154,22 @@ fn read_loop<R: BufRead>(mut input: R, shared: &Shared, jobs: mpsc::Sender<Job>,
                             shared.send(&result(&id, json!({})));
                             continue;
                         }
-                        shared.flags().pending.insert(key(&id));
-                        if jobs.send(Job { id, method, params }).is_err() {
+                        #[cfg(feature = "mcp")]
+                        let stopped = stops.read(&method, &params);
+                        #[cfg(not(feature = "mcp"))]
+                        let stopped = false;
+                        let job = Job {
+                            id,
+                            method,
+                            params,
+                            bytes: line.len(),
+                            stopped,
+                        };
+                        if !shared.admit(&job) {
+                            shared.send(&too_many_waiting(&job));
+                            continue;
+                        }
+                        if jobs.send(job).is_err() {
                             break;
                         }
                     }
@@ -932,9 +1217,24 @@ where
     let (jobs, queue) = mpsc::channel::<Job>();
     let for_reader = shared.clone();
     let hosted = host.is_some();
+    #[cfg(feature = "mcp")]
+    let stops = StopAtOnce {
+        desktop: session.desktop(),
+        host: host.clone(),
+        greeted: false,
+    };
     let reader = std::thread::Builder::new()
         .name("deskhawk-reader".into())
-        .spawn(move || read_loop(input, &for_reader, jobs, hosted));
+        .spawn(move || {
+            read_loop(
+                input,
+                &for_reader,
+                jobs,
+                hosted,
+                #[cfg(feature = "mcp")]
+                stops,
+            )
+        });
     if let Err(e) = reader {
         crate::warn(&format!("cannot start the reader thread: {e}"));
         return 1;
@@ -945,6 +1245,7 @@ where
         if shared.broken.load(Ordering::SeqCst) {
             break;
         }
+        shared.taken(&job);
         let k = key(&job.id);
         {
             // Cancelled while it waited in the queue: never started, never answered.
@@ -954,10 +1255,39 @@ where
                 continue;
             }
         }
+        if shared.eof.load(Ordering::SeqCst) && does_something(&job.method, &job.params) {
+            shared.flags().pending.remove(&k);
+            shared.send(&input_ended(&job.id));
+            continue;
+        }
+        // Asked again by a request that has to wait for its turn elsewhere.
+        // It is not `stop`, which is also true while a stop waits.
+        let not_run = Arc::new(AtomicBool::new(false));
+        core.left = {
+            let (shared, k) = (shared.clone(), k.clone());
+            Arc::new(move || shared.is_cancelled(&k) || shared.eof.load(Ordering::SeqCst))
+        };
+        core.gone = {
+            let (left, not_run) = (core.left.clone(), not_run.clone());
+            Arc::new(move || {
+                let gone = left();
+                not_run.store(gone, Ordering::SeqCst);
+                gone
+            })
+        };
         let mark = core.session.mark();
-        let stop = || shared.is_cancelled(&k) || shared.eof.load(Ordering::SeqCst);
+        // The answer to an MCP client's stop waits for this call.
+        #[cfg(feature = "mcp")]
+        let ends_on_stop = !core.said_hello;
+        #[cfg(not(feature = "mcp"))]
+        let ends_on_stop = false;
+        let stop = || {
+            shared.is_cancelled(&k)
+                || shared.eof.load(Ordering::SeqCst)
+                || (ends_on_stop && shared.flags().waiting_stops > 0)
+        };
         let begun = Instant::now();
-        let stopping = host.is_some() && asks_to_stop(&job.method, &job.params);
+        let stopping = host.is_some() && core.will_stop(&job.method, &job.params);
         if let Some(h) = &host {
             h.call_begun();
             if stopping {
@@ -997,12 +1327,29 @@ where
             _ if cancelled => core.session.restore(mark),
             Ok(Outcome::Reply(reply)) => {
                 drop(flags);
-                shared.send(&reply);
+                if not_run.load(Ordering::SeqCst) {
+                    shared.send(&input_ended(&job.id));
+                } else {
+                    shared.send(&reply);
+                }
             }
             #[cfg(feature = "mcp")]
             Ok(Outcome::Subscribed(ack)) => {
-                flags.subscriptions.push(job.id.clone());
-                shared.send(&ack);
+                // Not written with the flags held: the reader needs them to
+                // take a stop, also from a client that reads no replies.
+                let room = flags.subscriptions.len() < MAX_SUBSCRIPTIONS;
+                if room {
+                    flags.subscriptions.push(job.id.clone());
+                }
+                drop(flags);
+                if room {
+                    shared.send(&ack);
+                } else {
+                    let why = format!(
+                        "Not opened: {MAX_SUBSCRIPTIONS} subscriptions are open on this connection"
+                    );
+                    shared.send(&error(&job.id, NOT_RUN, why, None));
+                }
             }
             Err(_) => {
                 drop(flags);
@@ -1047,6 +1394,7 @@ mod tests {
     use super::*;
     use crate::audit::Audit;
     use crate::fake::FakeDesktop;
+    #[cfg(not(feature = "mcp"))]
     use deskhawk_core::Desktop;
     use std::io::Cursor;
 
@@ -1269,7 +1617,7 @@ mod tests {
         init(&mut c, "2025-06-18");
         let v = reply(&mut c, "tools/list", Value::Null);
         let tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), tools::TOOL_NAMES.len());
         assert!(v["result"].get("resultType").is_none());
         assert!(v["result"].get("ttlMs").is_none());
         let v = reply(&mut c, "tools/call", json!({ "name": "status" }));
@@ -1332,7 +1680,10 @@ mod tests {
         let mut c = core();
         let v = reply(&mut c, "tools/list", json!({ "_meta": modern_meta() }));
         let r = &v["result"];
-        assert_eq!(r["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            r["tools"].as_array().unwrap().len(),
+            tools::TOOL_NAMES.len()
+        );
         assert_eq!(r["resultType"], "complete");
         assert_eq!(r["ttlMs"], CACHE_TTL_MS);
         assert_eq!(r["cacheScope"], "public");
@@ -1405,7 +1756,10 @@ mod tests {
             "tools/list",
             json!({ "_meta": { META_VERSION: "2025-11-25" } }),
         );
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            v["result"]["tools"].as_array().unwrap().len(),
+            tools::TOOL_NAMES.len()
+        );
         assert!(v["result"].get("resultType").is_none());
     }
 
@@ -1480,6 +1834,132 @@ mod tests {
         assert_eq!(v["error"]["message"], "Method not found: evil method");
     }
 
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn an_mcp_client_is_named_as_a_command_would_be() {
+        let long = "x".repeat(80);
+        for (given, name) in [
+            (json!("claude-ai"), "claude-ai"),
+            (json!("Visual Studio Code"), "Visual-Studio-Code"),
+            (json!("  a \u{202e}\r\n b\u{7}  "), "a-b"),
+            (json!("Cursor (beta)"), "Cursor-beta"),
+            (json!(long), &long[..64]),
+            (json!(""), "mcp"),
+            (json!("\u{4f60}\u{597d}"), "mcp"),
+            (json!(5), "mcp"),
+            // The names of DeskHawk's own commands.
+            (json!("cli"), "mcp"),
+            (json!(" CLI "), "mcp"),
+            (json!("bench"), "mcp"),
+            (json!("cli."), "mcp"),
+            (json!("-cli"), "mcp"),
+            (json!("c.li"), "mcp"),
+            (json!("_C-L-I_"), "mcp"),
+            (json!("bench."), "mcp"),
+            (json!("b.ench"), "mcp"),
+            (json!("pilot"), "mcp"),
+            (json!("PILOT"), "mcp"),
+            (json!("deskhawk"), "mcp"),
+            (json!("Desk Hawk"), "mcp"),
+            // Anywhere in the name.
+            (json!("deskhawk-pilot"), "mcp"),
+            (json!("DeskHawk.Agent"), "mcp"),
+            (json!("my_deskhawk"), "mcp"),
+            // The other three only as the whole name.
+            (json!("autopilot"), "autopilot"),
+            (json!("bench-tool"), "bench-tool"),
+            (json!("cline"), "cline"),
+            (json!("claude.ai"), "claude.ai"),
+            (Value::Null, "mcp"),
+        ] {
+            let info = json!({ "name": given });
+            let cleaned = mcp_client_name(Some(&info));
+            assert_eq!(cleaned, name, "{given}");
+            assert!(crate::is_client_name(&cleaned));
+        }
+        assert_eq!(mcp_client_name(None), "mcp");
+
+        // The handshake's name holds for the connection; in the newer
+        // revision each request brings its own.
+        let mut c = core();
+        assert_eq!(c.caller(&json!({ "_meta": modern_meta() })), "test");
+        init(&mut c, "2025-11-25");
+        assert_eq!(c.caller(&Value::Null), "t");
+        assert_eq!(c.caller(&json!({ "_meta": modern_meta() })), "test");
+        let mut nameless = modern_meta();
+        nameless.as_object_mut().unwrap().remove(META_CLIENT_INFO);
+        assert_eq!(c.caller(&json!({ "_meta": nameless })), "mcp");
+        // A command that said hello keeps its name, whatever it sends.
+        let mut c = connection(
+            &Arc::new(FakeDesktop::new()),
+            &Arc::new(TestHost::default()),
+        );
+        reply(&mut c, "deskhawk/hello", json!({ "client": "cli" }));
+        assert_eq!(c.caller(&json!({ "_meta": modern_meta() })), "cli");
+        init(&mut c, "2025-11-25");
+        assert_eq!(c.caller(&Value::Null), "cli");
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn status_stops_for_a_command_and_never_for_an_mcp_client() {
+        let desktop = Arc::new(FakeDesktop::new());
+        let host = Arc::new(TestHost::default());
+        let stop = json!({ "name": "status", "arguments": { "stop": true } });
+        let mut app = connection(&desktop, &host);
+        init(&mut app, "2025-11-25");
+        let v = reply(&mut app, "tools/call", stop.clone());
+        assert_eq!(v["result"]["isError"], true);
+        let text = v["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("call the stop tool"), "{text}");
+        assert_eq!(desktop.status().state, deskhawk_core::RunState::Ready);
+        let mut command = connection(&desktop, &host);
+        reply(&mut command, "deskhawk/hello", json!({ "client": "cli" }));
+        let v = reply(&mut command, "tools/call", stop);
+        assert_eq!(v["result"]["isError"], false);
+        assert_eq!(desktop.status().state, deskhawk_core::RunState::Stopped);
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn a_stop_counts_only_from_a_client_that_may_call() {
+        let desktop = Arc::new(FakeDesktop::new());
+        let mut stops = StopAtOnce {
+            desktop: desktop.clone(),
+            host: None,
+            greeted: false,
+        };
+        let stopped = || desktop.status().state == deskhawk_core::RunState::Stopped;
+        let stop = json!({ "name": "stop", "arguments": {} });
+        stops.read("tools/call", &stop);
+        assert!(!stopped(), "no handshake and no version");
+        stops.read("initialize", &json!({}));
+        stops.read("tools/call", &stop);
+        assert!(!stopped(), "a handshake that is refused");
+        let old = json!({ "name": "stop", "_meta": { META_VERSION: "1999-01-01" } });
+        stops.read("tools/call", &old);
+        assert!(!stopped(), "a version that is refused");
+        stops.read("initialize", &json!({ "protocolVersion": "2025-11-25" }));
+        let bad = json!({ "name": "stop", "arguments": { "reason": 5 } });
+        stops.read("tools/call", &bad);
+        stops.read("tools/call", &json!({ "name": "status", "arguments": {} }));
+        assert!(!stopped(), "not a stop");
+        stops.read("tools/call", &stop);
+        assert!(stopped());
+        // The newer revision has no handshake.
+        let desktop = Arc::new(FakeDesktop::new());
+        let mut stops = StopAtOnce {
+            desktop: desktop.clone(),
+            host: None,
+            greeted: false,
+        };
+        stops.read(
+            "tools/call",
+            &json!({ "name": "stop", "_meta": modern_meta() }),
+        );
+        assert_eq!(desktop.status().state, deskhawk_core::RunState::Stopped);
+    }
+
     // ------------------------------------------------------------- streams
 
     #[derive(Clone, Default)]
@@ -1539,7 +2019,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            6
+            tools::TOOL_NAMES.len()
         );
         let see = by_id(&out, json!(3)).unwrap();
         assert!(see["result"]["content"][0]["text"]
@@ -1921,7 +2401,40 @@ mod tests {
         pipe_lines_on(Arc::new(TestHost::default()), lines)
     }
 
+    /// Like [`pipe_lines`], by a caller that stays until it has this many
+    /// replies.
+    fn pipe_lines_until(replies: usize, lines: &[&str]) -> Vec<Value> {
+        pipe_lines_for(Arc::new(TestHost::default()), lines, replies).0
+    }
+
+    /// Input that ends once this many lines were written to the sink.
+    struct StaysFor(Cursor<Vec<u8>>, Sink, usize);
+
+    impl std::io::Read for StaysFor {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = std::io::Read::read(&mut self.0, buf)?;
+            let until = Instant::now() + std::time::Duration::from_secs(20);
+            while n == 0 && Instant::now() < until {
+                let written = self.1 .0.lock().unwrap();
+                if written.iter().filter(|b| **b == b'\n').count() >= self.2 {
+                    break;
+                }
+                drop(written);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(n)
+        }
+    }
+
     fn pipe_lines_on(host: Arc<TestHost>, lines: &[&str]) -> (Vec<Value>, Arc<TestHost>) {
+        pipe_lines_for(host, lines, 0)
+    }
+
+    fn pipe_lines_for(
+        host: Arc<TestHost>,
+        lines: &[&str],
+        replies: usize,
+    ) -> (Vec<Value>, Arc<TestHost>) {
         let session = Session::shared(
             Arc::new(FakeDesktop::new()),
             Arc::new(Mutex::new(Audit::off())),
@@ -1929,7 +2442,8 @@ mod tests {
             Some(7),
         );
         let sink = Sink::default();
-        let input = Cursor::new(lines.join("\n").into_bytes());
+        let input = Cursor::new(format!("{}\n", lines.join("\n")).into_bytes());
+        let input = std::io::BufReader::new(StaysFor(input, sink.clone(), replies));
         let link: Arc<dyn HostLink> = host.clone();
         assert_eq!(serve_on(session, input, sink.clone(), Some(link), false), 0);
         let bytes = sink.0.lock().unwrap().clone();
@@ -1945,19 +2459,22 @@ mod tests {
 
     #[test]
     fn a_command_greets_the_host_and_then_calls() {
-        let (out, _) = pipe_lines(&[
-            HELLO,
-            "",
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"see","arguments":{}}}"#,
-            "this is not json",
-            r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}"#,
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pilot"}}"#,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"act","arguments":{"steps":[{"click":5}]}}}"#,
-            r#"{"jsonrpc":"2.0","id":5,"method":"evil\nmethod"}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/unknown","params":{}}"#,
-            r#"{"jsonrpc":"2.0","id":99,"result":{}}"#,
-        ]);
+        let out = pipe_lines_until(
+            8,
+            &[
+                HELLO,
+                "",
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"see","arguments":{}}}"#,
+                "this is not json",
+                r#"{"jsonrpc":"2.0","id":"p","method":"ping"}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pilot"}}"#,
+                r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"act","arguments":{"steps":[{"click":5}]}}}"#,
+                r#"{"jsonrpc":"2.0","id":5,"method":"evil\nmethod"}"#,
+                r#"{"jsonrpc":"2.0","method":"notifications/unknown","params":{}}"#,
+                r#"{"jsonrpc":"2.0","id":99,"result":{}}"#,
+            ],
+        );
         // One reply per request, one for the broken line, none for the rest.
         assert_eq!(out.len(), 8, "{out:?}");
         assert!(out.iter().all(|v| v["jsonrpc"] == "2.0"));
@@ -2150,6 +2667,15 @@ mod tests {
             "tools/call",
             &call("status", json!({ "stop": true, "reason": "stop key" }))
         ));
+        #[cfg(feature = "mcp")]
+        {
+            assert!(asks_to_stop("tools/call", &call("stop", json!({}))));
+            assert!(asks_to_stop("tools/call", &json!({ "name": "stop" })));
+            assert!(!asks_to_stop(
+                "tools/call",
+                &call("stop", json!({ "reason": 5 }))
+            ));
+        }
         assert!(!asks_to_stop("tools/call", &call("status", json!({}))));
         assert!(!asks_to_stop(
             "tools/call",
@@ -2198,6 +2724,211 @@ mod tests {
                 "ended"
             ]
         );
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn a_refused_stop_of_an_mcp_client_does_not_count_as_one() {
+        // A stop key pressed meanwhile would be taken for the caller's.
+        let (out, host) = pipe_lines(&[
+            r#"{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"stop","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"stop":true}}}"#,
+        ]);
+        assert_eq!(
+            by_id(&out, json!(0)).unwrap()["error"]["code"],
+            INVALID_PARAMS
+        );
+        assert_eq!(by_id(&out, json!(2)).unwrap()["result"]["isError"], true);
+        assert!(!host.log.lock().unwrap().contains(&"stop requested"));
+    }
+
+    #[test]
+    fn a_call_that_acts_is_not_run_once_the_caller_has_left() {
+        // The first call keeps the worker busy until the input has ended.
+        let (out, host) = pipe_lines(&[
+            HELLO,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait","arguments":{"until":{"text":"never there"},"timeout_ms":20000}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"act","arguments":{"steps":[{"invoke":"e1"}]}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"deskhawk/limit","params":{"off":true}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":{"stop":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"status","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"deskhawk/clipboard","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"limit","arguments":{"off":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"clipboard","arguments":{}}}"#,
+        ]);
+        // The last two are tools of the MCP door only.
+        let last = if cfg!(feature = "mcp") { 8 } else { 6 };
+        for id in [2, 3, 6, 7, 8].into_iter().filter(|id| *id <= last) {
+            let e = &by_id(&out, json!(id)).unwrap()["error"];
+            assert_eq!(e["code"], NOT_RUN, "{id}");
+            assert!(e["message"].as_str().unwrap().contains("the input ended"));
+        }
+        // A stop is never dropped, and what only reads is answered.
+        assert!(host.log.lock().unwrap().contains(&"stop requested"));
+        let status = &by_id(&out, json!(5)).unwrap()["result"]["structuredContent"];
+        assert_eq!(status["state"], "stopped");
+    }
+
+    #[test]
+    fn what_waits_for_the_worker_is_limited_in_number_and_size() {
+        let shared = Shared {
+            out: Mutex::new(Box::new(Sink::default())),
+            flags: Mutex::new(Flags::default()),
+            eof: AtomicBool::new(false),
+            broken: AtomicBool::new(false),
+        };
+        let job = |id: usize, bytes: usize| Job {
+            id: json!(id),
+            method: "tools/list".into(),
+            params: Value::Null,
+            bytes,
+            stopped: false,
+        };
+        let stop = |id: usize, bytes: usize| Job {
+            method: "tools/call".into(),
+            params: json!({ "name": "status", "arguments": { "stop": true } }),
+            ..job(id, bytes)
+        };
+        for n in 0..64 {
+            assert!(shared.admit(&job(n, 100)), "{n}");
+        }
+        assert!(!shared.admit(&job(64, 100)));
+        assert!(
+            !shared.flags().pending.contains("n:64"),
+            "it is not pending"
+        );
+        // A stop has room of its own, which has an end too.
+        for n in 100..116 {
+            assert!(shared.admit(&stop(n, 100)), "{n}");
+        }
+        assert!(!shared.admit(&stop(116, 100)));
+        // Its answer says whether the engine is stopped now.
+        let says = |stopped: bool| {
+            let why = too_many_waiting(&Job {
+                stopped,
+                ..stop(116, 100)
+            });
+            assert_eq!(why["error"]["code"], NOT_RUN);
+            why["error"]["message"].to_string()
+        };
+        assert!(says(true).contains("the engine is stopped"));
+        assert!(says(false).contains("was not run"));
+        for n in 0..64 {
+            shared.taken(&job(n, 100));
+        }
+        for n in 100..116 {
+            shared.taken(&stop(n, 100));
+        }
+        // By size: 4 MiB together, and a single line always.
+        const MIB: usize = 1024 * 1024;
+        for n in 0..4 {
+            assert!(shared.admit(&job(n, MIB)), "{n}");
+        }
+        assert!(!shared.admit(&job(4, 1)));
+        assert!(shared.admit(&stop(5, 100)), "a stop still gets through");
+        assert!(!shared.admit(&stop(6, MIB)));
+        shared.taken(&job(0, MIB));
+        assert!(shared.admit(&job(7, 1)));
+        for (n, bytes) in [(1, MIB), (2, MIB), (3, MIB), (7, 1)] {
+            shared.taken(&job(n, bytes));
+        }
+        shared.taken(&stop(5, 100));
+        assert!(shared.admit(&job(8, MAX_LINE)));
+        assert!(!shared.admit(&job(9, 1)));
+    }
+
+    #[test]
+    fn a_line_can_be_4_mib_long() {
+        assert_eq!(MAX_LINE, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn the_largest_act_fits_a_line() {
+        // Each character outside the first plane as two escapes.
+        let text = "\\ud83d\\ude00".repeat(deskhawk_core::MAX_TYPE_CHARS);
+        let step = format!(r#"{{"type":"{text}"}}"#);
+        let steps = vec![step; deskhawk_core::MAX_STEPS].join(",");
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"act","arguments":{{"steps":[{steps}]}}}}}}"#
+        );
+        assert!(line.len() + 1024 < MAX_LINE, "{}", line.len());
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn a_stop_is_taken_while_an_answer_cannot_be_written() {
+        let listen = json!({ "notifications": { "toolsListChanged": true } });
+        stop_with_unread_output("subscriptions/listen", listen);
+        stop_with_unread_output("tools/list", json!({}));
+    }
+
+    /// A stop is read while the answer to a request with this method waits
+    /// for a client that reads nothing.
+    #[cfg(feature = "mcp")]
+    fn stop_with_unread_output(method: &str, params: Value) {
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        /// Output that nobody reads: it says so once and then blocks.
+        struct Unread(Sender<()>, Receiver<()>);
+        impl Write for Unread {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (blocked, is_blocked) = channel();
+        let (release, released) = channel();
+        let (input, mut to_server) = std::io::pipe().unwrap();
+        let desktop = Arc::new(FakeDesktop::new());
+        let session = Session::new(desktop.clone(), Audit::off(), Instant::now());
+        let served = std::thread::spawn(move || {
+            let input = std::io::BufReader::new(input);
+            serve(session, input, Unread(blocked, released), true)
+        });
+        let request = |id: u32, method: &str, mut params: Value| {
+            params["_meta"] = modern_meta();
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+        };
+        writeln!(to_server, "{}", request(1, method, params)).unwrap();
+        is_blocked.recv().unwrap();
+        let stop = json!({ "name": "stop", "arguments": {} });
+        writeln!(to_server, "{}", request(2, "tools/list", json!({}))).unwrap();
+        writeln!(to_server, "{}", request(3, "tools/call", stop)).unwrap();
+        let until = Instant::now() + std::time::Duration::from_secs(10);
+        let stopped = || desktop.status().state == deskhawk_core::RunState::Stopped;
+        while !stopped() && Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let taken = stopped();
+        drop(release);
+        drop(to_server);
+        served.join().unwrap();
+        assert!(taken, "{method}");
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn open_subscriptions_are_limited() {
+        let meta = modern_meta().to_string();
+        let lines: Vec<String> = (0..17)
+            .map(|id| {
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":{id},"method":"subscriptions/listen","params":{{"_meta":{meta},"notifications":{{"toolsListChanged":true}}}}}}"#
+                )
+            })
+            .collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let out = run_lines(&lines);
+        let refused: Vec<&Value> = out.iter().filter(|v| v.get("error").is_some()).collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(refused[0]["id"], 16);
+        assert_eq!(refused[0]["error"]["code"], NOT_RUN);
+        // The others are closed at the end.
+        assert_eq!(out.iter().filter(|v| v.get("result").is_some()).count(), 16);
     }
 
     #[test]
@@ -2270,14 +3001,14 @@ mod tests {
             .to_string()
         };
         let (too_long, ok) = (act(&long), act("hi"));
-        let (out, _) = pipe_lines(&[HELLO, too_long.as_str()]);
+        let out = pipe_lines_until(2, &[HELLO, too_long.as_str()]);
         let err = &by_id(&out, json!(1)).unwrap()["result"]["err"];
         assert_eq!(err["code"], "invalid", "{out:?}");
         assert_eq!(
             err["message"],
             "type: text is longer than 10000 characters; send it in several steps"
         );
-        let (out, _) = pipe_lines(&[HELLO, ok.as_str()]);
+        let out = pipe_lines_until(2, &[HELLO, ok.as_str()]);
         assert!(
             by_id(&out, json!(1)).unwrap()["result"].get("ok").is_some(),
             "{out:?}"
@@ -2312,10 +3043,10 @@ mod tests {
         assert!(door_steps_allowed(&json!({ "op": "act", "steps": [paste] })).is_err());
     }
 
-    /// The host asks the person, so only the host's own method reads the
-    /// clipboard: no tool, no op of the engine's door.
+    /// The host asks the person, so only the host itself reads the clipboard:
+    /// no op of the engine's door does.
     #[test]
-    fn the_clipboard_is_read_by_the_hosts_own_method_only() {
+    fn the_clipboard_is_read_by_the_host_only() {
         let desktop = Arc::new(FakeDesktop::new());
         let mut core = connection(&desktop, &Arc::new(TestHost::default()));
         reply(&mut core, "deskhawk/hello", json!({ "client": "cli" }));
@@ -2328,6 +3059,14 @@ mod tests {
                 "unsupported"
             );
         }
+        // The tool of that name asks the same host.
+        #[cfg(feature = "mcp")]
+        {
+            let params = json!({ "name": "clipboard", "arguments": {} });
+            let v = reply(&mut core, "tools/call", params);
+            let text = v["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.starts_with("error unsupported: "), "{v}");
+        }
         for op in ["clipboard", "clipboard_text", "clipboard_mark"] {
             let v = reply(
                 &mut core,
@@ -2335,6 +3074,9 @@ mod tests {
                 json!({ "op": op, "mark": 1 }),
             );
             assert_eq!(v["result"]["err"]["code"], "invalid", "{v}");
+            if cfg!(feature = "mcp") && op == "clipboard" {
+                continue;
+            }
             let v = reply(
                 &mut core,
                 "tools/call",
