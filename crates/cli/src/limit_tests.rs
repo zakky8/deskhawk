@@ -101,6 +101,56 @@ fn click_with(target: Target, with: &str) -> Step {
     }
 }
 
+fn scroll_at(x: i32, y: i32) -> Step {
+    Step::Scroll {
+        target: Target::Point { x, y },
+        dx: 0,
+        dy: 3,
+    }
+}
+
+/// A program that does not say which windows it has is in no list. By the
+/// list a click on it would go to the window behind it.
+#[test]
+fn a_point_on_a_window_in_no_list_is_outside_the_limit() {
+    let (desktop, lim, dir) = limited("covered", Some(&["fakeedit"]));
+    desktop.lay_over(Rect::new(110, 140, 50, 50));
+    for step in [
+        click_at(120, 150),
+        scroll_at(120, 150),
+        Step::Hover {
+            target: at(120, 150),
+        },
+        drag(at(120, 150), &[], at(200, 150)),
+        drag(at(200, 150), &[(120, 150)], at(300, 150)),
+        drag(at(200, 150), &[], at(120, 150)),
+    ] {
+        refused_out_of_scope(&one(&lim, step));
+    }
+    assert_eq!(lim.window_at_point(120, 150).unwrap(), None);
+    // Beside it the window is there as ever, and only it is named.
+    for step in [
+        click_at(200, 150),
+        scroll_at(200, 150),
+        Step::Hover {
+            target: at(200, 150),
+        },
+        drag(at(200, 150), &[], at(300, 150)),
+    ] {
+        assert_ne!(one(&lim, step).effect, Effect::Refused);
+    }
+    assert_eq!(lim.window_at_point(200, 150).unwrap(), Some(EDITOR_ID));
+    assert_eq!(desktop.window_at_point(960, 560).unwrap(), Some(NOTES_ID));
+    assert_eq!(lim.window_at_point(960, 560).unwrap(), None);
+    // Without a limit nothing is kept back.
+    let (desktop, lim, no_dir) = limited("not-covered", None);
+    assert_eq!(lim.window_at_point(960, 560).unwrap(), Some(NOTES_ID));
+    desktop.lay_over(Rect::new(110, 140, 50, 50));
+    assert_ne!(one(&lim, click_at(120, 150)).effect, Effect::Refused);
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&no_dir);
+}
+
 fn focus_notes(desktop: &FakeDesktop) {
     let r = desktop.act(
         &[Step::Focus {
@@ -170,6 +220,26 @@ fn app_names_are_lower_case_bare_names() {
         let why = app_name(question).unwrap_err();
         assert!(why.contains("cannot be in a limit"), "{question}: {why}");
     }
+}
+
+/// On Linux an app has the name it gives itself.
+#[test]
+fn an_app_with_capitals_in_its_name_can_be_in_a_limit() {
+    let name = app_name("My Notes").unwrap();
+    let (desktop, lim, dir) = limited("capitals", Some(&[name.as_str()]));
+    desktop.reuse(0x5000, "My Notes");
+    let inside = lim.windows().unwrap();
+    let inside: Vec<&str> = inside.iter().map(|w| w.app.as_str()).collect();
+    // It keeps the name it gives itself.
+    assert_eq!(inside, ["My Notes"]);
+    lim.see(&WindowSel::Id(0x5000), &see_all()).unwrap();
+    refused_out_of_scope(&one(&lim, invoke("e999")));
+    let allowed = lim.store.allowed();
+    assert!(allowed.allows(" MY NOTES "));
+    for other in ["", "  ", "My Notes 2", "Notes", "mynotes"] {
+        assert!(!allowed.allows(other), "{other:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------- record
@@ -2019,3 +2089,87 @@ fn the_question_waits_for_a_running_step_and_is_open_while_asked() {
 
 #[path = "limit_programs_tests.rs"]
 mod programs;
+
+/// The pretend desktop, on which this happens once while its windows are
+/// listed.
+struct WhileListed {
+    inner: FakeDesktop,
+    happens: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Desktop for WhileListed {
+    fn status(&self) -> Status {
+        self.inner.status()
+    }
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        let list = self.inner.windows();
+        if let Some(happens) = self.happens.lock().unwrap().take() {
+            happens();
+        }
+        list
+    }
+    fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        self.inner.see(window, opts)
+    }
+    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.inner.find(query, max)
+    }
+    fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.inner.act(steps, stop_on_error)
+    }
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+        self.inner.changes_since(since)
+    }
+    fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        self.inner.wait(since, until, timeout_ms)
+    }
+    fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
+        self.inner.look(target, max_px)
+    }
+    fn stop(&self, reason: &str) {
+        self.inner.stop(reason)
+    }
+}
+
+/// That takes an engine a while when a program is slow to tell its windows.
+#[test]
+fn a_limit_that_changes_while_the_windows_are_listed_counts_for_that_window() {
+    let (_, _, dir) = limited("listed", Some(&["fakeedit"]));
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let engine = Arc::new(WhileListed {
+        inner: FakeDesktop::new(),
+        happens: Mutex::default(),
+    });
+    let lim = Limited::new(engine.clone(), store.clone(), false);
+    assert!(Bounds::window(&lim, EDITOR_ID).is_ok());
+    let narrows = move || drop(store.save(Some(&set(&["fakenotes"]))).unwrap());
+    *engine.happens.lock().unwrap() = Some(Box::new(narrows));
+    out_of_scope(Bounds::window(&lim, EDITOR_ID));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_a_ref_right_before_a_name_in_quotes_is_taken_from_a_menu_text() {
+    let several = "\"Copy\" fits 2 items in \"Edit\": e30 \"Copy\", e31 \"Copy\"; \
+                   what was opened is closed again";
+    assert_eq!(named_refs(several), ["e30", "e31"]);
+    let disabled = "e27 \"Print...\" is disabled; what was opened is closed again";
+    assert_eq!(named_refs(disabled), ["e27"]);
+    let in_bar = "e6 \"Tools\" stands in the menu bar itself and has no menu; \
+                  in this app it is used with click e6";
+    assert_eq!(named_refs(in_bar), ["e6"]);
+    // A program gives its items the names it likes, and what is asked for
+    // comes from outside too. Neither lets a step at another window's ref.
+    let names = "\"e1\" fits 2 items in \"in e2\": e30 \"x e40\", e31 \"e41\"";
+    assert_eq!(named_refs(names), ["e30", "e31"]);
+    for none in [
+        "",
+        "e5",
+        "the window shows no menu bar",
+        "\"at e7\" shows no \"e6\"; it shows \"e8\", \"e9\" (disabled) and 2 more",
+        "e28 can close the whole window or end the program, going by its name; \
+         to do that on purpose: focus 0x1001, then key alt+f4",
+    ] {
+        assert!(named_refs(none).is_empty(), "{none}");
+    }
+}

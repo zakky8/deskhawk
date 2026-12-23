@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use deskhawk_core::place::Display;
 use deskhawk_core::{
     Change, Desktop, Effect, ElementColors, FindHit, Look, LookTarget, MarkedLook, Query, Rect,
     Result, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil,
@@ -141,6 +142,14 @@ impl Desktop for PointerDesktop {
 
     fn front(&self) -> Option<u64> {
         self.inner.front()
+    }
+
+    fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        self.inner.window_at_point(x, y)
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.inner.displays()
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {

@@ -50,6 +50,18 @@ This example was printed with `--colors`. A picture item takes `click`, `hover`,
 
 Lists the windows, front to back, with id, title, app and rectangle.
 
+### `deskhawk displays`
+
+Lists the monitors, one line each: the number, the rectangle, the scale, and `main` for the main one.
+
+```
+display 1 [0,0 1920x1080] scale 1 main
+display 2 [-2560,-200 2560x1440] scale 2
+display 3 [1920,0 1280x1024] scale 1.25
+```
+
+This example is from the fake desktop. Number 1 is the main monitor and the others follow from left to right, so a number can name another monitor after one was plugged in or out. The rectangles are in the coordinates that every other command uses: pixels on Windows and X11, points on macOS. On Windows and macOS X is negative on a monitor to the left of the main one. On X11 all monitors together start at 0,0, so the main one can start further right. The scale is 1 at 100% and 1.5 at 150%; X11 has one scale for all monitors. Monitors that show the same picture count once. An X server that names no monitor, as one that is only seen over the network can, counts as one monitor of the size of its whole screen. On Wayland the command answers `unsupported`.
+
 ### `deskhawk find`
 
 ```
@@ -61,10 +73,12 @@ Searches controls by text in every window, or in one window with `--window`. The
 ### `deskhawk look`
 
 ```
-deskhawk look [<ref> | window <SEL> | region X Y W H | screen] [--out FILE.png [--force]] [--max-px N]
+deskhawk look [<ref> | window <SEL> | region X Y W H | screen [N]] [--out FILE.png [--force]] [--max-px N]
 ```
 
 Prints the rectangle and the main colours of a control, a window, a region or the screen. With `--out` it also saves a PNG. The file name must end in `.png`, and a file that is already there is replaced only with `--force`. Use it for things that are pictures: an image, a chart, a canvas. For text and controls, `see` and `find` are faster and exact.
+
+`screen` is the main screen; on X11 it is all monitors in one picture. `screen N` is the monitor with that number in `deskhawk displays`. A number that is not there is an error that names the numbers there are.
 
 ## Acting
 
@@ -91,14 +105,23 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 | `hold <chord> <ms>` | Keep a key or chord down for 10 to 10,000 ms, then let go |
 | `scroll <ref \| X,Y> <dy> [<dx>]` | Wheel notches. Positive `dy` scrolls down |
 | `focus <window>` | Bring a window to the front |
+| `move <window> X,Y` | Put the top left corner of the window, as `windows` lists it, at this point. The step does not change its size; the program may, on a monitor with another scale. See [placing a window](#placing-a-window) |
+| `resize <window> WxH` | Give the window this width and height. The step does not move it; the reply shows where it is afterwards |
+| `maximize <window>`, `minimize <window>` | Fill the monitor the window is on, or take the window off the screen |
+| `restore <window>` | Bring a minimised or maximised window back |
+| `menu <window> <name> [<name> ...]` | Open a path of the window's menu bar, such as `"File" "Save As"`, and press its last item. At most 5 names. See [the menu bar](#the-menu-bar) |
 | `open <target>` | Open an app, file, folder or URL with the system's default handler, or an installed program by the name that [`deskhawk apps`](#deskhawk-apps) prints. A file or folder needs its full path: the engine host does not know which folder you are in. Network and device paths, URL schemes outside a short list, and script files are refused; see [safety.md](safety.md) |
 | `wait <ms>` | Pause |
 | `wait-for <condition> [--timeout MS]` | Pause until a condition holds |
 | `paste <text> [--into <ref>]` | Put a long or non-Latin text into a field over the clipboard. At most 100,000 characters per step; see [paste](#paste) |
 
-`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. A `drag` or a `hold` then lets go at once and says how long it lasted. A step that was cut short lists no changes, though there may be some: read the window again.
+`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. When the person goes on, or a stop comes, after the step has asked its window to come to the front and before the window is there, the step is `failed` on Windows and macOS, with the same code, and the reply says that the window had been asked. On Windows a step is also `failed`, with the code `refused`, when the system does not let its window come to the front. On macOS that is so when the window was taken out of the Dock for the step, and when another window is in front after the request than before it, for example because the app came to the front and a panel of it has the keyboard. When the same window is still in front, the step is `refused`. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. On Linux a `click` with `--double` or `--triple` can stop between two clicks as well, also when the program takes the pointer with the first one. It is `failed` then and says how many clicks went out. A `drag` or a `hold` then lets go at once and says how long it lasted. A step that was cut short lists no changes, though there may be some: read the window again.
 
-`key`, `hold`, `type` and `paste` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `--into`, to the front.
+`key`, `hold`, `type` and `paste` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `--into`, to the front. On macOS `type --into` is also refused while the app says that a panel, a dialog or an alert of its own has the keyboard; a sheet of the window is no obstacle. On Linux with X11 a step with the mouse on a ref is also refused while an open menu, a tooltip or another popup of the same program is at the place of the control. Only a popup that is a window of its own is seen: one that the program draws inside its own window, as programs made with GTK 3 are known to do with popovers, still gets the click. An item of the open menu, or of the open list of a combo box, can be clicked, except in a program made with GTK 4, where `invoke` does it.
+
+A step with the mouse is refused at a point that is on no monitor, and on a ref that has its middle there, as when a window reaches past the edge of the screen. Move the window, or use the control's own action. Both ends of a `drag` and its `via` points count; the lines between them are not looked at.
+
+On Linux with X11, a step with the mouse on a ref is refused in a program made with GTK 4.14 or later, because it tells wrong places for its controls. See [platforms.md](platforms.md#linux) for what works there.
 
 `invoke`, `click` and `drag` are refused on a control with the state word `closes_window`, because it closes the whole window. So are a click at a point or a picture item on such a button and a drag that would start or end there. On Windows a button in a top corner is also refused when the window does not say in time whether it is its close button, and so is a point or a picture item near a top corner; try again. `invoke` on a button of a standard title bar is the exception: that button is known by its id. To close a window on purpose, use `focus` and `key alt+f4` in one call (on macOS `key cmd+w`, or `key cmd+shift+w` in an app with tabs, where `cmd+w` closes only the tab).
 
@@ -126,10 +149,12 @@ Each step reports an effect:
 | `no_change` | The step ran and nothing changed. For `set`: the field kept the value it had |
 | `unverified` | The step ran on a surface that reports no changes, in a password field or where no window is. For `set`: the field now holds something else, which the reply shows, or cannot be read |
 | `refused` | The engine did not run it: stopped, paused, outside the app limit (`out_of_scope`), or not allowed |
-| `failed` | The step could not run. The text says why |
+| `failed` | The step could not run, or only a part of it did. The text says why, and how much of the input went out |
 | `skipped` | An earlier step failed |
 
 Every change in the step's window counts for `confirmed`, and every window that opens, closes or comes to the front; during a long `hold` a clock is enough.
+
+The steps that [place a window](#placing-a-window) and the step [`menu`](#the-menu-bar) have rules of their own for these words, told there.
 
 For text that is hard to quote in a shell, write the steps as a JSON array and pass the file: `deskhawk act --json steps.json`, or `--json -` for standard input. Step objects look like `{"set":"e5","text":"..."}`, `{"click":"e12","with":"ctrl"}`, `{"hover":"e12"}`, `{"drag":"e3","to":"e9","via":[{"x":400,"y":300}],"button":"right"}` and `{"hold":"space","ms":800}`; a point is `{"x":400,"y":300}` in place of a ref. `--as-json` prints the reply as JSON.
 
@@ -145,6 +170,49 @@ For text that is hard to quote in a shell, write the steps as a JSON array and p
 - At most five pastes fit into the 45 seconds of one `act`.
 
 As JSON a paste is `{"paste":"...","into":"e5"}`. A very long text does not fit on a command line (Windows takes 32,767 characters for all of it), so pass it in a file with `--json`; the file may be 1 MiB. What happens to the clipboard is in [safety.md](safety.md#the-clipboard).
+
+#### Placing a window
+
+`move`, `resize`, `maximize`, `minimize` and `restore` name the window as `focus` does: `focused`, an id such as `0x2a0f1c`, or part of a title. As JSON they are `{"move":"Notepad","x":100,"y":50}`, `{"resize":"Notepad","w":800,"h":600}`, `{"maximize":"Notepad"}`, `{"minimize":"Notepad"}` and `{"restore":"Notepad"}`. The result gives the state and the rectangle before and after, both asked from the system. This one is from the fake desktop:
+
+```
+1. move "Editor" 100,80 -> confirmed (window, 75 ms): from normal [100,100 800x600] to normal [100,80 800x600]
+```
+
+- `confirmed` means that the system shows the window as asked. `no_change` means that it was that way before, or that nothing had changed 2 seconds after the system was asked; a program that is busy can still follow later. `unverified` means that something else came of it, or that the system does not tell. A size below the window's own smallest size is one case: the reply then gives the size it really got.
+- X,Y and WxH are about the rectangle that `windows` lists. On X11 that is the window without the title bar and the borders that the window manager draws, so `move <window> 0,0` is refused there for a window that has them: its title bar would be above the monitor.
+- After `move` or `resize`, at least 120 x 24 points of the window's title bar are on one monitor, so that the person can still take hold of it. Whether the taskbar, the Dock or another window lies over that part is not looked at. A step that would leave less is refused, and the refusal names the nearest position or size that is allowed. So `resize` makes no window narrower than 120 points, its borders included, and one that is that small already has to show its whole title bar after a `move`. The monitors are asked for at that moment, so one that was unplugged after `displays` does not count. A window that ends up where less shows all the same is moved back to the nearest place where enough does, and the result says so. It is left there when the person started to use the PC or a stop came meanwhile; the result then says that less than that is on a monitor.
+- A minimised window has to be restored before it is moved or resized. On Windows and Linux so has a maximised one.
+- When `minimize` takes the last window of a program off the screen, the result says so and names the `restore` that brings it back. It says this for every program, because the terminal or app that a command was started from cannot always be told.
+- On macOS and Linux two windows of one program can be too much alike to be told apart, most often when both have the same title and lie at the same place. The step is refused then, and nothing is asked of either; move one of them by hand first. On Linux two that the engine had told apart for at least a second before they lay there stay told apart. A Linux program made with GTK 4 does not tell where its windows are, so there one title and one size for both are enough. Moving one does not help; giving one of them another size often does.
+- When the program of the window does not answer, the step ends with an error and nothing was asked of it, or it is `unverified` and the reply says that the program may still do it. On X11 the window manager makes the change without the program, so the step can be `confirmed` there all the same. No window step asks for a change later than 10 seconds after it began, the wait for the person included.
+- These steps send no mouse or keyboard input. A window that moves or goes away disturbs a person as much as a click does, though. So they wait for the person and for their turn as real input does, also when there is nothing to do, and are refused with `paused` when the person goes on, or when a mouse button is held down.
+
+#### The menu bar
+
+`menu Editor "File" "Save As"` brings the window to the front, opens the menus one after the other through the items' own actions, waits for each of them and presses the last item. The pointer does not move. As JSON it is `{"menu":"Editor","path":["File","Save As"]}`. A name after the first that is `then` or starts with `--` can only be given as JSON.
+
+```
+1. menu "Editor" "File" > "Save" -> confirmed (pattern, 0 ms): the title of the window changed
+1. menu "Editor" "File" > "Nothing" -> failed (pattern, 454 ms): not_found: "File" shows no "Nothing"; it shows "New", "Open Recent", "Save", "Save As...", "Print..." (disabled), "Exit"; what was opened is closed again
+```
+
+Both examples are from the fake desktop.
+
+- A name fits an item as it does in `find`: upper and lower case do not matter, part of the name is enough, and the best fit is taken. Two items that fit equally well are an error that names both with their refs; these refs only tell the two apart and can be gone once the menu is closed. When the item that was pressed is called something else than the name you gave, the reply names it. Three dots and the one character for them are not the same, so leave the dots out when you do not know which the program uses.
+- When a name is not there, the menus opened so far are closed again and the reply lists what was there. An item that a long menu has scrolled out of sight is not found.
+- The last name has to be that of an item that does something. When it opens a menu, the step is refused and the reply lists what is in that menu. A name before the last one that opens no menu is an error, and nothing is pressed.
+- A disabled item is never pressed. The item is read once more right before it is pressed, and nothing is pressed when it changed.
+- An item that would close the window or end its program is refused in the way `invoke` refuses the window's own close button, and the refusal names the keys that do it on purpose. Such an item is told by the usual names in 23 languages, by its shortcut (such as `Alt+F4`, `Ctrl+Q` and `Ctrl+W`, on macOS `Cmd+Q` and `Cmd+W`), or by the id that the system gives it. `Save&Exit` is read as two words, and the `&` in `E&xit` as the mark of a key. An item that closes a tab counts as one, because the last tab takes the window with it. So does one called `Restart to Update`, because the program ends first. A plain `Restart` or `Relaunch` is not told apart and is pressed, because it often starts something inside the program again, such as a process or a service. When the program does not say in time which shortcut an item has, it is refused too. So is an item when the question fails in another way, for example because the program has just replaced the item. An item that has none of these signs is not told apart and is pressed.
+- A menu bar inside a web page is not used, because there the page decides what an item does; use `find` and `click`. The same goes for a program whose whole window is a web page. On macOS the menu bar belongs to the app, so there `menu` uses it for a browser too.
+- On Windows `menu` works only with a window that `windows` lists. A hidden one, such as that of a program in the tray, is refused and is not brought to the front.
+- The last item is pressed within 5 seconds from the start of the step or not at all. Closing the menus and looking at what the item did come on top, and take some seconds more with a program that hardly answers.
+- `menu` waits for the person and for its turn as real input does, and is refused with `paused` when the person goes on, or when a mouse button is held down. This is looked at again before each item is opened or pressed. When the person starts or a stop comes half way, the menus are left as they are, and the reply says so. On Windows and macOS, when that comes after the window was asked to come to the front and before it is there, the step is `failed` with the same code, and the reply says that the window had been asked to come to the front. This holds for every step that brings a window to the front.
+- A menu that does not close through an action of its own gets the Escape key, and only when it was just seen open and its window is in front. In programs made with GTK 2 or 3 and in LibreOffice on Linux, the last item is chosen in its menu and pressed with Enter; the reply then says `input` instead of `pattern`. The step sends no other key and no mouse input.
+- The effect is `confirmed` when something was seen to change: a window of the program, the title, the item's check mark, the menu bar, or the contents of the window. The detail says which. What was there before the press, or changed while the menus were opened, does not count. Neither does a text in which only a number changed, because a clock or a counter does that by itself, nor a part of the window that the program built anew and that looks as it did. Menus that open and close are no change, and are not in the change list.
+- `no_change` means that the program tells of no change. Something it only draws, such as a line on a canvas, is not seen. The answer is `unverified` when even that cannot be said: not all of the window or of the window list could be read, the program was still busy or, on Windows, answered the press with an error, only a number changed, something changed outside the window only, or the item has the check mark it had before, because some programs change the mark only when the menu opens again.
+
+A window step or a `menu` step can need up to 25 seconds, with the wait for the person and a slow program. So that its call stays within 45 seconds, such a step is not started once the call has run for more than 20. The waits of such a call count together with its holds, drags and pastes, as in a call with a `hold`, and after a window step or a `menu` none of them is started that could end too late. The reply then says to send that step, and those after it, in another call. When the `wait` steps before a window step or a `menu` take more than 20 seconds by themselves, the whole call is refused before anything runs.
 
 ### `deskhawk wait`
 
@@ -227,6 +295,8 @@ An app limit lets agents see and use the windows of some apps only. The engine h
 | `deskhawk limit SEL... [--app NAME]...` | Sets the limit to the apps of the windows each `SEL` picks now, plus each `NAME`. `SEL` is a window as `--window` takes it: `focused`, an id such as `0x2a0f1c`, or part of a title. `--app` names an app that is not open yet, as the engine reports app names: the program's file name without `.exe`, in lower case |
 | `deskhawk limit --off` | Removes the limit |
 
+The file name is what Windows goes by. On macOS an app has the name that the system shows for it, and on Linux the one that it gives itself; `windows` lists both. Upper and lower case do not matter. A name with one of `/ \ : * ? " < > |` in it, or of more than 64 characters, is refused, so such an app cannot be in a limit.
+
 ```
 $ deskhawk limit focused --app calculatorapp
 limit: calculatorapp, notepad
@@ -243,6 +313,8 @@ A `SEL` that picks no window ends with code 1 and says to open the app first or 
 - `windows` lists only the windows inside it, then `+N windows outside the limit`; the JSON has `"windows_hidden": N`.
 - `see`, `find`, `look` and `act` refuse a window outside it, `focused` when the focused window is outside it, and an id, with the error code `out_of_scope`. A title only matches windows inside the limit. `find` across all windows searches only the windows inside it, window by window, front to back. A window that was inside the limit and has closed is reported as gone (`not_found`), its refs as `stale_ref`.
 - Each step of `act` is checked just before it runs: a ref must belong to a window inside the limit; `click`, `hover` and `scroll` at `X,Y` need the window at that point to be inside it (no window there is refused); `drag` needs the whole way inside it, from its start past every `via` point to its end; `type` without `--into`, `key`, `hold` and `click X,Y --with` need the focused window inside it; `focus` needs its target inside it; `open` takes only an app name, or the path of a program, whose name is in the limit, never a file, folder or URL; `wait <ms>` always runs. A refused step reports `refused` with `out_of_scope`, and the steps after it are skipped unless `--keep-going` is given. Real input is checked again right before it goes out. A `drag` and a `hold` are checked until they end: when a window outside the limit comes under the pointer of a `drag`, or takes the keyboard during a `hold`, the step lets go and reports `failed` with `out_of_scope`.
+- On Linux the X server names the window at a point, so a step at `X,Y` is refused as well when a window that `windows` does not list lies there, such as a plain terminal.
+- `move`, `resize`, `maximize`, `minimize`, `restore` and `menu` need their window inside the limit, as `focus` does. That is asked again right before the system or the program is asked to do anything. `look screen N` is refused for every monitor. `displays` runs: it tells how large the monitors are and where they stand, and nothing of what they show.
 - `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS 14 or later `look` works the same way, from a capture of the one window; marked pictures and `see --colors` are not available there. On Linux, `look` and `see --colors` are refused for every target while a limit is set.
 - `wait` conditions on windows, controls and text see only the windows inside the limit, and any other window counts as absent. A wait for a control or text on the focused window looks at that window and, on Windows, the windows that own it, each only when it is inside the limit. When the window in front is outside it or not in the window list, the wait looks at its owners inside the limit alone. It reads nothing of the window in front and names nothing of it; a wait that is met does show that the window in front is owned by a window inside the limit; with no such owner the control or text counts as absent, so the wait ends unmet (or, with `--gone`, is met). `change` and `quiet` count only the changes inside it.
 - Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `none` narrow further.

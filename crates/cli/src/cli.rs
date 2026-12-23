@@ -29,6 +29,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
     match command {
         "see" => see(rest, common),
         "windows" => windows(rest, common),
+        "displays" => displays(rest, common),
         "find" => find(rest, common),
         "act" => act(rest, common),
         "wait" => wait(rest, common),
@@ -118,6 +119,14 @@ fn windows(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         return help();
     }
     call(&common, "see", json!({ "window": "*" }))
+}
+
+fn displays(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    parse("displays", rest, &[], &[], 0, &mut common)?;
+    if common.help {
+        return help();
+    }
+    call(&common, "look", json!({ "target": "displays" }))
 }
 
 fn find(rest: &[String], mut common: Common) -> Result<i32, Fail> {
@@ -291,7 +300,7 @@ fn wait(rest: &[String], mut common: Common) -> Result<i32, Fail> {
 /// The `target` argument of the look tool from the command's words.
 /// `None` is the tool's default, the focused window.
 fn look_target(words: &[&str], window: Option<&str>) -> Result<Option<Value>, String> {
-    const HOW: &str = "look takes a ref, `window SEL`, `region X Y W H` or `screen`, for example: deskhawk look e12 --out shot.png";
+    const HOW: &str = "look takes a ref, `window SEL`, `region X Y W H` or `screen [N]`, for example: deskhawk look e12 --out shot.png";
     let target = match (words, window) {
         ([], None) => return Ok(None),
         ([], Some(sel)) => json!({ "window": sel }),
@@ -299,6 +308,12 @@ fn look_target(words: &[&str], window: Option<&str>) -> Result<Option<Value>, St
             return Err("look takes one target: --window SEL or a target, not both".into())
         }
         (["screen"], None) => json!("screen"),
+        (["screen", n], None) => {
+            let number: u32 = n.parse().map_err(|_| {
+                format!("look screen takes the number of a monitor, as `deskhawk displays` lists them, got `{n}`")
+            })?;
+            json!({ "screen": number })
+        }
         (["window", sel], None) => json!({ "window": sel }),
         (["region", x, y, w, h], None) => {
             let number = |text: &str| {
@@ -870,6 +885,10 @@ mod tests {
         assert_eq!(look_target(&["e40"], None), Ok(Some(json!("e40"))));
         assert_eq!(look_target(&["screen"], None), Ok(Some(json!("screen"))));
         assert_eq!(
+            look_target(&["screen", "2"], None),
+            Ok(Some(json!({"screen": 2})))
+        );
+        assert_eq!(
             look_target(&["window", "Save As"], None),
             Ok(Some(json!({"window": "Save As"})))
         );
@@ -892,6 +911,9 @@ mod tests {
             (&["e1", "e2"][..], None, "look takes a ref"),
             (&["e1"][..], Some("x"), "not both"),
             (&["window", "*"][..], None, "target.window"),
+            (&["screen", "left"][..], None, "got `left`"),
+            (&["screen", "-1"][..], None, "got `-1`"),
+            (&["screen", "1", "2"][..], None, "look takes a ref"),
         ] {
             let error = look_target(words, window).unwrap_err();
             assert!(error.contains(part), "{words:?}: {error}");

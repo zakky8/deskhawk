@@ -42,6 +42,8 @@ mod skill;
 mod state;
 mod steps;
 mod tools;
+#[cfg(test)]
+mod window_tests;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -59,6 +61,8 @@ Usage:
       Print one window as lines of controls. Each control has a ref such as e12.
   deskhawk windows
       List the windows, front to back.
+  deskhawk displays
+      List the monitors: number (1 is the main one), rectangle and scale.
   deskhawk find TEXT [--role ROLE] [--window SEL] [--max N]
       Search controls by text, in every window unless --window is given.
   deskhawk act STEP [then STEP]... [--keep-going]
@@ -71,13 +75,16 @@ Usage:
         focus <window>        open <target>           wait <ms>
         wait-for <condition> [--timeout MS]
         paste <text> [--into <ref>]
+        resize <window> <W>x<H>   move <window> <X,Y>
+        maximize <window>     minimize <window>       restore <window>
+        menu <window> <name> [<name> ...]
       Example: deskhawk act click e12 then type \"hello world\" --into e31 then key enter
       --json FILE reads the steps as a JSON array from FILE (- for standard
       input); --as-json prints the reply as JSON.
   deskhawk wait <condition> [--timeout MS]
       Conditions: change | quiet <ms> | element <text> [--role R] [--gone] [--window SEL]
                   | text <text> [--window SEL] | window <title> [--gone]
-  deskhawk look [<ref> | window <SEL> | region X Y W H | screen] [--out FILE.png [--force]] [--max-px N]
+  deskhawk look [<ref> | window <SEL> | region X Y W H | screen [N]] [--out FILE.png [--force]] [--max-px N]
       Print the rectangle and the main colours. With --out, also save the PNG;
       a file that is already there is replaced only with --force.
   deskhawk status
@@ -724,7 +731,7 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         }
         "skill" => skill_command(rest, &mut common),
         "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
-        | "limit" | "serve" | "bench" | "pilot" | "apps" | "clipboard" => {
+        | "limit" | "serve" | "bench" | "pilot" | "apps" | "clipboard" | "displays" => {
             hosted(&command, rest, common)
         }
         other => Err(usage(format!(

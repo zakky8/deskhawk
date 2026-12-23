@@ -700,6 +700,13 @@ impl FakeDesktop {
                 "none",
                 Err(Error::unsupported("the fake desktop opens nothing")),
             ),
+            Step::Arrange { .. } | Step::Menu { .. } => (
+                "window step".to_string(),
+                "none",
+                Err(Error::unsupported(
+                    "the fake desktop moves no window and has no menu",
+                )),
+            ),
             Step::Wait { ms } => {
                 std::thread::sleep(Duration::from_millis((*ms).min(2_000)));
                 (format!("wait {ms}ms"), "wait", Ok(false))

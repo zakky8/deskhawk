@@ -297,75 +297,13 @@ pub struct XWin {
     pub pid: u32,
     pub title: String,
     pub rect: Rect,
+    /// The same with the title bar and borders around it.
+    pub frame: Rect,
     /// `_NET_WM_STATE_HIDDEN`: minimized.
     pub hidden: bool,
-}
-
-/// Which X window is each accessibility frame? AT-SPI does not say, so the
-/// two lists are joined on what they share: the process id and the title.
-///
-/// A frame gets the X window of its process with exactly its title. A
-/// frame left over gets the one X window left over for its process, when
-/// there is exactly one of each, and failing that the one X window left
-/// over with exactly its title, whatever the process ids say. Anything
-/// else stays unmatched, and an unmatched frame keeps what AT-SPI itself
-/// says about it.
-pub fn match_frames(frames: &[(u32, &str)], xwins: &[XWin]) -> Vec<Option<usize>> {
-    let mut out: Vec<Option<usize>> = vec![None; frames.len()];
-    let mut taken = vec![false; xwins.len()];
-    for (i, (pid, title)) in frames.iter().enumerate() {
-        if title.is_empty() {
-            continue;
-        }
-        let exact = xwins.iter().enumerate().position(|(j, x)| {
-            !taken[j] && x.title == *title && (x.pid == *pid || x.pid == 0 || *pid == 0)
-        });
-        if let Some(j) = exact {
-            taken[j] = true;
-            out[i] = Some(j);
-        }
-    }
-    for i in 0..frames.len() {
-        let pid = frames[i].0;
-        if out[i].is_some() || pid == 0 {
-            continue;
-        }
-        let frames_left = (0..frames.len())
-            .filter(|k| out[*k].is_none() && frames[*k].0 == pid)
-            .count();
-        let mut xs_left = xwins
-            .iter()
-            .enumerate()
-            .filter(|(j, x)| !taken[*j] && x.pid == pid)
-            .map(|(j, _)| j);
-        if let (1, Some(j), None) = (frames_left, xs_left.next(), xs_left.next()) {
-            taken[j] = true;
-            out[i] = Some(j);
-        }
-    }
-    // An app in a sandbox reaches the accessibility bus through a proxy,
-    // and the process id AT-SPI knows it by is then the proxy's. Such a
-    // frame still gets its X window when the title leaves no doubt: one
-    // frame and one X window left over with that title.
-    for i in 0..frames.len() {
-        let title = frames[i].1;
-        if out[i].is_some() || title.is_empty() {
-            continue;
-        }
-        let frames_left = (0..frames.len())
-            .filter(|k| out[*k].is_none() && frames[*k].1 == title)
-            .count();
-        let mut xs_left = xwins
-            .iter()
-            .enumerate()
-            .filter(|(j, x)| !taken[*j] && x.title == title)
-            .map(|(j, _)| j);
-        if let (1, Some(j), None) = (frames_left, xs_left.next(), xs_left.next()) {
-            taken[j] = true;
-            out[i] = Some(j);
-        }
-    }
-    out
+    /// The X server knows its program by the same process id, so that one is
+    /// in no sandbox.
+    pub at_home: bool,
 }
 
 /// What to add to element positions so they are screen positions.
@@ -567,77 +505,6 @@ pub(crate) mod tests {
         let seq = t.seq();
         log.reconcile(&[win(1, "A", true)], &t, &s);
         assert_eq!(kinds(&t, seq), vec!["focused:1"]);
-    }
-
-    fn xwin(xid: u32, pid: u32, title: &str) -> XWin {
-        XWin {
-            xid,
-            pid,
-            title: title.to_string(),
-            rect: Rect::new(0, 0, 10, 10),
-            hidden: false,
-        }
-    }
-
-    #[test]
-    fn frames_meet_their_x_windows_by_pid_and_title() {
-        let xs = vec![
-            xwin(10, 500, "Inbox"),
-            xwin(11, 500, "Compose"),
-            xwin(12, 600, "Terminal"),
-            xwin(13, 700, "Old title"),
-        ];
-        let frames = vec![
-            (500, "Compose"),
-            (500, "Inbox"),
-            (600, "Terminal"),
-            (700, "New title"),
-            (800, "Alone"),
-        ];
-        assert_eq!(
-            match_frames(&frames, &xs),
-            vec![Some(1), Some(0), Some(2), Some(3), None]
-        );
-    }
-
-    #[test]
-    fn frames_that_cannot_be_told_apart_stay_unmatched() {
-        let xs = vec![xwin(10, 500, "a"), xwin(11, 500, "b")];
-        // Two frames of one process whose titles match nothing.
-        assert_eq!(
-            match_frames(&[(500, "x"), (500, "y")], &xs),
-            vec![None, None]
-        );
-        // Same title twice: each frame gets its own window.
-        let twins = vec![xwin(10, 500, "Doc"), xwin(11, 500, "Doc")];
-        assert_eq!(
-            match_frames(&[(500, "Doc"), (500, "Doc")], &twins),
-            vec![Some(0), Some(1)]
-        );
-        // A window without a pid can still be met by its title.
-        assert_eq!(
-            match_frames(&[(500, "Solo")], &[xwin(10, 0, "Solo")]),
-            vec![Some(0)]
-        );
-        // A sandboxed app's process id is its proxy's: the title alone
-        // decides when it leaves no doubt.
-        assert_eq!(
-            match_frames(&[(500, "Doc")], &[xwin(10, 900, "Doc")]),
-            vec![Some(0)]
-        );
-        // Two windows of other processes with that title: no telling which.
-        assert_eq!(
-            match_frames(
-                &[(500, "Doc")],
-                &[xwin(10, 900, "Doc"), xwin(11, 901, "Doc")]
-            ),
-            vec![None]
-        );
-        // A window its own process claims is not given away by title.
-        assert_eq!(
-            match_frames(&[(500, "Doc"), (900, "Doc")], &[xwin(10, 900, "Doc")]),
-            vec![None, Some(0)]
-        );
     }
 
     #[test]

@@ -73,8 +73,11 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 | `deskhawk windows` | Lists the open windows, front to back. |
 | `deskhawk find TEXT` | Searches controls by text in every window, or in one. |
 | `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `hover`, `drag`, `type`, `key`, `hold`, `scroll`, `focus`, `open`, `wait`, `wait-for`, `paste`. Each step reports what it changed. |
+| `deskhawk act move`, `resize`, `maximize`, `minimize`, `restore` | Steps that place one window; the reply gives its rectangle or state before and after. |
+| `deskhawk act menu WINDOW "File" "Save As"` | A step that opens a path of the window's menu bar and presses the last item. |
 | `deskhawk wait` | Waits on the PC until something changes or a condition holds, then prints what changed. |
 | `deskhawk look` | Prints the rectangle and main colours of a control, a window or a region, and saves a PNG only when asked with `--out`. |
+| `deskhawk displays` | Lists the monitors: number, rectangle and scale. `deskhawk look screen 2` looks at one of them. |
 | `deskhawk status`, `stop`, `resume` | Show the engine's state, stop every action, and ask the person at the PC to lift a stop. |
 | `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. |
 | `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. |
@@ -92,6 +95,7 @@ All commands, options, exit codes and environment variables: [docs/commands.md](
 
 - `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it.
 - Steps that send real input wait while you use the mouse or keyboard, and are refused after three seconds.
+- So do the steps that place a window or use its menu bar. They have been run on Linux (X11) only, not yet on Windows or macOS.
 - `deskhawk limit <window>` keeps agents inside the apps you name. An agent can narrow the limit but not widen it; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
 - The engine host refuses to run as administrator (Windows) or as root (macOS, Linux).
 - The engine and the `deskhawk` command open no network connection and send no telemetry. Only the voice pilot connects to the network, to the provider you configure.

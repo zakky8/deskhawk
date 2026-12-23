@@ -18,17 +18,25 @@
 //! - `surface` reads the picture of a window whose tree says nothing and
 //!   turns what it shows into elements with refs `pN`.
 //! - `actions`, `find` and `look` implement the rest of the trait.
+//! - `desk` lists the monitors and moves windows on them; `frame` and
+//!   `menus` hold the rules for window and menu steps that need no system.
 
 #[cfg(windows)]
 mod actions;
+#[cfg(windows)]
+mod desk;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod events;
 #[cfg(windows)]
 mod find;
+#[cfg(any(windows, test))]
+mod frame;
 #[cfg(windows)]
 mod look;
+#[cfg(any(windows, test))]
+mod menus;
 #[cfg(windows)]
 mod pool;
 #[cfg(windows)]
@@ -144,6 +152,10 @@ impl Desktop for WinDesktop {
 
     fn front(&self) -> Option<u64> {
         Some(winlist::foreground()).filter(|id| *id != 0)
+    }
+
+    fn displays(&self) -> Result<Vec<deskhawk_core::place::Display>> {
+        desk::displays()
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {

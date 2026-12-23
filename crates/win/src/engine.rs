@@ -45,6 +45,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Everything known about one window from its latest read.
+#[derive(Clone)]
 pub(crate) struct WindowModel {
     pub generation: u64,
     /// Every element, in document order. Index 0 is the window itself.
@@ -69,6 +70,9 @@ pub(crate) struct Scene {
     pub models: HashMap<u64, WindowModel>,
     /// Tracked windows, least recently used first.
     pub tracked: Vec<u64>,
+    /// Windows whose menus a step has open: what their reads find does not
+    /// enter the timeline.
+    pub held: Vec<u64>,
     pub clock: u64,
 }
 
@@ -370,7 +374,7 @@ impl Engine {
         let origin = |els: &[Element]| els.first().map(|e| (e.rect.x, e.rect.y)).unwrap_or((0, 0));
         scene.clock += 1;
         let clock = scene.clock;
-        let tracked = scene.tracked.contains(&info.id);
+        let tracked = scene.tracked.contains(&info.id) && !scene.held.contains(&info.id);
 
         let old = scene.models.remove(&info.id);
         let (generation, changes, woke_before) = match &old {

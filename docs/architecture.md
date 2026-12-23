@@ -9,14 +9,16 @@ DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; 
 | Contract | `crates/core` | The shared types (windows, elements, changes, steps, effects, colours) and the `Desktop` trait. No operating-system code |
 | Shared model | `crates/scene` | What the three backends have in common: refs, the timeline, `find`, key names, and the loops of `drag` and `hold`, which let go of everything however they end. No operating-system code |
 | Windows backend | `crates/win` | The `Desktop` on Windows: UI Automation, WinEvents, the timeline, actions, picture items and `look` |
-| macOS backend | `crates/mac` | The `Desktop` on macOS: the accessibility API, Quartz window lists and events, ScreenCaptureKit. Not run on a Mac yet |
-| Linux backend | `crates/linux` | The `Desktop` on Linux: AT-SPI over D-Bus, input and `look` on X11. Not run on Linux yet |
+| macOS backend | `crates/mac` | The `Desktop` on macOS: the accessibility API, Quartz window lists and events, ScreenCaptureKit. Parts of it have run in CI on a hosted macOS runner; no person has tried it on a Mac of their own yet |
+| Linux backend | `crates/linux` | The `Desktop` on Linux: AT-SPI over D-Bus, input and `look` on X11. Run on virtual displays only |
 | Capture | `crates/capture` | Picture work on Windows: live window capture, confirmed changes, text recognition, colours, regions and numbered marks |
 | Input and guard | `crates/input` | Real mouse and keyboard input, `open`, the clipboard, and the guard that holds back input while the person uses the PC. Windows only |
 | Engine host, command line, skill | `crates/cli` | The `deskhawk` program: the engine host, the commands, the skill file and the bench. It links the backend of the system it is built for |
 | Voice pilot | `crates/pilot` | The `deskhawk-pilot` program: a realtime voice model that receives the screen as event text and frames and acts through the engine host. All network code of the product is in this crate |
 | Overlay | `crates/overlay` | What the person sees while the pilot works: the tool's own pointer, a status pill and an input bar. Windows only |
 | Test windows | `crates/fixture` | A window of standard controls and a painted window with no controls, used by tests and the bench |
+
+The rules of the steps that place a window or use its menu bar are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
 
 The skill file is `skills/deskhawk/SKILL.md`. It is built into the program and printed or installed by `deskhawk skill`.
 
@@ -30,6 +32,8 @@ All rectangles and points in the contract are physical screen pixels. The macOS 
 
 More optional methods carry the clipboard and the installed programs; a backend that lacks them answers `unsupported`. `programs` and `open_program` list the installed programs and open one of them. `clipboard_mark` and `clipboard_text` read the clipboard; only the question of `deskhawk clipboard` in the engine host calls these two, and no connection reaches them through the app limit. `act_within` runs one step and asks the app limit again right before it acts. `keeps_clipboard` tells the host to stay for as long as the person's old clipboard content is handed out from it (X11).
 
+`displays`, which lists the monitors, is optional in the same way. `window_at_point` names the window that a click would go to; a backend that does not write its own gets one that looks into the window list. The steps that place a window or use its menu bar go through `act_within` as well: the app limit is asked by the window, right before the system or the program is asked to do anything.
+
 The order of a `paste`, its waits and the way the old content comes back are written once, in `crates/scene` (`paste.rs` and `lend.rs`), which has the code that the three backends share. How a system keeps the content and puts it back is in `crates/input/src/lend.rs` for Windows, `crates/mac/src/board.rs` for macOS and `crates/linux/src/selection.rs` for X11.
 
 ## One command, end to end
@@ -38,7 +42,7 @@ The order of a `paste`, its waits and the way the old content comes back are wri
 2. The program parses the command line. A mistake ends it with exit code 2 before anything is sent.
 3. It connects to the engine host. If no host is running, it starts one in the background and waits up to 5 seconds for it. With `DESKHAWK_NO_AUTOSTART=1` it does not start one. A host that cannot be reached ends the command with exit code 3. So does a host that would run as administrator (Windows) or root (macOS, Linux): it refuses to start.
 4. It sends one call with the caller's name (`--client`, default `cli`).
-5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `hover`, `drag`, `type`, `key` and `hold` are real input. So is `paste`, which presses the paste keys with its text on the clipboard. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input, and all through a `drag` or a `hold`, the guard checks that the person is not using the mouse or keyboard. Right before the input goes out the engine also checks that the window which gets it is still the one the step was meant for. After the step the engine waits for the screen to settle and collects the changes the step caused.
+5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `hover`, `drag`, `type`, `key` and `hold` are real input. So is `paste`, which presses the paste keys with its text on the clipboard. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input, and all through a `drag` or a `hold`, the guard checks that the person is not using the mouse or keyboard. Right before the input goes out the engine also checks that the window which gets it is still the one the step was meant for. The steps that place a window or open its menus wait for the person and for their turn in the same way. After the step the engine waits for the screen to settle and collects the changes the step caused.
 6. The host writes one audit line per step, then replies with the changes since this caller's last call and the result of each step.
 7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error.
 
@@ -103,7 +107,9 @@ Every step of `act` returns one effect:
 
 A `set` is judged by the value of its control, not by what else changed: it is `confirmed` when that value is now the wanted text (case and spaces may differ, and in a text of one line also a slash at the end, the format of a number and the digits a float adds to it; line breaks inside the text must be the same), `no_change` when it stayed, and `unverified` when it is something else or cannot be read, as in a password field. The detail names the value the control has. The value of a password field is not read, and is never quoted.
 
-Each result also names its route (`pattern`, `input`, `clipboard`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
+A window step is judged by where the system says the window is afterwards, and a `menu` step by what changed between two looks at the window, one right before the press and one after it (`crates/core/src/place.rs` and `menu.rs`). Another change of the scene does not make either of them `confirmed`.
+
+Each result also names its route (`pattern`, `input`, `window`, `clipboard`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
 
 ## The pilot and the overlay
 

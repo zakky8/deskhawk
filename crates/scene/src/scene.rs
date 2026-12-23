@@ -191,11 +191,29 @@ pub struct Refs {
     /// Per window: key to (ref number, print).
     windows: HashMap<u64, HashMap<RuntimeId, (u64, u64)>>,
     owner: HashMap<u64, u64>,
+    /// The windows whose elements keep their refs while they are gone, once
+    /// for each step that asked for it.
+    held: Vec<u64>,
 }
 
 impl Refs {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Until [`Refs::release`], an element of this window that is missing in
+    /// a read keeps its ref, for when it is there again: a read can end
+    /// early, and an open menu can hide a part of its window. For a step
+    /// that compares what was read before and after it.
+    pub fn hold(&mut self, window: u64) {
+        self.held.push(window);
+    }
+
+    /// The next read forgets again what it does not find.
+    pub fn release(&mut self, window: u64) {
+        if let Some(at) = self.held.iter().position(|w| *w == window) {
+            self.held.swap_remove(at);
+        }
     }
 
     /// Give every node of a fresh read of `window` its ref number. `keys`
@@ -253,8 +271,11 @@ impl Refs {
             next.insert(keys[i].clone(), (number, print));
             out[i] = number;
         }
-        for (number, _) in old.into_values() {
-            if !kept.contains(&number) {
+        let held = self.held.contains(&window);
+        for (key, (number, print)) in old {
+            if held && !kept.contains(&number) {
+                next.insert(key, (number, print));
+            } else if !kept.contains(&number) {
                 self.owner.remove(&number);
             }
         }
@@ -805,6 +826,39 @@ mod tests {
         assert_eq!(refs.lookup("e-1"), RefState::Unknown);
         refs.forget_window(7);
         assert_eq!(refs.lookup("e3"), RefState::Stale);
+    }
+
+    #[test]
+    fn an_element_that_is_missing_for_a_while_keeps_its_ref_while_that_is_held() {
+        let mut refs = Refs::new();
+        let whole = build(&mut refs, 7, &sample());
+        let read = |refs: &mut Refs, elements: usize| build(refs, 7, &sample()[..elements]);
+        let live = |refs: &Refs, r: &str| matches!(refs.lookup(r), RefState::Live { .. });
+
+        refs.hold(7);
+        assert_eq!(read(&mut refs, 3), whole[..3]);
+        assert_eq!(read(&mut refs, 2), whole[..2]);
+        assert!(live(&refs, "e6"));
+        assert_eq!(read(&mut refs, 6), whole, "and all are back");
+        // One that is built anew takes the ref over all the same.
+        let mut nodes = sample();
+        nodes[5].runtime_id = vec![42, 99];
+        assert_eq!(build(&mut refs, 7, &nodes)[5].r, "e6");
+        // Held twice, it takes two to let go.
+        refs.hold(7);
+        refs.release(7);
+        read(&mut refs, 2);
+        assert!(live(&refs, "e3"));
+
+        refs.release(7);
+        read(&mut refs, 2);
+        assert_eq!(refs.lookup("e3"), RefState::Stale);
+        assert_eq!(read(&mut refs, 3)[2].r, "e7");
+        // Another window was never held.
+        build(&mut refs, 8, &sample());
+        refs.hold(7);
+        build(&mut refs, 8, &sample()[..2]);
+        assert_eq!(refs.lookup("e10"), RefState::Stale);
     }
 
     #[test]

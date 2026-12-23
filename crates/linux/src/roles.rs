@@ -183,6 +183,7 @@ pub const STATE_VISIBLE: u64 = 1 << 30;
 pub const STATE_MANAGES_DESCENDANTS: u64 = 1 << 31;
 pub const STATE_INDETERMINATE: u64 = 1 << 32;
 pub const STATE_CHECKABLE: u64 = 1 << 41;
+pub const STATE_HAS_POPUP: u64 = 1 << 42;
 pub const STATE_READ_ONLY: u64 = 1 << 43;
 
 /// The state set as it travels: an array of 32-bit words, low word first.
@@ -380,6 +381,8 @@ pub struct Facts {
     pub can_toggle: bool,
     pub can_expand: bool,
     pub can_select: bool,
+    /// It is its parent that selects it, and no action of its own.
+    pub selected_by_parent: bool,
     pub can_scroll: bool,
     pub text: TextUse,
     /// The Value interface's number becomes the value.
@@ -441,8 +444,10 @@ pub fn facts(role: u32, states: u64, ifaces: Ifaces, parent_selects: bool) -> Fa
     let action = ifaces.has(Ifaces::ACTION);
 
     // Radio buttons are "selected", as in UI Automation; everything else
-    // that can be checked is a toggle.
-    let toggles = !is_radio(role) && (is_toggle_role(role) || on(STATE_CHECKABLE));
+    // that can be checked is a toggle. A menu item of a Qt app has no state
+    // that says it can be checked, only one while it is.
+    let checked_item = role == ROLE_MENU_ITEM && on(STATE_CHECKED);
+    let toggles = !is_radio(role) && (is_toggle_role(role) || on(STATE_CHECKABLE) || checked_item);
     let toggle = if !toggles {
         None
     } else if on(STATE_INDETERMINATE) {
@@ -465,6 +470,8 @@ pub fn facts(role: u32, states: u64, ifaces: Ifaces, parent_selects: bool) -> Fa
         None
     };
 
+    let selected_by_parent = parent_selects && (on(STATE_SELECTABLE) || role == ROLE_PAGE_TAB);
+
     let editable_text =
         ifaces.has(Ifaces::EDITABLE_TEXT) && on(STATE_EDITABLE) && !on(STATE_READ_ONLY);
     let number = ifaces.has(Ifaces::VALUE);
@@ -481,8 +488,9 @@ pub fn facts(role: u32, states: u64, ifaces: Ifaces, parent_selects: bool) -> Fa
 
     Facts {
         control_type: control_type(role, states),
-        // A greyed-out control lacks one or both of these (atspi-constants.h).
-        enabled: on(STATE_ENABLED) && on(STATE_SENSITIVE),
+        // What the person can use is sensitive. Most programs call it enabled
+        // too, those made with GTK 4 do not (atspi-constants.h, and seen).
+        enabled: on(STATE_SENSITIVE),
         focused: on(STATE_FOCUSED),
         showing: on(STATE_SHOWING),
         password,
@@ -493,8 +501,8 @@ pub fn facts(role: u32, states: u64, ifaces: Ifaces, parent_selects: bool) -> Fa
         can_set: editable_text || (number && sets_number(role) && !on(STATE_READ_ONLY)),
         can_toggle: toggles && action,
         can_expand: on(STATE_EXPANDABLE) && action,
-        can_select: (is_radio(role) && action)
-            || (parent_selects && (on(STATE_SELECTABLE) || role == ROLE_PAGE_TAB)),
+        can_select: (is_radio(role) && action) || selected_by_parent,
+        selected_by_parent,
         can_scroll: role == ROLE_SCROLL_BAR && number,
         text,
         // A password field that also offers Value is not read either.
@@ -553,15 +561,22 @@ pub fn number_text(v: f64) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
     pub rect: Option<Rect>,
+    /// It is on the screen, and nobody can tell where.
+    pub unplaced: bool,
     pub text: Option<String>,
     pub number: Option<f64>,
+    /// `Component.GetLayer`, where it was asked for.
+    pub layer: Option<u32>,
+    /// The names of its actions, where they were asked for.
+    pub actions: Option<Vec<String>>,
 }
 
 /// Build the raw node of one element.
 ///
 /// `shift` is added to the rectangle (see `winlog::origin_shift`); `frame`
 /// is the window's own rectangle after the shift, and an element that is
-/// not showing, has no size or lies outside it counts as off screen.
+/// not showing, has no size or lies outside it counts as off screen. One
+/// that is on the screen at a place nobody can tell does not.
 #[allow(clippy::too_many_arguments)]
 pub fn raw_node(
     bus: &str,
@@ -605,6 +620,11 @@ pub fn raw_node(
             value = extra.number.map(number_text);
         }
     }
+    // An app made with GTK 4 says of all its objects that they have actions.
+    let offers = |wants: &[ActionWant]| {
+        let names = extra.actions.as_ref();
+        names.is_none_or(|names| wants.iter().any(|want| pick_action(names, *want).is_some()))
+    };
     RawNode {
         runtime_id: runtime_id(bus, path),
         control_type: f.control_type,
@@ -614,7 +634,7 @@ pub fn raw_node(
         depth,
         enabled: f.enabled,
         focused: f.focused,
-        offscreen: !f.showing || rect.is_empty() || outside,
+        offscreen: !f.showing || (rect.is_empty() && !extra.unplaced) || outside,
         password: f.password,
         // AT-SPI's accessible id is one more call per element and few
         // toolkits set it, so it is not read.
@@ -623,11 +643,11 @@ pub fn raw_node(
         toggle: f.toggle,
         expand: f.expand,
         selected: f.selected,
-        can_invoke: f.can_invoke,
+        can_invoke: f.can_invoke && offers(&[ActionWant::Default]),
         can_set: f.can_set,
-        can_toggle: f.can_toggle,
-        can_expand: f.can_expand,
-        can_select: f.can_select,
+        can_toggle: f.can_toggle && offers(&[ActionWant::Toggle]),
+        can_expand: f.can_expand && offers(&[ActionWant::Open, ActionWant::Close]),
+        can_select: f.can_select && (f.selected_by_parent || offers(&[ActionWant::Default])),
         can_scroll: f.can_scroll,
         // The window manager's title bar is not in the tree, and the close
         // button of a header bar that the app draws has no mark of its own.
@@ -641,22 +661,56 @@ pub fn raw_node(
 /// Action interface with a list of names that each toolkit chooses, so the
 /// choice is by name where a name helps and the first action otherwise.
 /// The effect of the call is checked afterwards by reading the window.
+///
+/// A command ([`is_command`]) is not what an object is for and never chosen,
+/// but for the two of a row in a tree that do what the step asks.
 pub fn pick_action(names: &[String], op: ActionWant) -> Option<usize> {
-    if names.is_empty() {
-        return None;
-    }
     let find = |words: &[&str]| {
         names
             .iter()
-            .position(|n| words.iter().any(|w| n.to_lowercase().contains(w)))
+            .position(|n| !is_command(n) && words.iter().any(|w| n.to_lowercase().contains(w)))
     };
+    let command = |name: &str| names.iter().position(|n| n == name);
     let found = match op {
         ActionWant::Default => None,
         ActionWant::Toggle => find(&["toggle"]),
-        ActionWant::Open => find(&["expand"]).or_else(|| find(&["open"])),
-        ActionWant::Close => find(&["collapse", "contract"]).or_else(|| find(&["close"])),
+        ActionWant::Open => find(&["expand"])
+            .or_else(|| find(&["open"]))
+            .or_else(|| command("listitem.expand")),
+        ActionWant::Close => find(&["collapse", "contract"])
+            .or_else(|| find(&["close"]))
+            .or_else(|| command("listitem.collapse")),
+        // Qt has one action, "ShowMenu", that opens a menu and closes it
+        // again. GTK opens one with the item's only action and has none to
+        // close it.
+        ActionWant::OpenMenu => find(&["showmenu", "show menu"]),
+        ActionWant::CloseMenu => return find(&["showmenu", "show menu"]),
     };
-    Some(found.unwrap_or(0))
+    found.or_else(|| names.iter().position(|n| !is_command(n)))
+}
+
+/// The same choice from the names as the app told them, `None` being one that
+/// it did not tell. That can be a command, so it is not chosen.
+pub fn pick_told(names: &[Option<String>], op: ActionWant) -> Option<usize> {
+    let told = names.iter().enumerate();
+    let (at, names): (Vec<usize>, Vec<String>) = told
+        .filter_map(|(i, name)| Some((i, name.clone()?)))
+        .unzip();
+    pick_action(&names, op).map(|found| at[found])
+}
+
+/// Is this the name of a command, such as `window.close` or `clipboard.copy`?
+/// Those have a prefix and a dot (the documentation of GTK 4.14.5, read
+/// 2026-12-23, for `gtk_widget_class_install_action`). GTK 4 lists every
+/// command of an object among its actions, in no fixed order: a window its
+/// closing, a text its copying, beside what a click on it does if that does
+/// anything.
+fn is_command(name: &str) -> bool {
+    let word = |part: &str| {
+        let fits = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+        !part.is_empty() && part.chars().all(fits)
+    };
+    name.contains('.') && name.split('.').all(word)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -665,6 +719,57 @@ pub enum ActionWant {
     Toggle,
     Open,
     Close,
+    /// Open the menu of a menu item.
+    OpenMenu,
+    /// Close it again: `None` when the item offers nothing for that.
+    CloseMenu,
+}
+
+/// The rectangle an app tells of an object. GTK gives one that is not on
+/// screen the smallest number there is for its place, as an item has whose
+/// menu closed since its states were read.
+pub fn told_rect((x, y, w, h): (i32, i32, i32, i32)) -> Option<Rect> {
+    let placed = x != i32::MIN && y != i32::MIN;
+    placed.then(|| Rect::new(x, y, w.max(0), h.max(0)))
+}
+
+/// Is an object of this role a menu, or an item of a menu or a menu bar?
+pub fn is_menu_part(role: u32) -> bool {
+    matches!(
+        role,
+        ROLE_POPUP_MENU
+            | ROLE_MENU
+            | ROLE_MENU_ITEM
+            | ROLE_CHECK_MENU_ITEM
+            | ROLE_RADIO_MENU_ITEM
+            | ROLE_TEAROFF_MENU_ITEM
+    )
+}
+
+/// Does a menu item of this role and in this state open a menu? AT-SPI has
+/// a role of its own for one that does. An app made with GTK 4 gives it the
+/// role that all its items have, and the state "has popup".
+pub fn opens_menu(role: u32, states: u64) -> bool {
+    role == ROLE_MENU || states & STATE_HAS_POPUP != 0
+}
+
+/// Does an app of this toolkit do what a menu item is for while it answers
+/// the request to press it, and hear nothing on the accessibility bus until
+/// that is done? GTK 2 and 3 do. A dialog that such an item opens lasts as
+/// long as the answer, and the first key pressed in it holds up the app for
+/// good: it tells that bus of every key and waits to be answered.
+/// LibreOffice draws with GTK 3 and gives its own name and version.
+pub fn held_by_a_press(toolkit: &str, version: &str) -> bool {
+    match toolkit.to_lowercase().as_str() {
+        "gtk" | "gail" => major(version).is_none_or(|major| major < 4),
+        "vcl" => true,
+        _ => false,
+    }
+}
+
+/// The first number of a version.
+pub fn major(version: &str) -> Option<u32> {
+    version.split('.').next()?.parse().ok()
 }
 
 /// The new position of a scroll bar after `notches` wheel notches. One
@@ -688,6 +793,43 @@ mod tests {
 
     fn word(role: u32, states: u64) -> &'static str {
         role_name(control_type(role, states))
+    }
+
+    #[test]
+    fn an_object_that_is_not_on_screen_has_no_rectangle() {
+        assert_eq!(told_rect((i32::MIN, i32::MIN, 90, 22)), None);
+        assert_eq!(told_rect((-40, 7, 90, 22)), Some(Rect::new(-40, 7, 90, 22)));
+        assert_eq!(told_rect((3, 4, -1, -1)), Some(Rect::new(3, 4, 0, 0)));
+    }
+
+    #[test]
+    fn an_item_that_opens_a_menu_is_told_by_its_role_or_its_state() {
+        assert!(opens_menu(ROLE_MENU, LIVE));
+        assert!(opens_menu(ROLE_MENU_ITEM, LIVE | STATE_HAS_POPUP));
+        assert!(!opens_menu(ROLE_MENU_ITEM, LIVE));
+        assert!(!opens_menu(ROLE_CHECK_MENU_ITEM, LIVE | STATE_CHECKED));
+    }
+
+    #[test]
+    fn an_app_that_hears_nothing_while_it_answers_a_press_is_told_by_its_toolkit() {
+        for (toolkit, version, held) in [
+            ("gtk", "3.24.41", true),
+            ("gtk", "2.24.33", true),
+            ("GAIL", "1.22.0", true),
+            // GTK that tells no version it is known by is taken for an old one.
+            ("gtk", "", true),
+            ("GTK", "4.14.5", false),
+            ("VCL", "24.2", true),
+            ("Qt", "5.15.13", false),
+            ("Gecko", "128.0", false),
+            ("", "", false),
+        ] {
+            assert_eq!(
+                held_by_a_press(toolkit, version),
+                held,
+                "{toolkit} {version}"
+            );
+        }
     }
 
     #[test]
@@ -812,6 +954,13 @@ mod tests {
             false,
         );
         assert!(!half.enabled);
+        let gtk4 = facts(
+            ROLE_BUTTON,
+            STATE_SHOWING | STATE_SENSITIVE,
+            Ifaces(Ifaces::ACTION),
+            false,
+        );
+        assert!(gtk4.enabled);
         let hidden = facts(
             ROLE_BUTTON,
             STATE_ENABLED | STATE_SENSITIVE,
@@ -851,6 +1000,12 @@ mod tests {
             facts(ROLE_MENU_ITEM, LIVE | STATE_CHECKABLE, a, false).toggle,
             Some(0)
         );
+        // Qt says that an item is checked, not that it can be.
+        assert_eq!(
+            facts(ROLE_MENU_ITEM, LIVE | STATE_CHECKED, a, false).toggle,
+            Some(1)
+        );
+        assert_eq!(facts(ROLE_MENU_ITEM, LIVE, a, false).toggle, None);
         assert!(facts(ROLE_CHECK_BOX, LIVE, a, false).can_toggle);
         // Without the Action interface there is nothing to call.
         assert!(!facts(ROLE_CHECK_BOX, LIVE, Ifaces(0), false).can_toggle);
@@ -960,6 +1115,7 @@ mod tests {
             rect: Some(Rect::new(1, 2, 30, 10)),
             text: Some("hunter2".into()),
             number: Some(7.0),
+            ..Default::default()
         };
         let node = raw_node(
             ":1.5",
@@ -984,6 +1140,7 @@ mod tests {
             rect: Some(Rect::new(0, 0, 5, 5)),
             text: Some(" Hello \u{FFFC}world ".into()),
             number: None,
+            ..Default::default()
         };
         let node = raw_node(":1.5", "/a/1", "", &f, &extra, 1, (0, 0), None);
         assert_eq!(node.name, "Hello world");
@@ -1004,6 +1161,7 @@ mod tests {
             rect: Some(Rect::new(10, 20, 100, 30)),
             text: Some("abc".into()),
             number: None,
+            ..Default::default()
         };
         let frame = Some(Rect::new(500, 300, 800, 600));
         let node = raw_node(":1.5", "/a/2", "Name", &f, &extra, 3, (500, 300), frame);
@@ -1035,6 +1193,7 @@ mod tests {
             rect: Some(Rect::new(0, 0, 9, 9)),
             text: None,
             number: Some(42.0),
+            ..Default::default()
         };
         assert_eq!(
             raw_node(":1.5", "/a/6", "", &slider, &at, 1, (0, 0), None)
@@ -1094,6 +1253,126 @@ mod tests {
             Some(1)
         );
         assert_eq!(pick_action(&names(&["press"]), ActionWant::Open), Some(0));
+        // A menu item of Qt, one of GTK, and one with nothing to offer.
+        let qt = names(&["Press", "ShowMenu"]);
+        assert_eq!(pick_action(&qt, ActionWant::OpenMenu), Some(1));
+        assert_eq!(pick_action(&qt, ActionWant::CloseMenu), Some(1));
+        let gtk = names(&["click"]);
+        assert_eq!(pick_action(&gtk, ActionWant::OpenMenu), Some(0));
+        assert_eq!(pick_action(&gtk, ActionWant::CloseMenu), None);
+        assert_eq!(pick_action(&[], ActionWant::OpenMenu), None);
+    }
+
+    /// The names that GTK 4.14.5 gives, seen on 2026-12-23.
+    #[test]
+    fn a_command_is_never_what_a_step_means() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let window = names(&[
+            "window.close",
+            "window.minimize",
+            "window.toggle-maximized",
+            "default.activate",
+        ]);
+        let label = names(&["clipboard.copy", "selection.delete", "link.open"]);
+        for want in [
+            ActionWant::Default,
+            ActionWant::Toggle,
+            ActionWant::Open,
+            ActionWant::Close,
+            ActionWant::OpenMenu,
+            ActionWant::CloseMenu,
+        ] {
+            assert_eq!(pick_action(&window, want), None, "{want:?}");
+            assert_eq!(pick_action(&label, want), None, "{want:?}");
+        }
+        // The one that is none, wherever it stands.
+        let button = names(&["page.save", "click", "page.close-other"]);
+        for want in [ActionWant::Default, ActionWant::Toggle, ActionWant::Close] {
+            assert_eq!(pick_action(&button, want), Some(1), "{want:?}");
+        }
+        // A row of a tree opens and closes by a command of that name.
+        let row = names(&[
+            "listitem.toggle-expand",
+            "listitem.collapse",
+            "listitem.expand",
+        ]);
+        assert_eq!(pick_action(&row, ActionWant::Open), Some(2));
+        assert_eq!(pick_action(&row, ActionWant::Close), Some(1));
+        assert_eq!(pick_action(&row, ActionWant::Default), None);
+        assert_eq!(pick_action(&row, ActionWant::Toggle), None);
+        // A dot alone makes no command, and an empty name is none.
+        for name in ["Open...", "Go. Now", ".hidden", "press", ""] {
+            assert_eq!(pick_action(&names(&[name]), ActionWant::Default), Some(0));
+        }
+    }
+
+    /// A GTK 4 window that takes no input for a while says that it has its
+    /// four commands and tells the name of none.
+    #[test]
+    fn an_action_whose_name_is_not_told_is_never_run() {
+        let told = |v: &[Option<&str>]| -> Vec<Option<String>> {
+            v.iter().map(|name| name.map(str::to_string)).collect()
+        };
+        for want in [
+            ActionWant::Default,
+            ActionWant::Toggle,
+            ActionWant::Close,
+            ActionWant::OpenMenu,
+        ] {
+            assert_eq!(pick_told(&told(&[None; 4]), want), None, "{want:?}");
+        }
+        let one = told(&[None, Some("window.close"), Some("click"), None]);
+        assert_eq!(pick_told(&one, ActionWant::Default), Some(2));
+        assert_eq!(pick_told(&told(&[Some("")]), ActionWant::Default), Some(0));
+    }
+
+    #[test]
+    fn an_element_offers_only_what_it_has_an_action_for() {
+        let node = |f: &Facts, actions: Option<&[&str]>| {
+            let extra = Extra {
+                actions: actions.map(|a| a.iter().map(|s| s.to_string()).collect()),
+                ..Default::default()
+            };
+            raw_node(":1.5", "/a/1", "", f, &extra, 1, (0, 0), None)
+        };
+        let all = Ifaces(Ifaces::ACTION);
+        let label = facts(ROLE_LABEL, LIVE, all, false);
+        assert!(!node(&label, Some(&["clipboard.copy"])).can_invoke);
+        assert!(!node(&label, Some(&[])).can_invoke);
+        assert!(node(&label, Some(&["click"])).can_invoke);
+        // Where nobody asked, the interface is the answer.
+        assert!(node(&label, None).can_invoke);
+
+        let check = facts(ROLE_CHECK_BOX, LIVE, all, false);
+        assert!(!node(&check, Some(&[])).can_toggle);
+        assert!(node(&check, Some(&["click"])).can_toggle);
+        let row = facts(ROLE_LIST_ITEM, LIVE | STATE_EXPANDABLE, all, false);
+        for command in ["listitem.expand", "listitem.collapse"] {
+            let row = node(&row, Some(&[command]));
+            assert!(row.can_expand && !row.can_invoke);
+        }
+        assert!(!node(&row, Some(&["listitem.scroll-to"])).can_expand);
+        // A radio button is pressed, a row of a list is selected by the list.
+        let radio = facts(ROLE_RADIO_BUTTON, LIVE, all, false);
+        assert!(!node(&radio, Some(&[])).can_select);
+        assert!(node(&radio, Some(&["click"])).can_select);
+        let item = facts(ROLE_LIST_ITEM, LIVE | STATE_SELECTABLE, all, true);
+        assert!(node(&item, Some(&[])).can_select);
+    }
+
+    #[test]
+    fn what_shows_at_a_place_nobody_tells_is_not_off_screen() {
+        let extra = Extra {
+            unplaced: true,
+            ..Default::default()
+        };
+        let item = |states| {
+            let f = facts(ROLE_MENU_ITEM, states, Ifaces(0), false);
+            let frame = Some(Rect::new(0, 0, 9, 9));
+            raw_node(":1.5", "/a/1", "", &f, &extra, 1, (0, 0), frame)
+        };
+        assert!(!item(LIVE).offscreen && item(LIVE).rect.is_empty());
+        assert!(item(LIVE & !STATE_SHOWING).offscreen);
     }
 
     #[test]

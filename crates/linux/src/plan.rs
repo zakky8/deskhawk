@@ -10,9 +10,13 @@
 //! matter: the XKB protocol specification puts group 1's levels 3 and 4 in
 //! columns 4 and 5 of the core list.
 
+use std::cell::Cell;
+
 use deskhawk_core::{Error, MouseButton, Result};
+use deskhawk_scene::held::{self, Keyboard, RealTime};
 
 use crate::keysyms::{self, NO_SYMBOL, XK_ISO_LEVEL3_SHIFT, XK_RETURN, XK_SHIFT_L, XK_TAB};
+use crate::system::{Sent, Unsent};
 use crate::Key;
 
 /// Most wheel notches in one scroll, as in the Windows backend.
@@ -345,6 +349,102 @@ pub fn still_down(events: &[Ev], sent: usize) -> Vec<Ev> {
         }
     }
     held.into_iter().rev().collect()
+}
+
+/// What a plan is counted in when it ends half way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Clicks,
+    Notches,
+    Characters,
+    /// The keys of a chord going down and up.
+    Keys,
+    /// The pointer going from one point to the next.
+    Moves,
+}
+
+/// Send a plan event by event. `now` is asked before each one, with its
+/// place in the plan, and `one` sends it. When either says no, what is still
+/// down is let go, and nothing more is sent.
+pub fn send(
+    events: &[Ev],
+    unit: Unit,
+    now: &dyn Fn(usize) -> Result<()>,
+    one: &dyn Fn(&Ev) -> Result<()>,
+) -> Sent {
+    for (sent, ev) in events.iter().enumerate() {
+        if let Err(why) = now(sent).and_then(|()| one(ev)) {
+            for up in still_down(events, sent) {
+                let _ = one(&up);
+            }
+            return Err(unit.cut(events, sent, why));
+        }
+    }
+    Ok(())
+}
+
+impl Unit {
+    /// Only the first `sent` events of a plan went out. What was down by then
+    /// has been let go, so a button that was only pressed has clicked too.
+    fn cut(self, events: &[Ev], sent: usize, why: Error) -> Unsent {
+        if sent == 0 {
+            return why.into();
+        }
+        // Up to an event, how many of these there are.
+        let count = |upto: usize| {
+            let counts = |i: &usize| match (self, events[*i]) {
+                (Unit::Clicks | Unit::Notches, Ev::Button { down, .. }) => down,
+                // Shift goes down before the key that types, and that one
+                // comes up right after it went down.
+                (Unit::Characters, Ev::Key { code, down: true }) => {
+                    events.get(i + 1) == Some(&Ev::Key { code, down: false })
+                }
+                (Unit::Keys, _) | (Unit::Moves, Ev::Move { .. }) => true,
+                _ => false,
+            };
+            (0..upto).filter(counts).count()
+        };
+        let what = match self {
+            Unit::Clicks => "clicks had been sent",
+            Unit::Notches => "wheel notches had been sent",
+            Unit::Characters => "characters had been typed",
+            Unit::Keys => "input events had already been sent",
+            Unit::Moves => "moves of the pointer had been sent",
+        };
+        let done = count(sent);
+        let partly = done > 0 || self == Unit::Characters;
+        let said = match self {
+            Unit::Clicks if !partly => "no button was pressed".to_string(),
+            Unit::Notches if !partly => "the wheel was not turned".to_string(),
+            _ => format!("{done} of {} {what}", count(events.len())),
+        };
+        Unsent {
+            why: Error::new(why.code, format!("{}; {said}", why.message)),
+            partly,
+        }
+    }
+}
+
+/// Click while these keys are held down, see [`held::with_modifiers`]. They
+/// are input as well: some programs open a menu when Alt alone is pressed.
+pub fn click_with<K: Keyboard>(board: &K, keys: &[K::Key], clicks: impl FnOnce() -> Sent) -> Sent {
+    // One that is down already is the person's and is not pressed.
+    let ours = keys.iter().any(|key| !board.is_down(*key));
+    let partly = Cell::new(false);
+    let clicked = held::with_modifiers(board, keys, &RealTime::new(), || {
+        clicks().map_err(|mut cut| {
+            if ours && !cut.partly {
+                let said = "; the keys held for the click had been pressed";
+                cut.why.message.push_str(said);
+            }
+            partly.set(ours || cut.partly);
+            cut.why
+        })
+    });
+    clicked.map_err(|why| Unsent {
+        why,
+        partly: partly.get(),
+    })
 }
 
 /// The move to a point, when it is on the screen.
@@ -915,5 +1015,109 @@ pub(crate) mod tests {
             }]
         );
         assert_eq!(still_down(&click, 4), Vec::new());
+    }
+
+    /// Send a plan that ends before its `n`th event, and give back what was
+    /// sent, what is still down at the end, and what is said.
+    fn cut_at(plan: &[Ev], unit: Unit, n: usize) -> (usize, Vec<Ev>, Unsent) {
+        let out = std::cell::RefCell::new(Vec::new());
+        let now = |at: usize| match at == n {
+            true => Err(Error::refused("why")),
+            false => Ok(()),
+        };
+        let one = |ev: &Ev| {
+            out.borrow_mut().push(*ev);
+            Ok(())
+        };
+        let said = send(plan, unit, &now, &one).unwrap_err();
+        assert_eq!(said.why.code, ErrorCode::Refused);
+        let out = out.into_inner();
+        assert_eq!(out[..n], plan[..n]);
+        (n, still_down(&out, out.len()), said)
+    }
+
+    /// A program that takes the pointer with the first click, and a person
+    /// who comes back while the wheel turns.
+    #[test]
+    fn a_plan_that_ends_half_way_says_how_much_went_out() {
+        let map = us_keymap();
+        let clicks = click_plan(30, 40, MouseButton::Left, 3).unwrap();
+        let wheel = scroll_plan(30, 40, 1, 2).unwrap();
+        let text = text_plan("aS\r€", &map, PLAIN).unwrap();
+        let chord = chord_plan(&parse_chord("ctrl+s").unwrap(), &map, PLAIN).unwrap();
+        let hover = hover_plan((30, 40), (29, 40)).unwrap();
+        let none = "why; no button was pressed";
+        let still = "why; the wheel was not turned";
+        for (plan, unit, said) in [
+            (
+                clicks,
+                Unit::Clicks,
+                vec![
+                    (0, "why"),
+                    (1, none),
+                    (2, none),
+                    (3, "why; 1 of 3 clicks had been sent"),
+                    (5, "why; 1 of 3 clicks had been sent"),
+                    (6, "why; 2 of 3 clicks had been sent"),
+                    (9, "why; 3 of 3 clicks had been sent"),
+                ],
+            ),
+            (
+                wheel,
+                Unit::Notches,
+                vec![
+                    (0, "why"),
+                    (2, still),
+                    (4, "why; 1 of 3 wheel notches had been sent"),
+                    (6, "why; 2 of 3 wheel notches had been sent"),
+                ],
+            ),
+            (
+                text,
+                Unit::Characters,
+                vec![
+                    (0, "why"),
+                    (2, "why; 1 of 3 characters had been typed"),
+                    // The Shift of the next one.
+                    (3, "why; 1 of 3 characters had been typed"),
+                    (4, "why; 2 of 3 characters had been typed"),
+                    (9, "why; 3 of 3 characters had been typed"),
+                ],
+            ),
+            (
+                chord,
+                Unit::Keys,
+                vec![
+                    (0, "why"),
+                    (1, "why; 1 of 4 input events had already been sent"),
+                ],
+            ),
+            (
+                hover,
+                Unit::Moves,
+                vec![
+                    (0, "why"),
+                    (1, "why; 1 of 2 moves of the pointer had been sent"),
+                ],
+            ),
+        ] {
+            for (n, said) in said {
+                let (_, down, cut) = cut_at(&plan, unit, n);
+                assert_eq!(cut.why.message, said, "{unit:?} {n}");
+                // Refused is only what did not begin.
+                assert_eq!(cut.partly, said.contains(" of "), "{unit:?} {n}");
+                assert_eq!(down, [], "{unit:?} {n}");
+            }
+        }
+    }
+
+    /// A character that needs Shift begins with a key that types nothing.
+    #[test]
+    fn a_shift_alone_is_no_character_and_still_not_nothing() {
+        let text = text_plan("S", &us_keymap(), PLAIN).unwrap();
+        let (_, _, cut) = cut_at(&text, Unit::Characters, 1);
+        assert!(cut.partly);
+        let said = "why; 0 of 1 characters had been typed";
+        assert_eq!(cut.why.message, said);
     }
 }

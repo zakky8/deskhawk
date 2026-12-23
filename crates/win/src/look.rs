@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use deskhawk_capture::{colors_of, draw_marks, grab, grab_window, pixels, Frame};
+use deskhawk_core::place::numbered;
 use deskhawk_core::{
     ColorShare, ElementColors, Error, Look, LookTarget, Mark, MarkedLook, Rect, Result, Scope,
     SeeOptions, WindowSel,
@@ -16,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::actions::point_belongs_to;
+use crate::desk;
 use crate::engine::{lock, Engine};
 use crate::surface;
 use crate::winlist;
@@ -97,6 +99,7 @@ impl Engine {
                 Rect::new(0, 0, metric(SM_CXSCREEN), metric(SM_CYSCREEN)),
                 None,
             )),
+            LookTarget::Display(number) => Ok((numbered(&desk::displays()?, *number)?.rect, None)),
         }
     }
 

@@ -2,9 +2,10 @@
 //! reading, events and accessibility actions; X11 for the window manager's
 //! view of windows, real input, the guard and the screen.
 //!
-//! **Not run on Linux.** Everything in this folder compiles for Linux and
-//! has never talked to a real accessibility bus or X server. `TESTING.md`
-//! lists what to try.
+//! **Written without a Linux desktop.** Everything in this folder compiles
+//! for Linux. Only the parts that section 12 of `TESTING.md` names have
+//! talked to a real accessibility bus and X server, on a virtual display.
+//! The rest of that file lists what to try.
 //!
 //! What a session allows:
 //!
@@ -26,35 +27,44 @@
 mod bus;
 mod checks;
 mod events;
+mod gtk4;
+mod menus;
 mod programs;
 mod reader;
 mod selection;
 mod x11;
 mod xwatch;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::place::{Arrange, Display, Place};
 use deskhawk_core::{Bounds, Error, ErrorCode, MouseButton, Program, Rect, Result, WindowInfo};
 use deskhawk_scene::held::{Cut, Point, Way};
 use deskhawk_scene::paste::{Clipboard, Lent};
 
 use self::bus::{A11y, Args, Call, ObjectRef, Speed};
 use self::events::Events;
+use self::reader::Places;
 use self::x11::X;
 use self::xwatch::Watch;
 use crate::engine::{lock, Hub};
 use crate::guard;
+use crate::pairs::{self, Pair, Pairs, Seen};
+use crate::places::Counts;
 use crate::roles::{
     self, ActionWant, Ifaces, ROLE_PASSWORD_TEXT, STATE_ACTIVE, STATE_CHECKED, STATE_EXPANDED,
     STATE_FOCUSED, STATE_HORIZONTAL, STATE_ICONIFIED, STATE_PRESSED, STATE_SHOWING,
 };
 use crate::session::{self, SessionKind};
-use crate::system::{Caps, ElementOp, Handle, ReadOut, System};
+use crate::system::MenuOp;
+use crate::system::{Caps, ElementOp, Handle, ReadOut, Sent, System};
 use crate::tree::NULL_PATH;
+use crate::under::{self, Under};
 use crate::winlog::{self, WindowIds};
 use crate::{Key, LinuxConfig};
 
@@ -89,6 +99,22 @@ struct Frame {
     pid: u32,
     rect: Rect,
     states: u64,
+    /// From before the app stopped answering.
+    old: bool,
+}
+
+/// A frame as it is looked for among the X windows.
+fn seen(frame: &Frame) -> Seen<'_> {
+    Seen {
+        handle: &frame.handle,
+        pid: frame.pid,
+        title: &frame.title,
+        rect: frame.rect,
+        shows: frame.states & (STATE_SHOWING | STATE_ACTIVE | STATE_ICONIFIED) != 0,
+        minimized: frame.states & STATE_ICONIFIED != 0,
+        active: frame.states & STATE_ACTIVE != 0,
+        old: frame.old,
+    }
 }
 
 /// What the last list learned about a window beyond its `WindowInfo`.
@@ -96,8 +122,29 @@ struct Frame {
 struct Meta {
     /// The window manager's window, where one was matched.
     xid: Option<u32>,
+    /// Where none was: the active window it is, while that stays active.
+    in_front: Option<u32>,
+    /// Its place can be that of another window.
+    guess: bool,
+    /// The X window whose clicks count as its own: one of these, or that of
+    /// a window like it in the same program.
+    clicks: Option<u32>,
     /// Added to element positions to make them screen positions.
     shift: (i32, i32),
+    /// The X window whose place the list gives for it, sure or not.
+    drawn: Option<u32>,
+}
+
+impl Meta {
+    /// The X window that a step for one window asks something of.
+    fn xid(known: Option<&Meta>) -> Result<u32> {
+        let known = known.ok_or_else(|| Error::not_found("the window closed"))?;
+        known.xid.ok_or_else(|| {
+            Error::refused(
+                "it cannot be told for sure which of the window manager's windows this one is, so nothing was asked of it",
+            )
+        })
+    }
 }
 
 pub struct LinuxSystem {
@@ -110,6 +157,8 @@ pub struct LinuxSystem {
     events: Option<Events>,
     caps: Caps,
     meta: Mutex<HashMap<u64, Meta>>,
+    /// Which X window is which of the apps' windows, as far as it is sure.
+    pairs: Mutex<Pairs>,
     /// Each app's windows from the last list, kept for an app that has
     /// stopped answering so its windows do not seem to close.
     last: Mutex<HashMap<String, Vec<Frame>>>,
@@ -117,6 +166,8 @@ pub struct LinuxSystem {
     enabled: Mutex<Option<(Instant, bool)>>,
     /// The app of each tracked window, for when tracking ends.
     tracked: Mutex<HashMap<u64, String>>,
+    /// The name and version of the toolkit of each app that was asked.
+    toolkits: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl LinuxSystem {
@@ -175,9 +226,11 @@ impl LinuxSystem {
             events,
             caps,
             meta: Mutex::new(HashMap::new()),
+            pairs: Mutex::new(Pairs::default()),
             last: Mutex::new(HashMap::new()),
             enabled: Mutex::new(None),
             tracked: Mutex::new(HashMap::new()),
+            toolkits: Mutex::new(HashMap::new()),
         }))
     }
 
@@ -234,6 +287,9 @@ impl LinuxSystem {
             )
             .map_err(|_| Error::os("the accessibility registry did not answer"))?;
         let apps = bus::handles(&Some(reply), MAX_APPS);
+        // These are not asked now, and that can end before the list is made.
+        let mut left_alone: Vec<&str> = apps.iter().map(|app| app.bus.as_str()).collect();
+        left_alone.retain(|bus| self.a11y.penalised(bus));
 
         // Each app: its top-level objects and its name.
         let mut calls = Vec::with_capacity(apps.len() * 2);
@@ -304,15 +360,17 @@ impl LinuxSystem {
                 pid: pids.get(*app).copied().unwrap_or(0),
                 rect: reader::rect_of(extents).unwrap_or_default(),
                 states: roles::states_from_wire(&bus::body::<Vec<u32>>(states).unwrap_or_default()),
+                old: false,
             });
         }
 
         // An app that is not answering keeps the windows it had.
         let mut last = lock(&self.last);
         for bus in &buses {
-            if self.a11y.penalised(bus) {
+            if left_alone.contains(bus) || self.a11y.penalised(bus) {
                 frames.retain(|f| f.handle.bus != *bus);
-                frames.extend(last.get(*bus).into_iter().flatten().cloned());
+                let had = last.get(*bus).into_iter().flatten().cloned();
+                frames.extend(had.map(|f| Frame { old: true, ..f }));
             }
         }
         last.clear();
@@ -321,6 +379,7 @@ impl LinuxSystem {
                 .or_default()
                 .push(frame.clone());
         }
+        lock(&self.toolkits).retain(|bus, _| last.contains_key(bus));
         Ok(frames)
     }
 
@@ -356,8 +415,14 @@ impl LinuxSystem {
         }
     }
 
-    /// Run one of the element's named actions.
-    fn do_action(&self, object: &Handle, want: ActionWant) -> Result<()> {
+    /// Run one of the element's named actions. `now` is asked right before
+    /// the request goes out, once the app has told what it offers.
+    fn do_action(
+        &self,
+        object: &Handle,
+        want: ActionWant,
+        now: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
         let none = || Error::refused("the element offers no action");
         let reply = self
             .a11y
@@ -380,11 +445,14 @@ impl LinuxSystem {
         let replies = self
             .a11y
             .batch(Speed::Fast, &calls, Instant::now() + LIST_DEADLINE)?;
-        let names: Vec<String> = replies
-            .iter()
-            .map(|r| bus::body::<String>(r).unwrap_or_default())
-            .collect();
-        let index = roles::pick_action(&names, want).ok_or_else(none)?;
+        // An app that stopped answering would run whatever is asked of it
+        // later, and which action that is it has not told.
+        if self.a11y.penalised(&object.bus) {
+            return Err(self.a11y.busy());
+        }
+        let names: Vec<Option<String>> = replies.iter().map(bus::body).collect();
+        let index = roles::pick_told(&names, want).ok_or_else(none)?;
+        now()?;
         self.ask(
             &Call::method(object, bus::ACTION, "DoAction", Args::I32(index as i32)),
             "the app answered that it did not do the action",
@@ -447,7 +515,7 @@ impl LinuxSystem {
                 );
             }
         }
-        self.do_action(object, ActionWant::Default)
+        self.do_action(object, ActionWant::Default, &|| Ok(()))
     }
 
     /// Move a scroll bar by wheel notches through its Value interface.
@@ -514,6 +582,11 @@ impl LinuxSystem {
         }
     }
 
+    /// The window manager's window for one of the engine's.
+    fn xid(&self, id: u64) -> Result<u32> {
+        Meta::xid(lock(&self.meta).get(&id))
+    }
+
     fn display(&self) -> Result<&X> {
         self.x
             .as_ref()
@@ -543,18 +616,21 @@ impl System for LinuxSystem {
         let frames = self.frames()?;
         // On X11 the window manager tells the order and what is minimized.
         let xlist = self.x.as_ref().and_then(|x| x.list().ok());
-        let matches: Vec<Option<usize>> = match &xlist {
-            Some(xlist) => {
-                let keys: Vec<(u32, &str)> =
-                    frames.iter().map(|f| (f.pid, f.title.as_str())).collect();
-                winlog::match_frames(&keys, &xlist.wins)
-            }
-            None => vec![None; frames.len()],
+        let all: Vec<Seen<'_>> = frames.iter().map(seen).collect();
+        let (wins, active) = match &xlist {
+            Some(xlist) => (xlist.wins.as_slice(), xlist.active),
+            None => (&[][..], 0),
         };
-        let active_by_x = xlist.as_ref().filter(|l| l.active != 0).and_then(|l| {
-            let at = l.wins.iter().position(|w| w.xid == l.active)?;
-            matches.iter().position(|m| *m == Some(at))
-        });
+        let pairs: Vec<Pair> = match &xlist {
+            Some(_) => lock(&self.pairs).join(&all, wins, active),
+            None => vec![Pair::default(); frames.len()],
+        };
+        let matches: Vec<Option<usize>> = pairs.iter().map(|pair| pair.window()).collect();
+        let in_front = match &self.x {
+            Some(_) => pairs::with_focus(&all, &pairs, wins, active),
+            // On Wayland the word of the apps is all there is.
+            None => all.iter().map(|f| f.active).collect(),
+        };
 
         let mut ids = lock(&self.ids);
         let mut meta: HashMap<u64, Meta> = HashMap::new();
@@ -569,13 +645,15 @@ impl System for LinuxSystem {
                 continue;
             }
             let id = ids.id_for(&frame.handle);
-            let focused = match active_by_x {
-                Some(active) => active == i,
-                None => frame.states & STATE_ACTIVE != 0,
-            };
+            let focused = in_front[i];
+            let sure = xwin.filter(|_| matches!(pairs[i], Pair::Sure(_)));
             let info = WindowInfo {
                 id,
-                title: frame.title.clone(),
+                // A minimized Qt window tells its app no name.
+                title: match sure {
+                    Some(x) if frame.title.is_empty() => x.title.clone(),
+                    _ => frame.title.clone(),
+                },
                 app: frame.app.clone(),
                 pid: frame.pid,
                 rect: xwin.map_or(frame.rect, |x| x.rect),
@@ -586,8 +664,14 @@ impl System for LinuxSystem {
             meta.insert(
                 id,
                 Meta {
-                    xid: xwin.map(|x| x.xid),
+                    xid: sure.map(|x| x.xid),
+                    in_front: xwin
+                        .filter(|_| matches!(pairs[i], Pair::WhileActive(_)))
+                        .map(|x| x.xid),
+                    guess: pairs[i].place_is_a_guess(&all[i], wins),
+                    clicks: pairs[i].for_clicks(&all[i], wins).map(|at| wins[at].xid),
                     shift: winlog::origin_shift(frame.rect, xwin.map(|x| x.rect)),
+                    drawn: xwin.map(|x| x.xid),
                 },
             );
             let order = match matches[i] {
@@ -614,13 +698,28 @@ impl System for LinuxSystem {
         let frame = lock(&self.ids)
             .handle(id)
             .ok_or_else(|| Error::stale("the window is gone"))?;
-        let shift = lock(&self.meta).get(&id).map_or((0, 0), |m| m.shift);
-        reader::read(&self.a11y, &frame, self.coord(), shift, deadline)
+        let known = lock(&self.meta).get(&id).copied().unwrap_or_default();
+        let counts = self.counts(&frame.bus)?;
+        let inside = |window| self.inside(counts, known.drawn, window);
+        let places = match counts {
+            Counts::OnScreen => Places::Told {
+                coord: self.coord(),
+                shift: known.shift,
+            },
+            Counts::Content => Places::Inside(Some(&inside)),
+            Counts::Wrong => Places::Inside(None),
+        };
+        reader::read(&self.a11y, &frame, &places, deadline)
+    }
+
+    fn is_silent(&self, id: u64) -> bool {
+        let frame = lock(&self.ids).handle(id);
+        frame.is_some_and(|frame| self.a11y.penalised(&frame.bus))
     }
 
     fn element_op(&self, handle: &Handle, op: &ElementOp) -> Result<()> {
         match op {
-            ElementOp::Invoke => self.do_action(handle, ActionWant::Default),
+            ElementOp::Invoke => self.do_action(handle, ActionWant::Default, &|| Ok(())),
             ElementOp::Set(text) => self.set(handle, text),
             ElementOp::Toggle(to) => {
                 if let Some(to) = to {
@@ -629,7 +728,7 @@ impl System for LinuxSystem {
                         return Ok(());
                     }
                 }
-                self.do_action(handle, ActionWant::Toggle)
+                self.do_action(handle, ActionWant::Toggle, &|| Ok(()))
             }
             ElementOp::Select => self.select(handle),
             ElementOp::Expand(open) => {
@@ -643,6 +742,7 @@ impl System for LinuxSystem {
                     } else {
                         ActionWant::Close
                     },
+                    &|| Ok(()),
                 )
             }
             ElementOp::Scroll(dx, dy) => self.scroll_bar(handle, *dx, *dy),
@@ -668,6 +768,9 @@ impl System for LinuxSystem {
     }
 
     fn element_rect(&self, window: u64, handle: &Handle) -> Result<Rect> {
+        if self.is_told_inside(window)? {
+            return self.place_inside(window, handle);
+        }
         let reply = self.a11y.call(
             Speed::Fast,
             &Call::method(
@@ -686,6 +789,13 @@ impl System for LinuxSystem {
             rect.w,
             rect.h,
         ))
+    }
+
+    fn reaches(&self, window: u64, handle: &Handle, x: i32, y: i32) -> Result<()> {
+        if self.is_told_inside(window)? {
+            return self.answers_at(window, handle, (x, y));
+        }
+        Ok(())
     }
 
     fn focus_is_password(&self) -> Option<bool> {
@@ -710,9 +820,12 @@ impl System for LinuxSystem {
                 _ => "there is no X11 display, so a window cannot be brought to the front",
             }));
         };
-        let xid = lock(&self.meta).get(&id).and_then(|m| m.xid);
-        let Some(xid) = xid else {
-            return Err(Error::refused("the window manager's window for this window was not found, so it cannot be brought to the front"));
+        let meta = lock(&self.meta).get(&id).copied().unwrap_or_default();
+        if meta.in_front.is_some_and(|xid| x.active() == xid) {
+            return Ok(());
+        }
+        let Some(xid) = meta.xid else {
+            return Err(Error::refused("it cannot be told for sure which of the window manager's windows this one is, so it cannot be brought to the front"));
         };
         x.activate(xid)?;
         self.hub.windows_dirty();
@@ -726,18 +839,31 @@ impl System for LinuxSystem {
         }
     }
 
-    fn click(&self, at: Point, button: MouseButton, count: u8, with: &[Key]) -> Result<()> {
+    fn under(&self, x: i32, y: i32, list: &[WindowInfo]) -> Result<Under> {
+        let Some(server) = &self.x else {
+            return Ok(under::by_place(list, x, y));
+        };
+        let layers = server.layers(x, y)?;
+        let meta = lock(&self.meta);
+        let own = |id: u64| meta.get(&id).and_then(|known| known.clicks);
+        let listed: Vec<_> = list.iter().map(|w| (w, own(w.id))).collect();
+        Ok(under::whose((x, y), &layers, &listed, server.numbers()))
+    }
+
+    fn click(&self, at: Point, button: MouseButton, count: u8, with: &[Key]) -> Sent {
         let guard = &self.hub.guard;
         self.input()?
             .click(at, button, count, with, guard, &|| self.go_on())
     }
 
-    fn hover(&self, at: Point, beside: Point) -> Result<()> {
+    fn hover(&self, at: Point, beside: Point) -> Sent {
         self.input()?.hover(at, beside, &|| self.go_on())
     }
 
+    /// The core protocol answers this, so it needs no XTEST: a window step
+    /// asks it, and works where input cannot be sent.
     fn button_down(&self) -> Result<bool> {
-        self.input()?.a_button_is_down()
+        self.display()?.a_button_is_down()
     }
 
     fn drag(
@@ -765,15 +891,15 @@ impl System for LinuxSystem {
         x.hold(keys, time, &self.hub.guard, clear, bounds, begins)
     }
 
-    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()> {
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Sent {
         self.input()?.scroll(x, y, dx, dy, &|| self.go_on())
     }
 
-    fn type_text(&self, text: &str) -> Result<()> {
+    fn type_text(&self, text: &str) -> Sent {
         self.input()?.type_text(text, &|| self.go_on())
     }
 
-    fn press(&self, keys: &[Key]) -> Result<()> {
+    fn press(&self, keys: &[Key]) -> Sent {
         self.input()?.press(keys, &|| self.go_on())
     }
 
@@ -789,6 +915,73 @@ impl System for LinuxSystem {
 
     fn capture(&self, rect: Rect) -> Result<Vec<u8>> {
         self.display()?.capture(rect)
+    }
+
+    fn no_desk(&self) -> Option<SessionKind> {
+        self.x.is_none().then(|| self.missing())
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.display()?.displays()
+    }
+
+    fn place_is_a_guess(&self, id: u64) -> bool {
+        lock(&self.meta).get(&id).is_some_and(|m| m.guess)
+    }
+
+    fn place(&self, id: u64) -> Result<Place> {
+        self.display()?.place(self.xid(id)?)
+    }
+
+    fn arrange(&self, id: u64, to: &Arrange) -> Result<()> {
+        self.display()?.arrange(self.xid(id)?, to)?;
+        self.hub.windows_dirty();
+        Ok(())
+    }
+
+    fn on_other_desktop(&self, id: u64) -> bool {
+        // Two that cannot be told apart may have each other's window here:
+        // how many are on the desktop that shows is right all the same.
+        let xid = lock(&self.meta).get(&id).and_then(|m| m.drawn);
+        match (&self.x, xid) {
+            (Some(x), Some(xid)) => x.on_other_desktop(xid),
+            _ => false,
+        }
+    }
+
+    fn in_front(&self) -> u32 {
+        self.x.as_ref().map_or(0, |x| x.active())
+    }
+
+    fn opens_menu(&self, item: &Handle) -> Result<bool> {
+        self.is_submenu(item)
+    }
+
+    fn shortcuts(&self, item: &Handle) -> Result<String> {
+        self.key_bindings(item)
+    }
+
+    fn menu_op(&self, item: &Handle, op: MenuOp, now: &dyn Fn() -> Result<()>) -> Result<()> {
+        self.run_item(item, op, now)
+    }
+
+    fn pressed_by_key(&self, item: &Handle) -> Result<bool> {
+        self.is_held_by_a_press(item)
+    }
+
+    fn choose(&self, item: &Handle, now: &dyn Fn() -> Result<()>) -> Result<()> {
+        self.choose_item(item, now)
+    }
+
+    fn menu_key(&self, keys: &[Key], now: &dyn Fn() -> Result<()>) -> Result<()> {
+        // Once it is down it has to come up again, whatever happened.
+        let down = Cell::new(false);
+        let go_on = || if down.replace(true) { Ok(()) } else { now() };
+        self.input()?.press(keys, &go_on).map_err(|e| e.why)
+    }
+
+    fn is_checked(&self, item: &Handle, name: &str) -> Result<bool> {
+        self.has_check_mark(item, name)
     }
 
     /// The desktop's opener, started directly with the target as its one
@@ -928,5 +1121,29 @@ impl System for LinuxSystem {
 
     fn keeps_clipboard(&self) -> bool {
         crate::selection::hands_out()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_is_not_listed_any_more_closed() {
+        let asked = |known: Option<&Meta>| Meta::xid(known).map_err(|e| e.code);
+        let told = Meta {
+            xid: Some(7),
+            ..Meta::default()
+        };
+        assert_eq!(asked(Some(&told)), Ok(7));
+        // One that is in front, or that has the place of one like it, is
+        // still not told for sure.
+        let unsure = Meta {
+            in_front: Some(7),
+            guess: true,
+            ..Meta::default()
+        };
+        assert_eq!(asked(Some(&unsure)), Err(ErrorCode::Refused));
+        assert_eq!(asked(None), Err(ErrorCode::NotFound));
     }
 }

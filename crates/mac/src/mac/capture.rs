@@ -2,7 +2,8 @@
 //! documents as supported (the older Quartz capture functions are marked
 //! deprecated in favour of it).
 //!
-//! Not run on macOS.
+//! Run on macOS in CI only: `look` at one window, with and without what lay
+//! over it, on one display that is not a Retina display.
 //!
 //! Two ways, chosen at run time by what the system has. The versions are
 //! from Apple's documentation as read on 2026-12-18:
@@ -71,8 +72,8 @@ fn from_cg(r: CGRect) -> Rect {
     )
 }
 
-/// The rectangle of every active display, the main display first.
-pub(crate) fn screens() -> Vec<Rect> {
+/// The id of every active display, the main display first.
+pub(crate) fn display_ids() -> Vec<u32> {
     let mut ids = [0u32; MAX_DISPLAYS];
     let mut count = 0u32;
     // SAFETY: `ids` has room for `MAX_DISPLAYS` ids and `count` is a valid place for the number written.
@@ -87,8 +88,18 @@ pub(crate) fn screens() -> Vec<Rect> {
         list.push(main);
     }
     list.sort_by_key(|id| *id != main);
-    list.into_iter()
-        .map(|id| from_cg(CGDisplayBounds(id)))
+    list
+}
+
+pub(crate) fn display_rect(id: u32) -> Rect {
+    from_cg(CGDisplayBounds(id))
+}
+
+/// The rectangle of every active display, the main display first.
+pub(crate) fn screens() -> Vec<Rect> {
+    display_ids()
+        .into_iter()
+        .map(display_rect)
         .filter(|r| !r.is_empty())
         .collect()
 }

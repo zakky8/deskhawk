@@ -17,6 +17,9 @@ use deskhawk_core::{ChangeKind, Error, ErrorCode, Rect, Result, WindowInfo, Wind
 pub const MIN_SIDE: i32 = 24;
 /// A moving window gets at most one timeline entry per this long.
 pub const MOVE_COALESCE: Duration = Duration::from_millis(250);
+/// An app that did not answer for its windows is not asked again for this
+/// long.
+pub const AX_BACKOFF: Duration = Duration::from_secs(10);
 /// How far an accessibility rectangle may be from the listed one and still
 /// be the same window, in points per edge.
 const RECT_SLACK: i32 = 2;
@@ -91,6 +94,66 @@ pub fn pick_ax_window(rect: Rect, title: &str, candidates: &[AxWindow]) -> Optio
     match same_size.as_slice() {
         [one] => Some(*one),
         _ => None,
+    }
+}
+
+/// Why a step asks nothing of a window that another one looks like.
+const LOOK_ALIKE: &str = "the app has another window with the same place, title or size, and which of the two this one is cannot be told, so nothing was asked of either; move one of them by hand first";
+
+/// Which accessibility window is this listed one, for a step that changes
+/// it? [`pick_ax_window`] takes the best that is there, and another window
+/// of the app can be that. Here a window that shows has to be at the listed
+/// place, one in the Dock has to be there for the app as well, and when a
+/// second one fits as well the answer is `Refused`.
+///
+/// So it is when another window of `list`, which holds every listed window,
+/// is as much like the one found. One on another desktop is listed as
+/// minimized when it has the place or the title of one in the Dock, and the
+/// app may not tell of it.
+pub fn sure_ax_window(
+    window: &WindowInfo,
+    list: &[WindowInfo],
+    candidates: &[AxWindow],
+) -> Result<Option<usize>> {
+    let fits = |w: &AxWindow| {
+        let titled = !window.title.is_empty() && w.title == window.title;
+        (near(&w.rect, &window.rect), titled)
+    };
+    let alike: Vec<usize> = (0..candidates.len())
+        .filter(|i| candidates[*i].minimized == window.minimized)
+        .filter(|i| window.minimized || fits(&candidates[*i]).0)
+        .collect();
+    let among: Vec<AxWindow> = alike.iter().map(|i| candidates[*i].clone()).collect();
+    let Some(at) = pick_ax_window(window.rect, &window.title, &among) else {
+        return Ok(None);
+    };
+    let (place, title) = fits(&among[at]);
+    let as_well = |(i, w): (usize, &AxWindow)| {
+        let (its_place, its_title) = fits(w);
+        i != at && (its_place || !place) && (its_title || !title)
+    };
+    // Told by neither of them, it is the only one of its size.
+    if (place || title) && among.iter().enumerate().any(as_well) {
+        return Err(Error::refused(LOOK_ALIKE));
+    }
+    let found = &among[at];
+    let like = |w: &WindowInfo| {
+        let titled = !w.title.is_empty() && w.title == found.title;
+        match usize::from(near(&w.rect, &found.rect)) + usize::from(titled) {
+            // All that is left to tell them by is the size.
+            0 => usize::from((w.rect.w, w.rect.h) == (found.rect.w, found.rect.h)),
+            fitting => 1 + fitting,
+        }
+    };
+    let others = list
+        .iter()
+        .filter(|w| w.id != window.id && w.pid == window.pid && w.minimized == window.minimized);
+    let own = like(window);
+    match others.map(like).max() {
+        // It is that one's, and the app does not tell of this one.
+        Some(most) if most > own => Ok(None),
+        Some(most) if most == own => Err(Error::refused(LOOK_ALIKE)),
+        _ => Ok(Some(alike[at])),
     }
 }
 
@@ -540,6 +603,108 @@ mod tests {
         );
         assert_eq!(pick_ax_window(Rect::new(0, 0, 1, 1), "", &c), None);
         assert_eq!(pick_ax_window(r(0, 0), "", &[]), None);
+    }
+
+    #[test]
+    fn a_step_changes_only_the_window_that_is_told_for_sure() {
+        let ax = |rect: Rect, title: &str, minimized: bool| AxWindow {
+            rect,
+            title: title.into(),
+            minimized,
+        };
+        let shown = |rect: Rect, title: &str| win(1, title, rect, true);
+        let hidden = |rect: Rect, title: &str| WindowInfo {
+            minimized: true,
+            ..win(1, title, rect, false)
+        };
+        let sure_beside = |w: WindowInfo, other: WindowInfo, c: &[AxWindow]| {
+            let list = [WindowInfo { id: 2, ..other }, w.clone()];
+            let found = sure_ax_window(&w, &list, c);
+            found.map_err(|e| {
+                assert_eq!(
+                    (e.code, e.message.as_str()),
+                    (ErrorCode::Refused, LOOK_ALIKE)
+                );
+            })
+        };
+        // The other one of the list is no window of this app.
+        let sure = |w: WindowInfo, c: &[AxWindow]| {
+            let other = WindowInfo {
+                pid: 99,
+                ..w.clone()
+            };
+            sure_beside(w, other, c)
+        };
+        let (here, there) = (r(0, 0), r(300, 300));
+
+        // Two at one place: the title decides, when it does.
+        let two = [ax(here, "A", false), ax(here, "B", false)];
+        assert_eq!(sure(shown(here, "B"), &two), Ok(Some(1)));
+        assert_eq!(sure(shown(here, "C"), &two), Err(()));
+        assert_eq!(sure(shown(here, ""), &two), Err(()));
+        let twins = [ax(here, "A", false), ax(r(1, 2), "A", false)];
+        assert_eq!(sure(shown(here, "A"), &twins), Err(()), "within two points");
+        // One title at two places: the place decides.
+        let apart = [ax(there, "A", false), ax(here, "A", false)];
+        assert_eq!(sure(shown(here, "A"), &apart), Ok(Some(1)));
+        // The app says that no window is where this one is listed: it is
+        // none of the others, whatever they are called.
+        assert_eq!(sure(shown(r(50, 50), "A"), &apart), Ok(None));
+        assert_eq!(sure(shown(there, "A"), &[ax(here, "A", false)]), Ok(None));
+
+        // One in the Dock is not the one that shows at its place.
+        let docked = [ax(here, "A", false), ax(here, "A", true)];
+        assert_eq!(sure(hidden(here, "A"), &docked), Ok(Some(1)));
+        assert_eq!(sure(shown(here, "A"), &docked), Ok(Some(0)));
+        // It can be listed at another place, and is told by its title or as
+        // the only one of its size then.
+        assert_eq!(sure(hidden(there, "A"), &docked), Ok(Some(1)));
+        assert_eq!(sure(hidden(there, "B"), &docked), Ok(Some(1)));
+        let both = [ax(here, "A", true), ax(r(9, 9), "A", true)];
+        assert_eq!(sure(hidden(there, "A"), &both), Err(()));
+        assert_eq!(sure(hidden(there, "B"), &both), Ok(None));
+        assert_eq!(sure(hidden(here, "A"), &[]), Ok(None));
+
+        // The only one the app tells of is another listed window: that one
+        // has both its place and its title, or one of them where this one
+        // has none.
+        let only = [ax(here, "A", true)];
+        for w in [hidden(here, "B"), hidden(there, "A"), hidden(there, "B")] {
+            assert_eq!(sure_beside(w, hidden(here, "A"), &only), Ok(None));
+        }
+        assert_eq!(
+            sure_beside(hidden(there, "B"), hidden(here, "C"), &only),
+            Ok(None)
+        );
+        let shows = [ax(here, "A", false)];
+        assert_eq!(
+            sure_beside(shown(here, "B"), shown(here, "A"), &shows),
+            Ok(None)
+        );
+        // It can as well be the one as the other.
+        assert_eq!(
+            sure_beside(hidden(here, "B"), hidden(here, "C"), &only),
+            Err(())
+        );
+        assert_eq!(
+            sure_beside(hidden(here, "B"), hidden(there, "A"), &only),
+            Err(())
+        );
+        // So it can when the two have everything in common, and when neither
+        // is told by more than its size.
+        assert_eq!(
+            sure_beside(shown(here, "A"), shown(r(2, 1), "A"), &shows),
+            Err(())
+        );
+        for (name, other) in [("B", hidden(r(9, 9), "C")), ("", hidden(there, ""))] {
+            assert_eq!(sure_beside(hidden(there, name), other, &only), Err(()));
+        }
+        // It is this one.
+        for other in [hidden(there, "B"), shown(here, "A"), hidden(there, "A")] {
+            assert_eq!(sure_beside(hidden(here, "A"), other, &only), Ok(Some(0)));
+        }
+        let smaller = hidden(Rect::new(9, 9, 300, 200), "C");
+        assert_eq!(sure_beside(hidden(there, "B"), smaller, &only), Ok(Some(0)));
     }
 
     #[test]

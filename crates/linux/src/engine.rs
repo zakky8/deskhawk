@@ -22,6 +22,7 @@ use deskhawk_scene::timeline::Timeline;
 use crate::guard::GuardState;
 use crate::signals::{Signals, Work};
 use crate::system::{Handle, ReadOut, System, WindowEvent};
+use crate::under::Under;
 use crate::winlog::{self, WindowLog};
 use crate::{debug, LinuxConfig};
 
@@ -110,6 +111,23 @@ impl Hub {
         self.wake.notify_all();
     }
 
+    /// The last look before an action, for a thread that has no engine: not
+    /// after a stop, and not while the person uses the mouse or keyboard,
+    /// where that is seen (`guarded`).
+    pub fn clear(&self, guarded: bool) -> Result<()> {
+        if self.guard.stopped() {
+            let reason = self.guard.stop_reason().unwrap_or_default();
+            return Err(Error::new(ErrorCode::Stopped, format!("stopped: {reason}")));
+        }
+        if guarded && self.guard.paused() {
+            return Err(Error::new(
+                ErrorCode::Paused,
+                "the person started using the mouse or keyboard",
+            ));
+        }
+        Ok(())
+    }
+
     fn close(&self) {
         lock(&self.wins).closed = true;
         self.wake.notify_all();
@@ -119,6 +137,7 @@ impl Hub {
 // ---------------------------------------------------------------- scene
 
 /// Everything known about one window from its latest read.
+#[derive(Clone)]
 pub(crate) struct WindowModel {
     pub generation: u64,
     /// Every element, in document order. Index 0 is the window itself.
@@ -142,6 +161,9 @@ pub(crate) struct Scene {
     pub models: HashMap<u64, WindowModel>,
     /// Tracked windows, least recently used first.
     pub tracked: Vec<u64>,
+    /// Windows whose menus a step has open: what their reads find does not
+    /// enter the timeline.
+    pub held: Vec<u64>,
     pub clock: u64,
 }
 
@@ -388,10 +410,17 @@ impl Engine {
             .unwrap_or(0)
     }
 
+    /// What a click at this point of the screen would go to.
+    pub fn under(&self, x: i32, y: i32) -> Result<Under> {
+        // Without a list no window at the point counts as a listed one.
+        let list = self.windows(LIST_FRESH).unwrap_or_default();
+        self.sys.under(x, y, &list)
+    }
+
+    /// The same as a number: 0 where no window is, and for a window that is
+    /// in no list one that no listed window has.
     pub fn window_at(&self, x: i32, y: i32) -> u64 {
-        self.windows(LIST_FRESH)
-            .map(|list| winlog::window_at(&list, x, y))
-            .unwrap_or(0)
+        self.under(x, y).map_or(0, Under::number)
     }
 
     pub fn resolve(&self, sel: &WindowSel) -> Result<WindowInfo> {
@@ -463,10 +492,8 @@ impl Engine {
             .sys
             .read_window(id, deadline)
             .map_err(|e| self.window_error(id, e))?;
-        if !self.exists(id) {
-            // The window closed while it was being read; its model must not come back.
-            return Err(Error::not_found("the window closed"));
-        }
+        // The window can have closed while it was being read; its model must not come back.
+        self.still_listed(id)?;
         let summary = self.commit(info, out);
         drop(turn);
         Ok(summary)
@@ -474,7 +501,11 @@ impl Engine {
 
     /// A read that failed because the window went away is "not found".
     fn window_error(&self, id: u64, e: Error) -> Error {
-        if e.code == ErrorCode::StaleRef || (e.code == ErrorCode::Os && !self.exists(id)) {
+        let closed = || {
+            self.still_listed(id)
+                .is_err_and(|e| e.code == ErrorCode::NotFound)
+        };
+        if e.code == ErrorCode::StaleRef || (e.code == ErrorCode::Os && closed()) {
             Error::not_found("the window closed")
         } else {
             e
@@ -504,7 +535,7 @@ impl Engine {
         let origin = |els: &[Element]| els.first().map(|e| (e.rect.x, e.rect.y)).unwrap_or((0, 0));
         scene.clock += 1;
         let clock = scene.clock;
-        let tracked = scene.tracked.contains(&info.id);
+        let tracked = scene.tracked.contains(&info.id) && !scene.held.contains(&info.id);
 
         let old = scene.models.remove(&info.id);
         let (generation, changes) = match &old {
@@ -628,10 +659,15 @@ impl Engine {
 
     /// Read a window by id right now, whatever the model says.
     pub fn force_read(&self, id: u64) -> Result<ReadSummary> {
-        let Some(info) = self.window_info(id) else {
-            return Err(Error::not_found("the window closed"));
-        };
-        self.refresh(&info)
+        self.refresh(&self.still_listed(id)?)
+    }
+
+    /// A window that was there before. It closed only when a list was made
+    /// and it is not in it: a list that fails says nothing about it.
+    fn still_listed(&self, id: u64) -> Result<WindowInfo> {
+        let list = self.windows(EXISTS_FRESH)?;
+        let closed = || Error::not_found("the window closed");
+        list.into_iter().find(|w| w.id == id).ok_or_else(closed)
     }
 
     // ------------------------------------------------------------- tracking

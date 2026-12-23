@@ -23,13 +23,15 @@ pub fn match_rank(e: &Element, needle: &str, role: Option<&str>) -> Option<u8> {
         return Some(0);
     }
     let name = e.name.to_lowercase();
+    // Some programs fill a name up with spaces.
+    let bare = name.trim();
     let aid = e.aid.to_lowercase();
     let value = e.value.as_deref().map(str::to_lowercase);
     let mut best: Option<u8> = None;
     let mut consider = |rank: u8| best = Some(best.map_or(rank, |b| b.min(rank)));
-    if name == needle {
+    if name == needle || bare == needle {
         consider(0);
-    } else if name.starts_with(needle) {
+    } else if name.starts_with(needle) || bare.starts_with(needle) {
         consider(1);
     } else if name.contains(needle) {
         consider(2);
@@ -102,6 +104,23 @@ mod tests {
             match_rank(&el("button", "Remove", None, ""), "add", None),
             None
         );
+    }
+
+    #[test]
+    fn a_name_is_found_with_and_without_the_spaces_around_it() {
+        let rank = |name: &str, needle: &str| {
+            let e = el("menuitem", name, None, "");
+            match_rank(&e, needle, None)
+        };
+        assert_eq!(rank("  Save      ", "save"), Some(0));
+        assert_eq!(rank("  Save As...", "save"), Some(1));
+        assert_eq!(rank("  Save As...", "  save"), Some(1));
+        // What is asked for with a space is there as well: a wait for it to
+        // go must not end at once.
+        assert_eq!(rank("Total: ", "total: "), Some(0));
+        assert_eq!(rank("Total:  EUR ", "total: "), Some(1));
+        assert_eq!(rank("The total: ", "total: "), Some(2));
+        assert_eq!(rank("Total:", "total: "), None);
     }
 
     #[test]

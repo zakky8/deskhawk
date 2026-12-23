@@ -379,6 +379,7 @@ mod tests {
                 "  - Bash(deskhawk act*)",
                 "  - Bash(deskhawk wait*)",
                 "  - Bash(deskhawk look*)",
+                "  - Bash(deskhawk displays*)",
                 "  - Bash(deskhawk status*)",
                 "  - Bash(deskhawk stop*)",
             ]

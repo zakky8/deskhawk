@@ -2,7 +2,7 @@
 //! accessibility API adds what only the app knows (a title when the system
 //! withholds it, and whether an off-screen window is minimized).
 //!
-//! Not run on macOS.
+//! Run on macOS in CI only, with the system Calculator and TextEdit open.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use objc2_core_graphics::{
 
 use super::ax;
 use super::read;
-use crate::windows::{self, AxWindow, RawWindow, MIN_SIDE};
+use crate::windows::{self, AxWindow, RawWindow, AX_BACKOFF, MIN_SIDE};
 
 /// One list is reused for this long: a step asks for the list several times in a row.
 const LIST_TTL: Duration = Duration::from_millis(30);
@@ -27,8 +27,6 @@ const LIST_TTL: Duration = Duration::from_millis(30);
 const AX_TTL: Duration = Duration::from_secs(5);
 /// The same, while the app's answer is the only source of a title.
 const AX_TTL_TITLES: Duration = Duration::from_secs(1);
-/// An app that did not answer is not asked again for this long.
-const AX_BACKOFF: Duration = Duration::from_secs(10);
 /// The most apps asked afresh in one look at the list.
 const MAX_ASKED: usize = 8;
 
@@ -48,6 +46,8 @@ pub(crate) struct WindowCache {
     asked: HashMap<u32, Asked>,
     /// Ids that were on screen in an earlier list.
     seen: HashSet<u32>,
+    /// The apps whose word the last list needed and did not get.
+    untold: HashSet<u32>,
 }
 
 fn rect_of(bounds: &CFType) -> Rect {
@@ -210,6 +210,7 @@ impl WindowCache {
             signature.sort_by_key(|entry| entry.0);
         }
 
+        let mut untold: HashSet<u32> = needs_asking.iter().copied().collect();
         let mut answers: HashMap<u32, Vec<AxWindow>> = HashMap::new();
         if accessible {
             let mut asked_now = 0usize;
@@ -250,6 +251,7 @@ impl WindowCache {
                 }) = self.asked.get(&pid).filter(|_| current)
                 {
                     answers.insert(pid, list.clone());
+                    untold.remove(&pid);
                 }
             }
         }
@@ -268,8 +270,21 @@ impl WindowCache {
         let ids: HashSet<u32> = all.iter().map(|w| w.id).collect();
         self.seen.retain(|id| ids.contains(id));
         self.seen.extend(visible);
+        self.untold = untold;
         self.list = Some((Instant::now(), list.clone()));
         Ok(list)
+    }
+
+    /// The apps that did not say, for the last list, what only they know of
+    /// their windows.
+    pub fn untold(&self) -> &HashSet<u32> {
+        &self.untold
+    }
+
+    /// Did the last look find this window, listed or not? For one that was
+    /// on screen before.
+    pub fn still_has(&self, window: u64) -> bool {
+        u32::try_from(window).is_ok_and(|id| self.seen.contains(&id))
     }
 
     /// Forget the last list, so the next look asks the system again.

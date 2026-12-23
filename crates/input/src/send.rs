@@ -338,7 +338,7 @@ fn pointer() -> Option<(i32, i32)> {
 
 /// A button that is down before we press one is the person's, even when they
 /// hold it still: a move would pull along what they drag, a click drop it.
-fn no_button_down() -> Result<()> {
+pub fn no_button_down() -> Result<()> {
     if [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
         .iter()
         .any(|vk| is_down(vk.0))

@@ -1,7 +1,12 @@
 //! Accessibility events: one more connection to the accessibility bus and
 //! a thread that turns what arrives into marks for the engine.
 //!
-//! Not run on Linux. Interface and member names are from the AT-SPI
+//! It started in a CI job on 2026-12-18: `status` listed `events`, which it
+//! does only when the bus and the registry took what is asked of them here
+//! (`docs/platforms.md`). What comes of the single events is section 5 of
+//! TESTING.md, which reports no run.
+//!
+//! Interface and member names are from the AT-SPI
 //! `Event.xml` shipped in `atspi-common` 0.14, and the strings given to
 //! the registry are the ones that crate registers, read 2026-12-18.
 //!

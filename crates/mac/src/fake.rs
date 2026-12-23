@@ -1,6 +1,8 @@
 //! A pretend desktop for tests: windows and element trees held in memory
 //! behind the `Sys` trait, so the engine's behaviour is tested on any system.
 
+mod desk;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -10,11 +12,14 @@ use deskhawk_scene::paste::pretend::{plain, Pretend};
 use deskhawk_scene::paste::{Clipboard, Lent};
 use deskhawk_scene::scene::RawNode;
 
+use crate::axnames::{S_FLOATING_WINDOW, S_STANDARD_WINDOW};
+use crate::desk::KeptFree;
 use crate::guard::{Guard, TapEvent, Watch};
 use crate::keycodes::{parse_chord, MacKey};
 use crate::open::OpenTarget;
 use crate::plan::{self, chord_plan, InputEvent};
-use crate::sys::{EventSink, Handle, PatternOp, Permissions, ReadOut, Shot, Sys};
+use crate::sys::{EventSink, Handle, Keys, PatternOp, Permissions, ReadOut, Shot, Sys};
+use crate::sys::{MenuNode, MenuOp, Put};
 
 pub(crate) struct FakeState {
     pub perms: Permissions,
@@ -37,7 +42,8 @@ pub(crate) struct FakeState {
     pub still_running: bool,
     /// `set` is answered as done and leaves the value, while "Hello" changes.
     pub set_ignored: bool,
-    /// `bring_to_front` does nothing, as when the system declines.
+    /// `bring_to_front` takes a window out of the Dock and no more, as when
+    /// the system declines.
     pub refuse_front: bool,
     pub focused_password: Option<bool>,
     /// Answers about the focused element given before `focused_password`,
@@ -67,9 +73,11 @@ pub(crate) struct FakeState {
     pub up_at_place: Option<(usize, WindowInfo, Vec<RawNode>)>,
     /// What the hit test says about every point.
     pub covered: Option<bool>,
-    /// What the app says about every window holding the keys.
+    /// What the app says about every window holding the keys. `None`: it
+    /// names no window.
     pub key_window: Option<bool>,
-    /// The window that the app gives the keys to, whatever is in front.
+    /// The window that the app gives the keys to, whatever is in front. One
+    /// that is in no list is a panel or an alert.
     pub keys_to: Option<u64>,
     /// A window that comes up while the app is asked that, and how many
     /// times from now it is asked until then.
@@ -93,6 +101,7 @@ pub(crate) struct FakeState {
     /// Happens as soon as a text is on the clipboard.
     pub at_lend: Option<AtLend>,
     pub programs: Vec<Program>,
+    pub desk: desk::Desk,
 }
 
 pub(crate) type AtLend = Box<dyn FnOnce(&FakeSys) + Send>;
@@ -236,6 +245,7 @@ impl FakeSys {
                 text_hidden: false,
                 at_lend: None,
                 programs: Vec::new(),
+                desk: desk::Desk::default(),
             }),
             clipboard: Pretend::with(plain("what the person copied")),
         })
@@ -304,6 +314,12 @@ impl FakeState {
             .ok_or_else(|| Error::stale("the element is gone"))
     }
 
+    /// Does the app give the keys to something that is in no list?
+    fn panel_has_the_keys(&self) -> bool {
+        let listed = |id: u64| self.windows.iter().any(|w| w.id == id);
+        self.keys_to.is_some_and(|id| !listed(id))
+    }
+
     /// The element that has the focus in the window that has the keys.
     fn focused(&self) -> Option<FakeHandle> {
         let front = self.windows.iter().find(|w| w.focused)?.id;
@@ -328,10 +344,26 @@ impl Sys for FakeSys {
     }
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
-        Ok(self.lock().windows.clone())
+        self.moment(desk::When::Listing);
+        let list = self.lock().listed();
+        self.moment(desk::When::Listed);
+        Ok(list)
+    }
+
+    fn windows_told_by(&self, pid: u32) -> Option<Vec<WindowInfo>> {
+        self.told_by(pid)
+    }
+
+    fn still_there(&self, window: u64) -> bool {
+        self.lock().windows.iter().any(|w| w.id == window)
+    }
+
+    fn hold_window(&self, window: u64, element: Option<Handle>) {
+        self.lock().desk.held.set(window, element);
     }
 
     fn read_window(&self, info: &WindowInfo, _deadline: Duration) -> Result<ReadOut> {
+        let window = self.element_of(info);
         let mut s = self.lock();
         s.reads += 1;
         if let (Some(event), Some(guard)) = (s.person_at_read.take(), &s.guard) {
@@ -341,16 +373,18 @@ impl Sys for FakeSys {
         if let Some((info, tree)) = s.up_at_read.take_if(|_| in_a_step) {
             s.add_window(info, tree);
         }
-        let nodes = s
+        let mut nodes = s
             .trees
-            .get(&info.id)
+            .get(&window)
             .cloned()
             .ok_or_else(|| Error::not_found("the window closed"))?;
+        let truncated = s.desk.cut_short(&mut nodes)?;
+        let late = s.desk.keeps_fields;
         let handles = nodes
             .iter()
             .map(|n| {
                 Arc::new(FakeHandle {
-                    window: info.id,
+                    window,
                     key: n.runtime_id.first().copied().unwrap_or(0),
                 }) as Handle
             })
@@ -358,7 +392,8 @@ impl Sys for FakeSys {
         Ok(ReadOut {
             nodes,
             handles,
-            truncated: false,
+            truncated,
+            late,
             ms: 1.0,
         })
     }
@@ -427,14 +462,37 @@ impl Sys for FakeSys {
         s.covered
     }
 
-    fn key_window(&self, info: &WindowInfo) -> Option<bool> {
+    fn key_window(&self, info: &WindowInfo) -> Keys {
+        self.moment(desk::When::Keys);
         let mut s = self.lock();
         match s.up_at_keys.take() {
             Some((1, info, tree)) => s.add_window(info, tree),
             Some((n, info, tree)) => s.up_at_keys = Some((n - 1, info, tree)),
             None => {}
         }
-        s.keys_to.map(|id| id == info.id).or(s.key_window)
+        if s.desk.mute {
+            return Keys::Unsure;
+        }
+        let here = s.keys_to.map(|id| id == info.id).or(s.key_window);
+        let subrole = match s.panel_has_the_keys() {
+            true => S_FLOATING_WINDOW,
+            false => S_STANDARD_WINDOW,
+        };
+        match here {
+            Some(_) => Keys::to_named(here, || Some(subrole.to_string())),
+            None => Keys::Untold,
+        }
+    }
+
+    fn keys_to_a_sheet(&self, info: &WindowInfo) -> Option<bool> {
+        let s = self.lock();
+        let front = s.windows.iter().find(|w| w.focused);
+        let over = front.is_some_and(|w| w.pid == info.pid && w.id != info.id);
+        let is_one = s.desk.sheet && (over || s.panel_has_the_keys());
+        let told = (!s.desk.keeps_sheets).then_some(is_one);
+        drop(s);
+        self.moment(desk::When::Sheet);
+        told
     }
 
     fn current_rect(&self, handle: &Handle) -> Result<Rect> {
@@ -469,13 +527,25 @@ impl Sys for FakeSys {
         }
     }
 
-    fn bring_to_front(&self, info: &WindowInfo) -> Result<()> {
+    fn bring_to_front(&self, info: &WindowInfo, now: &dyn Fn() -> Result<()>) -> Result<()> {
+        let window = self.element_of(info);
+        // The app was asked for its windows, which takes its time.
+        self.moment(desk::When::Raising);
+        now()?;
         let mut s = self.lock();
-        s.fronted.push(info.id);
+        let docked = |w: &&mut WindowInfo| w.id == window && w.minimized;
+        if let Some(w) = s.windows.iter_mut().find(docked) {
+            w.minimized = false;
+            drop(s);
+            self.moment(desk::When::Undocked);
+            now()?;
+            s = self.lock();
+        }
+        s.fronted.push(window);
         if s.refuse_front {
             return Ok(());
         }
-        let Some(pos) = s.windows.iter().position(|w| w.id == info.id) else {
+        let Some(pos) = s.windows.iter().position(|w| w.id == window) else {
             return Err(Error::not_found("the window closed"));
         };
         let mut w = s.windows.remove(pos);
@@ -495,6 +565,8 @@ impl Sys for FakeSys {
         }
         s.sent.extend_from_slice(events);
         s.sends += 1;
+        let ours = s.windows.iter().any(|w| w.focused && w.pid == 7);
+        s.desk.keys(events, ours);
         let paste = parse_chord("cmd+v").map(|keys| chord_plan(&keys));
         if paste.is_ok_and(|keys| keys == events) && !s.paste_ignored {
             if let Some(field) = s.focused() {
@@ -553,7 +625,48 @@ impl Sys for FakeSys {
     }
 
     fn screens(&self) -> Vec<Rect> {
-        vec![Rect::new(0, 0, 1440, 900)]
+        self.displays().into_iter().map(|(rect, ..)| rect).collect()
+    }
+
+    fn displays(&self) -> Vec<(Rect, f64, bool)> {
+        self.lock().desk.monitors.clone()
+    }
+
+    fn window_handle(&self, info: &WindowInfo, list: &[WindowInfo]) -> Result<Handle> {
+        let window = self.window_like(info, list)?;
+        Ok(Arc::new(FakeHandle { window, key: 0 }))
+    }
+
+    fn window_place(&self, window: &Handle) -> Result<(Rect, bool)> {
+        self.place_of(fake(window)?.window)
+    }
+
+    fn put(&self, window: &Handle, to: &Put, now: &dyn Fn() -> Result<()>) -> Result<bool> {
+        self.put_window(fake(window)?.window, to, now)
+    }
+
+    fn kept_free(&self, _window: &Handle) -> KeptFree {
+        self.lock().desk.kept
+    }
+
+    fn menu_bar(&self, info: &WindowInfo, _deadline: Duration) -> Result<Vec<MenuNode>> {
+        self.bar_of(info.pid)
+    }
+
+    fn menu_shows(&self, item: &Handle) -> Result<bool> {
+        self.item_shows(item)
+    }
+
+    fn menu_below(&self, item: &Handle, _deadline: Duration) -> Result<Option<Vec<MenuNode>>> {
+        self.below_item(item)
+    }
+
+    fn menu_item(&self, item: &Handle) -> Result<RawNode> {
+        self.item_now(item)
+    }
+
+    fn menu_op(&self, item: &Handle, op: MenuOp, now: &dyn Fn() -> Result<()>) -> Result<bool> {
+        self.item_op(item, op, now)
     }
 
     fn capture(&self, rect: Rect) -> Result<Shot> {

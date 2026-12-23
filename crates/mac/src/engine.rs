@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::Rect;
 use deskhawk_core::{
     ChangeKind, Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status,
     WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
@@ -70,6 +71,8 @@ pub(crate) struct WindowModel {
     /// Ref number to index in `elements`.
     pub index: HashMap<u64, usize>,
     pub truncated: bool,
+    /// See [`ReadOut::late`].
+    pub late: bool,
     /// False when the read is a frame and bare panes only (see `scene::worth_using`).
     pub has_tree: bool,
     /// How long the read took, in milliseconds.
@@ -88,7 +91,23 @@ pub(crate) struct Scene {
     pub tracked: Vec<u64>,
     /// The process of each tracked window.
     pub pids: HashMap<u64, u32>,
+    /// Where a window was before a step maximized it.
+    pub before_maximized: HashMap<u64, Before>,
     pub clock: u64,
+}
+
+/// Where a window was before a step maximized it, and what was seen of it
+/// since that the timeline does not tell.
+#[derive(Clone)]
+pub(crate) struct Before {
+    pub rect: Rect,
+    /// The position of the timeline at the end of that step.
+    pub since: u64,
+    /// The changes since then that call it closed when it was only out of
+    /// sight: on another Space, or with its app hidden.
+    pub out_of_sight: Vec<u64>,
+    /// Where it was each time it came back from there.
+    pub back_at: Vec<Rect>,
 }
 
 /// What a read did to the model.
@@ -268,7 +287,7 @@ impl Engine {
         scene.models.clear();
     }
 
-    fn read_deadline(&self) -> Duration {
+    pub fn read_deadline(&self) -> Duration {
         Duration::from_millis(self.cfg.read_deadline_ms.max(50))
     }
 
@@ -362,8 +381,23 @@ impl Engine {
             if matches!(kind, ChangeKind::WindowMoved { .. }) {
                 self.signals.mark(window);
             }
-            self.timeline.push(window, kind);
+            let opened = matches!(kind, ChangeKind::WindowOpened { .. });
+            let closed = matches!(kind, ChangeKind::WindowClosed { .. });
+            let out_of_sight = closed && self.sys.still_there(window);
+            let seq = self.timeline.push(window, kind);
+            if !opened && !out_of_sight {
+                continue;
+            }
+            if let Some(before) = lock(&self.scene).before_maximized.get_mut(&window) {
+                if out_of_sight {
+                    before.out_of_sight.push(seq);
+                } else {
+                    let shown = list.iter().find(|w| w.id == window);
+                    before.back_at.extend(shown.map(|w| w.rect));
+                }
+            }
         }
+        self.forget_places(&list);
         drop(tracker);
         for id in tick.gone {
             self.signals.note_gone(id);
@@ -378,6 +412,20 @@ impl Engine {
             }
         }
         Ok(list)
+    }
+
+    /// Forget where a window was maximized from once there is no such window
+    /// any more. One that is only missing in the list keeps its place.
+    fn forget_places(&self, list: &[WindowInfo]) {
+        let known: Vec<u64> = {
+            let scene = lock(&self.scene);
+            scene.before_maximized.keys().copied().collect()
+        };
+        for id in known {
+            if !list.iter().any(|w| w.id == id) && !self.sys.still_there(id) {
+                lock(&self.scene).before_maximized.remove(&id);
+            }
+        }
     }
 
     /// One window by id, when it still exists.
@@ -486,6 +534,7 @@ impl Engine {
             nodes,
             handles,
             truncated,
+            late,
             ms,
         } = out;
         let keys = scene::node_keys(&nodes);
@@ -533,6 +582,7 @@ impl Engine {
                 handles,
                 index,
                 truncated,
+                late,
                 has_tree,
                 read_ms: ms,
                 read_at: Instant::now(),

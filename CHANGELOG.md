@@ -12,16 +12,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `deskhawk clipboard` prints the text on the clipboard once, after a Yes from the person at the PC in a box that closes as a No after 30 seconds. Content marked as not for clipboard history or viewers is not read.
 - `deskhawk apps [TEXT]` lists the installed programs by their display names, under an app limit only those inside it.
 - `open` also takes such a display name. Two programs with one name are an error that lists both.
+- `deskhawk displays` lists the monitors with number, rectangle and scale, and `look screen N` looks at one of them, with `--out` for a picture. The skill pre-approves `deskhawk displays`.
+- Steps that place one window: `move <window> X,Y`, `resize <window> WxH`, `maximize`, `minimize` and `restore`. The result gives the state and the rectangle before and after. At least 120 x 24 points of the title bar stay on a monitor; otherwise the step is refused and names the nearest value that is allowed. `minimize` says when it hid the last window of a program.
+- The step `menu <window> "File" "Save As..."` opens a path of the window's menu bar through the items' own actions and presses the last item, at most 5 levels deep. The last item is pressed within 5 seconds or not at all. A disabled item, an item that is known to close the window or a tab, an item whose shortcut cannot be told, and one of two equal names are refused, and the menus are closed again.
+- The window steps and `menu` are refused like real input: while the person uses the mouse or keyboard or holds a mouse button down, after a stop, and outside the app limit. On Linux they need X11. On Windows and macOS they have not been run yet; see [docs/status.md](docs/status.md#monitors-windows-and-menus).
+- After an upgrade, run `deskhawk serve --shutdown` once: an engine host of the version before that is still running answers the new commands with `invalid`. `install.ps1` ends it by itself.
 
 ### Changed
 
 - `open` reports `not_found` when there is nothing of that name: on Windows in place of `os`, and on Linux, for a plain word or a full path, at once and without starting `xdg-open`.
 - What a step has to say is cut at 300 characters instead of 200, on its line and in the JSON, so that an error can name two programs.
+- The window steps and `menu` have 800 characters for it, so that `menu` can list what a menu holds.
 - For programs that use the crates: `Step` has a new variant, `Paste`, and `Desktop` has new optional methods for the clipboard and the installed programs.
+- For programs that use the crates: `Step` also has the new variants `Arrange` and `Menu`, `LookTarget` has `Display`, and `Desktop` has the optional methods `displays` and `window_at_point`. `Bounds` has a new method, `window`, for the window steps and `menu`; as long as a type of your own does not have it, it refuses them.
 
 ### Fixed
 
 - Windows: the engine host works from the system folder. It used to stay in the folder of the command that started it, where `open` with a bare name such as `notepad` could find another file of that name. A file or folder of your own needs its full path in `open`.
+- An app with capitals in its name, such as `My Notes`, can be put in an app limit on Linux. The limit was set, and then hid that app like all others.
+- Linux (X11): under an app limit, a step with the mouse at a point could land in a program outside the limit when its window is in no list, such as a plain terminal over the allowed window. The X server now names the window at the point, and the step is refused. A ref under such a window is refused as well.
+- macOS and Linux (X11): a step with the mouse is refused at a point that is on no monitor, and on a ref that has its middle there. The system puts the pointer at the nearest edge then, and what was there got the click, also when it was outside the app limit.
+- Linux (X11): no button is pressed when the pointer did not get to its point. A program can hold it inside its own window, as a game does, and the click went to that program.
+- Linux (X11): a step could bring another window with the same title to the front and type into it, even one of a program outside the app limit. A window is now told by its program, its place and its title. One that cannot be told for sure is used only while it is in front.
+- Linux (X11): an app that stopped answering no longer counts as the one in front while another window is. Under an app limit, text meant for it could go to the other one. A window that it closed is no longer taken for the next one that it opened.
+- Linux: an app that stops answering keeps its windows, and their numbers, in `windows` for as long as it takes. While another app was slow to answer they were gone after three seconds and came back with new numbers.
+- Linux (X11): `look` at a window is refused when it cannot be told which of the window manager's windows it is and its app does not say where it is either. The picture used to show what lay in the corner of the screen.
+- Linux (X11): `type`, `key` and `hold` without a ref are refused as well when one window that is in no list came to the front in place of another like it while they waited, as with two plain terminals.
+- Linux (X11): in a program made with GTK 4, a step with the mouse on a ref reaches that control or is refused. It used to go to the corner of the window and could press another control. Only GTK 4.4 to 4.12 tell right places. With 4.14 and later, which the current desktops have, every click on a ref is refused; `invoke`, `set`, `toggle`, `select`, the keyboard and `click X,Y` work.
+- Linux: `invoke` on the window line or on a text of a GTK 4 program no longer runs the first command it offers. For the window that was the one that closes it, and the step said `confirmed`. An action whose name the program does not tell is not run either.
+- Linux: the items in an open menu of a GTK 3 program are read, items of a menu that reaches past the window's edge are no longer `offscreen`, a minimised Qt window keeps its title in `windows`, a checked item in a Qt menu has the state word `checked`, and the controls of a GTK 4 program are no longer all `disabled`.
+- Linux (X11): the stop key also works while a menu is open.
+- Linux (X11): a step with the mouse on a ref is refused while an open menu, a tooltip or another popup of the same program is at the place of that control. The click went to what was in the popup. Only a popup that is a window of its own is seen: one that the program draws inside its own window, as programs made with GTK 3 are known to do with popovers, still gets the click. An item of the open menu, or of the open list of a combo box, can still be clicked, except in a program made with GTK 4, where `invoke` does it.
+- Linux (X11): a click, a turn of the wheel, a text or a key that is cut short part-way, by your input or a stop for example, is `failed` and says how much went out. It was `refused`, which means that nothing ran.
+- macOS: `type --into` is refused while the app says that a panel, a dialog or an alert of its own has the keyboard. The text could go there.
+- Windows and macOS: when you go on, or a stop comes, after a step has asked its window to come to the front and before the window is there, the step is `failed` and says so. It was `refused`, which means that nothing ran.
+- A name that a program fills up with spaces, as some do in their menus, is found by the name alone, in `find` too.
 
 ## [0.1.6] - 2026-12-23
 

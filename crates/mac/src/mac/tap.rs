@@ -1,7 +1,8 @@
 //! The guard's eyes: a listen-only event tap that reports the person's
 //! keyboard and mouse input. It never changes or holds back an event.
 //!
-//! Not run on macOS.
+//! Run on macOS in CI only: key presses of another program paused the engine,
+//! and the stop key stopped it.
 //!
 //! The tap lives on its own thread with its own run loop. macOS lets a
 //! process listen to input only with Input Monitoring granted; without it

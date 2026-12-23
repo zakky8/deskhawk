@@ -1,6 +1,6 @@
 [package]
 name = "deskhawk-linux"
-description = "The Linux Desktop: AT-SPI over D-Bus, X11 input, guard and look. Compiles for Linux; never run on Linux yet."
+description = "The Linux Desktop: AT-SPI over D-Bus, X11 input, guard and look. Run on virtual displays so far."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,4 +23,4 @@ atspi = { version = "0.30", default-features = false }
 # zbus 5 is the line atspi 0.30 is built on. Blocking API, zbus's own threads.
 zbus = "5"
 # Pure Rust X11 client: no libxcb, no C compiler.
-x11rb = { version = "0.14", features = ["xtest", "xinput"] }
+x11rb = { version = "0.14", features = ["randr", "res", "xtest", "xinput"] }

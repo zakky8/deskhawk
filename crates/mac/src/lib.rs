@@ -1,10 +1,12 @@
 //! DeskHawk for macOS: the [`Desktop`] backed by the accessibility API
 //! (`AXUIElement`), Quartz window lists and events, and ScreenCaptureKit.
 //!
-//! **Not run on macOS.** This crate has only been built and checked on
-//! Windows: it compiles for `aarch64-apple-darwin` and `x86_64-apple-darwin`,
-//! and its pure parts are tested, but no line of the `mac/` modules has
-//! executed on a Mac. `TESTING.md` lists what a tester has to run.
+//! **Run in CI only, and not all of it.** On 2026-12-18 and 2026-12-20 jobs on
+//! a hosted macOS runner used it on the system Calculator: the window list,
+//! reading, `invoke`, a key press, a click, `look`, the app limit, the pause
+//! and the stop key. Placing windows, menus, `paste`, the clipboard and `apps`
+//! have not run on a Mac, and no person has tried any of it on a Mac of their
+//! own. `TESTING.md` lists what a tester has to run.
 //!
 //! `MacDesktop::start`, `MacConfig` and the `Desktop` implementation are the
 //! public surface. On any other system `start` returns `Unsupported` and the
@@ -22,6 +24,8 @@
 //! - `windows` joins the Quartz window list with what apps say about their
 //!   windows and turns two lists into timeline entries.
 //! - `board` lends the pasteboard to `paste` and reads it for `clipboard`.
+//! - `desk` holds what a maximized window fills, whether a menu shows, and
+//!   the chord of a menu item.
 //! - `signals` holds the dirty marks; `guard` tells the person's input from
 //!   the engine's and knows the stop key; `open` decides what a target is.
 //! - `engine`, `actions` and `look` are the behaviour, written against the
@@ -38,6 +42,7 @@
 mod actions;
 mod axnames;
 mod board;
+mod desk;
 mod down;
 mod engine;
 mod find;
@@ -62,6 +67,7 @@ mod fake;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use deskhawk_core::place::Display;
 use deskhawk_core::{
     Bounds, Change, Desktop, FindHit, Look, LookTarget, Program, Query, SeeOptions, Snapshot,
     Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
@@ -193,6 +199,10 @@ impl Desktop for MacDesktop {
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
         self.engine.windows()
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.engine.displays()
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {

@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 
+use deskhawk_core::place::Display;
 use deskhawk_core::{
     Change, ChangeKind, Effect, Element, ElementColors, ErrorCode, FindHit, Look, Rect, RunState,
     SeeOptions, Snapshot, Status, StepResult, WindowInfo,
@@ -131,6 +132,13 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
     }
 }
 
+/// Is it one of the steps for a window, or a menu step?
+fn is_for_a_window(r: &StepResult) -> bool {
+    let name = r.step.split(' ').next().unwrap_or_default();
+    let steps = ["move", "resize", "maximize", "minimize", "restore", "menu"];
+    steps.contains(&name)
+}
+
 /// The hint after a step that did not succeed. A wait that ran out of time
 /// has none: its own text says what to do, and no app was slow to answer.
 pub fn step_hint(r: &StepResult) -> Option<&'static str> {
@@ -138,6 +146,15 @@ pub fn step_hint(r: &StepResult) -> Option<&'static str> {
         Some(ErrorCode::Timeout) if r.route == "wait" => None,
         Some(ErrorCode::NotFound) if r.step.starts_with("open ") => {
             Some("hint: deskhawk apps lists the installed programs by the names open takes")
+        }
+        // A menu that has no such item says itself what it has.
+        Some(ErrorCode::NotFound) if r.route == "pattern" && r.step.starts_with("menu ") => None,
+        // They say themselves what they lack, which need not be the right to
+        // this window, and that a menu changed while it was used.
+        Some(ErrorCode::NoAccess | ErrorCode::StaleRef) if is_for_a_window(r) => None,
+        // Nothing does for them what `invoke` and `set` do for a click.
+        Some(ErrorCode::Paused) if is_for_a_window(r) => {
+            Some("hint: the person is using the mouse or keyboard; wait a moment and try again")
         }
         code => code.and_then(hint),
     }
@@ -488,6 +505,16 @@ pub fn find_hits(out: &mut String, query: &str, role: Option<&str>, hits: &[Find
     }
 }
 
+/// Longest reason shown for a step, in characters. A menu step can list the
+/// names there are, and a window step has two places and a warning to tell.
+pub fn detail_max(r: &StepResult) -> usize {
+    if r.route == "window" || r.step.starts_with("menu ") {
+        800
+    } else {
+        DETAIL_MAX
+    }
+}
+
 /// `1. click e32 -> confirmed (input, 34 ms)`, with the error code and the
 /// reason after a colon when there is one.
 pub fn step_line(number: usize, r: &StepResult) -> String {
@@ -511,14 +538,19 @@ pub fn step_line(number: usize, r: &StepResult) -> String {
         let _ = write!(s, ": {}", code_word(code));
     }
     if !r.detail.is_empty() {
-        let _ = write!(s, ": {}", plain(&r.detail, DETAIL_MAX));
+        let _ = write!(s, ": {}", plain(&r.detail, detail_max(r)));
     }
     s
 }
 
+/// `error not_found: ...` alone.
+pub fn error_line(out: &mut String, code: ErrorCode, message: &str) {
+    let _ = writeln!(out, "error {}: {}", code_word(code), plain(message, 300));
+}
+
 /// `error not_found: ...` and a hint line when there is one.
 pub fn error_lines(out: &mut String, code: ErrorCode, message: &str) {
-    let _ = writeln!(out, "error {}: {}", code_word(code), plain(message, 300));
+    error_line(out, code, message);
     if let Some(h) = hint(code) {
         out.push_str(h);
         out.push('\n');
@@ -609,6 +641,28 @@ pub fn look_text(look: &Look) -> String {
         s.push_str(&parts.join(", "));
     }
     s.push('\n');
+    s
+}
+
+/// A scale as people write it: `1`, `1.25`, `2`.
+pub fn scale(scale: f64) -> f64 {
+    (scale * 1000.0).round() / 1000.0
+}
+
+/// One line for each monitor: `display 2 [-2560,-200 2560x1440] scale 2`,
+/// with `main` behind the main one.
+pub fn displays_text(displays: &[Display]) -> String {
+    let mut s = String::new();
+    for d in displays {
+        let main = if d.main { " main" } else { "" };
+        let _ = writeln!(
+            s,
+            "display {} {} scale {}{main}",
+            d.number,
+            rect(&d.rect),
+            scale(d.scale)
+        );
+    }
     s
 }
 
@@ -730,6 +784,19 @@ window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused gen 7
 ";
         assert_eq!(out, want);
         assert_eq!(prev, 10_430);
+    }
+
+    #[test]
+    fn a_scale_has_three_decimals_at_most() {
+        let monitor = Display {
+            number: 1,
+            rect: Rect::new(0, 0, 1920, 1080),
+            // 128 dots per inch, on a system that counts from 96.
+            scale: 128.0 / 96.0,
+            main: true,
+        };
+        let line = "display 1 [0,0 1920x1080] scale 1.333 main\n";
+        assert_eq!(displays_text(&[monitor]), line);
     }
 
     #[test]
@@ -1219,6 +1286,31 @@ changes since #2:
     }
 
     #[test]
+    fn a_window_or_menu_step_has_room_for_all_it_has_to_say() {
+        let line = |step: &str, route: &str, detail: &str| {
+            step_line(
+                1,
+                &StepResult {
+                    index: 0,
+                    step: step.into(),
+                    effect: Effect::Refused,
+                    route: route.into(),
+                    detail: detail.into(),
+                    error: None,
+                    changes: vec![],
+                    ms: 1.0,
+                },
+            )
+        };
+        let long = "x".repeat(800);
+        for (step, route) in [("move 0x1 5,5", "window"), ("menu 0x1 \"File\"", "none")] {
+            assert!(line(step, route, &long).ends_with(&format!(": {long}")));
+            let cut = line(step, route, &format!("{long}x"));
+            assert!(cut.ends_with(&format!(": {long}…")));
+        }
+    }
+
+    #[test]
     fn find_groups_hits_by_window() {
         let mut other = window();
         other.id = 0x30;
@@ -1305,6 +1397,44 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         r.step = "open paint".into();
         r.error = Some(ErrorCode::Os);
         assert_eq!(step_hint(&r), None);
+    }
+
+    #[test]
+    fn a_step_for_a_window_gets_no_hint_that_does_not_fit_it() {
+        let hint_for = |step: &str, error: ErrorCode| {
+            step_hint(&StepResult {
+                index: 0,
+                step: step.into(),
+                effect: Effect::Refused,
+                route: "window".into(),
+                detail: String::new(),
+                error: Some(error),
+                changes: vec![],
+                ms: 1.0,
+            })
+        };
+        for step in [
+            "move focused 1,2",
+            "resize focused 600x400",
+            "maximize focused",
+            "minimize focused",
+            "restore focused",
+            "menu focused \"File\"",
+        ] {
+            // It has no other way than one that waits for the person.
+            let busy = hint_for(step, ErrorCode::Paused).unwrap();
+            assert!(!busy.contains("invoke"), "{busy}");
+            // The permission or the input that was missing is not the
+            // window's, and the menu is there to try again.
+            for error in [ErrorCode::NoAccess, ErrorCode::StaleRef] {
+                assert_eq!(hint_for(step, error), None, "{step}");
+            }
+            let stopped = hint_for(step, ErrorCode::Stopped);
+            assert_eq!(stopped, hint(ErrorCode::Stopped));
+        }
+        for error in [ErrorCode::Paused, ErrorCode::NoAccess, ErrorCode::StaleRef] {
+            assert_eq!(hint_for("click e3", error), hint(error));
+        }
     }
 
     #[test]

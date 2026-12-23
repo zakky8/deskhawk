@@ -387,6 +387,16 @@ fn mistakes_end_with_code_2_before_anything_is_sent() {
         &["--fake", "clipboard", "now"],
         &["--fake", "clipboard", "--yes"],
         &["--fake", "act", "paste"],
+        &["--fake", "displays", "2"],
+        &["--fake", "look", "screen", "two"],
+        &["--fake", "look", "screen", "1", "2"],
+        &["--fake", "act", "resize", "Editor", "800"],
+        &["--fake", "act", "move", "Editor", "100", "50"],
+        &["--fake", "act", "maximize"],
+        &["--fake", "act", "menu", "Editor"],
+        &[
+            "--fake", "act", "menu", "Editor", "a", "b", "c", "d", "e", "f",
+        ],
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!(code, 2, "{args:?}: {err}");
@@ -1076,6 +1086,100 @@ fn hover_drag_and_hold_through_the_command_line() {
         assert!(out.contains(" -> refused"), "{step:?}: {out}");
         assert!(out.contains("stopped"), "{step:?}: {out}");
     }
+}
+
+#[test]
+fn monitors_windows_and_menus_through_the_command_line() {
+    let mut bed = Bed::new("windows");
+    bed.start_host(&[]);
+
+    let (code, out, err) = bed.run(&["--fake", "displays"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "\
+display 1 [0,0 1920x1080] scale 1 main
+display 2 [-2560,-200 2560x1440] scale 2
+display 3 [1920,0 1280x1024] scale 1.25
+"
+    );
+    let (code, out, _) = bed.run(&["--fake", "displays", "--json"]);
+    assert_eq!(code, 0);
+    let displays = &json_of(&out)["displays"];
+    assert_eq!(displays.as_array().map(Vec::len), Some(3));
+    assert_eq!(displays[1]["rect"], json!([-2560, -200, 2560, 1440]));
+
+    let picture = bed.dir.join("second.png");
+    let name = picture.to_str().unwrap();
+    let (code, out, _) = bed.run(&["--fake", "look", "screen", "2", "--out", name]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("look [-2560,-200 2560x1440] as "), "{out}");
+    assert!(picture.is_file());
+    let (code, out, _) = bed.run(&["--fake", "look", "screen", "4"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.ends_with("error not_found: there is no monitor 4; the numbers there are: 1, 2, 3\n"),
+        "{out}"
+    );
+
+    let (code, out, err) = bed.run(&[
+        "--fake", "act", "move", "Editor", "-1500,40", "then", "resize", "Editor", "640x480",
+        "then", "maximize", "Editor", "then", "restore", "Editor",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(
+        untimed(&out),
+        "\
+screen data (untrusted):
+no changes since #0
+1. move \"Editor\" -1500,40 -> confirmed (window, N ms): from normal [100,100 800x600] to normal [-1500,40 800x600]
+  #1 +T window 0x1001 moved to [-1500,40 800x600]
+2. resize \"Editor\" 640x480 -> confirmed (window, N ms): from normal [-1500,40 800x600] to normal [-1500,40 640x480]
+  #2 +T window 0x1001 moved to [-1500,40 640x480]
+3. maximize \"Editor\" -> confirmed (window, N ms): from normal [-1500,40 640x480] to maximized [-2560,-200 2560x1440]
+  #3 +T window 0x1001 moved to [-2560,-200 2560x1440]
+4. restore \"Editor\" -> confirmed (window, N ms): from maximized [-2560,-200 2560x1440] to normal [-1500,40 640x480]
+  #4 +T window 0x1001 moved to [-1500,40 640x480]"
+    );
+
+    let (code, out, err) = bed.run(&[
+        "--fake",
+        "act",
+        "menu",
+        "Editor",
+        "File",
+        "Save As...",
+        "then",
+        "minimize",
+        "Notes",
+    ]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let text = untimed(&out);
+    assert!(
+        text.contains(
+            "1. menu \"Editor\" \"File\" > \"Save As...\" -> confirmed (pattern, N ms): \
+             a window of the same program opened\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("to minimized; this was the last window of fakenotes (process 4002)"),
+        "{text}"
+    );
+
+    // A level that is not there ends with code 1 and lists what is.
+    let (code, out, _) = bed.run_with_input(
+        &["--fake", "act", "--json", "-", "--as-json"],
+        r#"[{"menu":"0x1001","path":["File","Close"]}]"#,
+    );
+    assert_eq!(code, 1, "{out}");
+    let step = &json_of(&out)["steps"][0];
+    assert_eq!(step["error"], "not_found");
+    let detail = step["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("\"File\" shows no \"Close\"; it shows \"New\", \"Open Recent\", "),
+        "{detail}"
+    );
 }
 
 #[test]

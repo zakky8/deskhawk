@@ -1,6 +1,7 @@
 //! Read one window's whole tree from its app.
 //!
-//! Not run on Linux.
+//! Run on 2026-12-22 and 2026-12-23 with GTK 3, GTK 4, Qt 5 and Qt 6
+//! programs on a virtual display: see TESTING.md, section 12.
 //!
 //! The walk itself is `tree::walk`; this file is where its facts come
 //! from. Where the app offers the bulk interface (`Cache.GetItems`: one
@@ -11,16 +12,19 @@
 //! one more batch. Every call has the connection's deadline and the whole
 //! read ends with `Timeout` once its own deadline passed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{Rect, Result};
 use zbus::Message;
 
 use super::bus::{self, A11y, Args, Call, ObjectRef, Speed};
-use crate::roles::{self, Extra, Ifaces, MAX_VALUE};
+use super::gtk4::RESIZED;
+use super::MAX_ACTIONS;
+use crate::places::{self, Inside};
+use crate::roles::{self, Extra, Facts, Ifaces, MAX_VALUE};
 use crate::system::{Handle, ReadOut};
-use crate::tree::{self, CacheEntry, Kids, Row, Source, MAX_ELEMENTS};
+use crate::tree::{self, CacheEntry, Row, Source, Walked, MAX_ELEMENTS};
 
 /// `Component.GetExtents` coordinate types (atspi-common `CoordType`).
 pub const COORD_SCREEN: u32 = 0;
@@ -83,6 +87,9 @@ struct AppSource<'a> {
     /// The app the window belongs to; the cache is this app's.
     bus: &'a str,
     cache: HashMap<String, Row>,
+    /// The same app, when its menus are not in the cache and which of them
+    /// show is told.
+    uncounted: Option<&'a str>,
     end: Instant,
     /// How many objects the cache answered for, for the debug line.
     from_cache: usize,
@@ -150,12 +157,13 @@ impl Source for AppSource<'_> {
             let states: Vec<u32> = bus::body(states).unwrap_or_default();
             let ifaces: Vec<String> = bus::body(ifaces).unwrap_or_default();
             let name: String = bus::property(name).unwrap_or_default();
+            let states = roles::states_from_wire(&states);
             out[*i] = Some(Row {
                 role,
-                states: roles::states_from_wire(&states),
+                states,
                 ifaces: Ifaces::from_names(ifaces.iter().map(String::as_str)),
                 name,
-                children: Kids::Ask,
+                children: tree::kids_of(&objects[*i], self.uncounted, role, states),
             });
         }
         Ok(out)
@@ -175,19 +183,25 @@ impl Source for AppSource<'_> {
     }
 }
 
-/// Ask the app for its cache. Any failure is "no cache": the walk then
-/// asks object by object.
-fn load_cache(a11y: &A11y, bus: &str) -> HashMap<String, Row> {
+/// Ask the app for its cache, and learn whether that leaves out the menus.
+/// Any failure is "no cache": the walk then asks object by object.
+fn load_cache(a11y: &A11y, bus: &str) -> (HashMap<String, Row>, bool) {
+    let entries = cache_entries(a11y, bus);
+    let uncounted = tree::menus_uncounted(&entries);
+    (tree::cache_rows(bus, entries), uncounted)
+}
+
+fn cache_entries(a11y: &A11y, bus: &str) -> Vec<CacheEntry> {
     let object = Handle::new(bus, bus::CACHE_PATH);
     let Ok(reply) = a11y.call(
         Speed::Slow,
         &Call::method(&object, bus::CACHE, "GetItems", Args::None),
     ) else {
-        return HashMap::new();
+        return Vec::new();
     };
     let reply = Some(reply);
     if let Some(items) = bus::body::<Vec<CacheItem>>(&reply) {
-        let entries = items
+        return items
             .into_iter()
             .map(
                 |(object, _app, parent, index, count, ifaces, name, role, _description, states)| {
@@ -202,10 +216,9 @@ fn load_cache(a11y: &A11y, bus: &str) -> HashMap<String, Row> {
                 },
             )
             .collect();
-        return tree::cache_rows(bus, entries);
     }
     if let Some(items) = bus::body::<Vec<LegacyCacheItem>>(&reply) {
-        let entries = items
+        return items
             .into_iter()
             .map(
                 |(object, _app, parent, children, ifaces, name, role, _description, states)| {
@@ -221,40 +234,53 @@ fn load_cache(a11y: &A11y, bus: &str) -> HashMap<String, Row> {
                 },
             )
             .collect();
-        return tree::cache_rows(bus, entries);
     }
-    HashMap::new()
+    Vec::new()
 }
 
 pub fn rect_of(reply: &Option<Message>) -> Option<Rect> {
-    let (x, y, w, h): (i32, i32, i32, i32) = bus::body(reply)?;
-    Some(Rect::new(x, y, w.max(0), h.max(0)))
+    roles::told_rect(bus::body(reply)?)
 }
 
+/// How what an app tells of places becomes places on the screen.
+pub enum Places<'a> {
+    /// `coord` is the coordinate type asked of `GetExtents`. On X11 it is
+    /// screen coordinates. **On Wayland an app cannot know where its window
+    /// is on the screen, so positions are asked, and reported, relative to
+    /// the window.** `shift` is added to every position
+    /// (`winlog::origin_shift`).
+    Told { coord: u32, shift: (i32, i32) },
+    /// The app tells places inside its window only. This says where those
+    /// are, from what is told of the window; with nothing here they are
+    /// wrong, and no place is made of them.
+    Inside(Option<&'a Locate<'a>>),
+}
+
+type Locate<'a> = dyn Fn(Rect) -> Option<Inside> + 'a;
+
 /// Read the window whose frame object is `frame`.
-///
-/// `coord` is the coordinate type asked of `GetExtents`. On X11 it is
-/// screen coordinates. **On Wayland an app cannot know where its window is
-/// on the screen, so positions are asked, and reported, relative to the
-/// window.** `shift` is added to every position (`winlog::origin_shift`).
 pub fn read(
     a11y: &A11y,
     frame: &Handle,
-    coord: u32,
-    shift: (i32, i32),
+    places: &Places<'_>,
     deadline: Duration,
 ) -> Result<ReadOut> {
+    let (coord, shift) = match places {
+        Places::Told { coord, shift } => (*coord, *shift),
+        Places::Inside(_) => (COORD_WINDOW, (0, 0)),
+    };
     let started = Instant::now();
     let end = started + deadline;
     if a11y.penalised(&frame.bus) {
         return Err(a11y.busy());
     }
-    let cache = load_cache(a11y, &frame.bus);
+    let (cache, uncounted) = load_cache(a11y, &frame.bus);
     let cached = cache.len();
     let mut source = AppSource {
         a11y,
         bus: &frame.bus,
         cache,
+        uncounted: uncounted.then_some(frame.bus.as_str()),
         end,
         from_cache: 0,
     };
@@ -316,6 +342,23 @@ pub fn read(
         }
     }
 
+    if let Places::Inside(locate) = places {
+        let mut found = None;
+        if let Some(locate) = locate {
+            let window = |extras: &[Extra]| locate(extras.first()?.rect?);
+            found = window(&extras);
+            if found.is_none() && Instant::now() + RESIZED < end {
+                std::thread::sleep(RESIZED);
+                ask_rects(a11y, &walked, &mut extras, end)?;
+                source.check()?;
+                found = window(&extras);
+            }
+        }
+        ask_more(a11y, &walked, &facts, &mut extras, end)?;
+        source.check()?;
+        places::put_on_screen(&walked, &mut extras, found.as_ref());
+    }
+
     // A second batch: the texts themselves, never more than is kept.
     // `plan_reads` asked for no text of a password field.
     let calls: Vec<Call<'_>> = lengths
@@ -340,4 +383,87 @@ pub fn read(
         truncated,
         ms,
     })
+}
+
+/// Ask once more for every place inside the window that was told.
+fn ask_rects(a11y: &A11y, walked: &[Walked], extras: &mut [Extra], end: Instant) -> Result<()> {
+    let told: Vec<usize> = (0..walked.len())
+        .filter(|i| extras[*i].rect.is_some())
+        .collect();
+    let call = |i: &usize| {
+        let object = &walked[*i].handle;
+        Call::method(
+            object,
+            bus::COMPONENT,
+            "GetExtents",
+            Args::U32(COORD_WINDOW),
+        )
+    };
+    let calls: Vec<Call<'_>> = told.iter().map(call).collect();
+    for (i, reply) in told.iter().zip(a11y.batch(Speed::Slow, &calls, end)?) {
+        extras[*i].rect = rect_of(&reply);
+    }
+    Ok(())
+}
+
+/// An app that tells no places on the screen is asked which of its elements
+/// are above the window and not in it, and what actions they have: it says
+/// of all of them that they have some.
+///
+/// `GetActions` would tell the actions at once. It ends an app made with GTK
+/// 4.14.5 that has a certain kind of button (seen 2026-12-23), as asking for
+/// that button's key binding does. The names alone are safe.
+fn ask_more(
+    a11y: &A11y,
+    walked: &[Walked],
+    facts: &[Facts],
+    extras: &mut [Extra],
+    end: Instant,
+) -> Result<()> {
+    let asked = places::to_ask_more_of(facts, extras);
+    let holding: HashSet<usize> = walked.iter().filter_map(|w| w.parent).collect();
+    let holds = |i: &usize| holding.contains(i);
+    let layers: Vec<usize> = asked.iter().copied().filter(holds).collect();
+    let acts = |i: &usize| walked[*i].row.ifaces.has(Ifaces::ACTION);
+    let acting: Vec<usize> = asked.into_iter().filter(acts).collect();
+
+    let mut calls: Vec<Call<'_>> = Vec::new();
+    for i in &layers {
+        let object = &walked[*i].handle;
+        calls.push(Call::method(object, bus::COMPONENT, "GetLayer", Args::None));
+    }
+    for i in &acting {
+        calls.push(Call::get(&walked[*i].handle, bus::ACTION, "NActions"));
+    }
+    let replies = a11y.batch(Speed::Slow, &calls, end)?;
+    let (of_layers, of_counts) = replies.split_at(layers.len());
+    for (i, reply) in layers.into_iter().zip(of_layers) {
+        extras[i].layer = bus::body(reply);
+    }
+
+    // The names of the first ones, as many as tell what a step can do.
+    let mut names: Vec<(usize, i32)> = Vec::new();
+    for (i, reply) in acting.into_iter().zip(of_counts) {
+        if let Some(count) = bus::property::<i32>(reply) {
+            extras[i].actions = Some(Vec::new());
+            let of_use = if places::first_action_tells(&facts[i]) {
+                1
+            } else {
+                MAX_ACTIONS
+            };
+            names.extend((0..count.min(of_use)).map(|n| (i, n)));
+        }
+    }
+    let call = |(i, n): &(usize, i32)| {
+        let object = &walked[*i].handle;
+        Call::method(object, bus::ACTION, "GetName", Args::I32(*n))
+    };
+    let calls: Vec<Call<'_>> = names.iter().map(call).collect();
+    let replies = a11y.batch(Speed::Slow, &calls, end)?;
+    for ((i, _), reply) in names.into_iter().zip(&replies) {
+        // One that is not told can be a command, and no step runs it.
+        let name: Option<String> = bus::body(reply);
+        extras[i].actions.get_or_insert_default().extend(name);
+    }
+    Ok(())
 }

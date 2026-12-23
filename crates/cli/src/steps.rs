@@ -4,6 +4,8 @@
 //! A mistake is an [`ArgError`]: it names the field and carries one correct
 //! example, so the model that made the call can fix it in one try.
 
+use deskhawk_core::menu::MAX_LEVELS;
+use deskhawk_core::place::{Arrange, MAX_COORDINATE, NEEDS_MS};
 use deskhawk_core::{
     LookTarget, MouseButton, Query, Rect, Step, Target, WaitUntil, WindowInfo, WindowSel,
     MAX_DRAG_MS, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_PASTE_CHARS, MAX_PASTE_MS, MAX_STEPS,
@@ -90,9 +92,15 @@ pub fn check_type_lengths(steps: &[Step]) -> Result<(), String> {
 /// with the longest it may take. In a call without a `hold`, a `drag` or a
 /// `paste` every wait has that time for itself. The error is the message to
 /// return.
+///
+/// A window or menu step makes them count together too. What it takes itself
+/// is known only once it is done: see `place::fits_in_call` in the core. But
+/// a `wait` always lasts its whole time, so one that comes after too much of
+/// them would never start, and that is said before anything runs.
 pub fn check_time(steps: &[Step]) -> Result<(), String> {
     let mut held = false;
     let mut most: u64 = 0;
+    let mut waited: u64 = 0;
     for step in steps {
         let waits = matches!(step, Step::Wait { .. } | Step::WaitFor { .. });
         let longest = match step {
@@ -100,8 +108,18 @@ pub fn check_time(steps: &[Step]) -> Result<(), String> {
             Step::Drag { .. } => MAX_DRAG_MS,
             Step::Paste { .. } => MAX_PASTE_MS,
             Step::Wait { ms } | Step::WaitFor { timeout_ms: ms, .. } => (*ms).min(MAX_WAIT_MS),
+            Step::Arrange { .. } | Step::Menu { .. } if waited > MAX_WAIT_MS - NEEDS_MS => {
+                return Err(format!(
+                    "a window or menu step does not start later than {} ms after its act began, and the waits before this one take {waited}; send it, and those after it, in another call",
+                    MAX_WAIT_MS - NEEDS_MS
+                ));
+            }
+            Step::Arrange { .. } | Step::Menu { .. } => 0,
             _ => continue,
         };
+        if matches!(step, Step::Wait { .. }) {
+            waited += longest;
+        }
         held |= !waits;
         most += longest;
     }
@@ -115,7 +133,8 @@ pub fn check_time(steps: &[Step]) -> Result<(), String> {
 
 const VERBS: &[&str] = &[
     "click", "invoke", "set", "type", "key", "hover", "drag", "hold", "scroll", "toggle", "select",
-    "expand", "collapse", "focus", "open", "wait", "wait_for", "paste",
+    "expand", "collapse", "focus", "open", "wait", "wait_for", "paste", "resize", "move",
+    "maximize", "minimize", "restore", "menu",
 ];
 
 /// A malformed argument: which field, what is wrong, and one correct example.
@@ -820,6 +839,60 @@ pub fn step(v: &Value, index: usize) -> Parsed<Step> {
                 window: window_sel(val, &field, false, EX)?,
             })
         }
+        "resize" => {
+            const EX: &str = r#"{"resize":"Save As","w":800,"h":600}"#;
+            keys(&["resize", "w", "h"], EX)?;
+            let window = window_sel(val, &field, false, EX)?;
+            let size = |key: &str| number_of(map, &at, key, 1, "resize needs w and h", EX);
+            let to = Arrange::Resize {
+                w: size("w")?,
+                h: size("h")?,
+            };
+            Ok(Step::Arrange { window, to })
+        }
+        "move" => {
+            const EX: &str = r#"{"move":"Save As","x":100,"y":50}"#;
+            keys(&["move", "x", "y"], EX)?;
+            let window = window_sel(val, &field, false, EX)?;
+            let corner =
+                |key: &str| number_of(map, &at, key, -MAX_COORDINATE, "move needs x and y", EX);
+            let to = Arrange::Move {
+                x: corner("x")?,
+                y: corner("y")?,
+            };
+            Ok(Step::Arrange { window, to })
+        }
+        "maximize" => {
+            const EX: &str = r#"{"maximize":"Save As"}"#;
+            keys(&["maximize"], EX)?;
+            Ok(Step::Arrange {
+                window: window_sel(val, &field, false, EX)?,
+                to: Arrange::Maximize,
+            })
+        }
+        "minimize" => {
+            const EX: &str = r#"{"minimize":"Save As"}"#;
+            keys(&["minimize"], EX)?;
+            Ok(Step::Arrange {
+                window: window_sel(val, &field, false, EX)?,
+                to: Arrange::Minimize,
+            })
+        }
+        "restore" => {
+            const EX: &str = r#"{"restore":"Save As"}"#;
+            keys(&["restore"], EX)?;
+            Ok(Step::Arrange {
+                window: window_sel(val, &field, false, EX)?,
+                to: Arrange::Restore,
+            })
+        }
+        "menu" => {
+            const EX: &str = r#"{"menu":"Notepad","path":["File","Save As..."]}"#;
+            keys(&["menu", "path"], EX)?;
+            let window = window_sel(val, &field, false, EX)?;
+            let path = menu_path(map.get("path"), &format!("{at}.path"), EX)?;
+            Ok(Step::Menu { window, path })
+        }
         "open" => {
             const EX: &str = r#"{"open":"notepad"}"#;
             keys(&["open"], EX)?;
@@ -878,6 +951,65 @@ pub fn step(v: &Value, index: usize) -> Parsed<Step> {
     }
 }
 
+/// A number a window step cannot do without, from `min` to
+/// [`MAX_COORDINATE`].
+fn number_of(
+    map: &Map<String, Value>,
+    at: &str,
+    key: &str,
+    min: i32,
+    needs: &str,
+    example: &str,
+) -> Parsed<i32> {
+    let field = format!("{at}.{key}");
+    let Some(v) = opt(map, key) else {
+        return Err(ArgError::new(
+            field,
+            format!("is missing; {needs}"),
+            example,
+        ));
+    };
+    int_in(v, &field, min.into(), MAX_COORDINATE.into(), example).map(|n| n as i32)
+}
+
+/// The `path` of a `menu` step: 1 to [`MAX_LEVELS`] names.
+fn menu_path(v: Option<&Value>, field: &str, example: &str) -> Parsed<Vec<String>> {
+    let wrong = |problem: String| ArgError::new(field, problem, example);
+    let list = match v {
+        Some(Value::Array(list)) => list,
+        Some(other) => {
+            let got = kind(other);
+            return Err(wrong(format!(
+                "must be an array of names from the menu bar down, got {got}"
+            )));
+        }
+        None => {
+            return Err(wrong(
+                "is missing; menu needs the names from the menu bar down".into(),
+            ))
+        }
+    };
+    if list.is_empty() || list.len() > MAX_LEVELS {
+        return Err(wrong(format!(
+            "must hold 1 to {MAX_LEVELS} names, got {}",
+            list.len()
+        )));
+    }
+    let mut path = Vec::with_capacity(list.len());
+    for (i, name) in list.iter().enumerate() {
+        let name = string(name, &format!("{field}[{i}]"), example)?.trim();
+        if name.is_empty() {
+            return Err(ArgError::new(
+                format!("{field}[{i}]"),
+                "must not be empty",
+                example,
+            ));
+        }
+        path.push(name.to_string());
+    }
+    Ok(path)
+}
+
 /// The `steps` argument of `act`: an array of 1 to [`MAX_STEPS`] step objects.
 pub fn steps(v: Option<&Value>) -> Parsed<Vec<Step>> {
     const EX: &str = r#"{"steps":[{"invoke":"e3"},{"set":"e5","text":"hello"}]}"#;
@@ -909,7 +1041,7 @@ pub fn steps(v: Option<&Value>) -> Parsed<Vec<Step>> {
 }
 
 /// The `target` argument of `look`: a ref, `{"window":..}`, `{"region":..}`
-/// or `"screen"`.
+/// or `"screen"`. `{"screen":2}` is the monitor with that number.
 pub fn look_target(v: &Value, field: &str) -> Parsed<LookTarget> {
     const EX: &str = r#"{"target":{"window":"focused"}}"#;
     match v {
@@ -922,7 +1054,7 @@ pub fn look_target(v: &Value, field: &str) -> Parsed<LookTarget> {
             } else {
                 Err(ArgError::new(
                     field,
-                    "as a string must be \"screen\" or a ref such as \"e12\"; for a window use {\"window\":\"its title\"}",
+                    "as a string must be \"screen\", \"displays\" or a ref such as \"e12\"; for a window use {\"window\":\"its title\"}, for one monitor {\"screen\":2}",
                     EX,
                 ))
             }
@@ -964,10 +1096,18 @@ pub fn look_target(v: &Value, field: &str) -> Parsed<LookTarget> {
                     num("w", 1)?,
                     num("h", 1)?,
                 )))
+            } else if let Some(n) = map.get("screen") {
+                const SX: &str = r#"{"target":{"screen":2}}"#;
+                only_keys(map, field, "a screen target", &["screen"], SX)?;
+                // Which numbers there are is for the engine to say, so 0 is
+                // not a mistake here.
+                let most = i64::from(u32::MAX);
+                let n = int_in(n, &format!("{field}.screen"), 0, most, SX)?;
+                Ok(LookTarget::Display(n as u32))
             } else {
                 Err(ArgError::new(
                     field,
-                    "as an object needs window or region",
+                    "as an object needs window, region or screen",
                     EX,
                 ))
             }
@@ -975,7 +1115,7 @@ pub fn look_target(v: &Value, field: &str) -> Parsed<LookTarget> {
         other => Err(ArgError::new(
             field,
             format!(
-                "must be a ref, \"screen\", {{\"window\":..}} or {{\"region\":..}}, got {}",
+                "must be a ref, \"screen\", \"displays\", {{\"screen\":2}}, {{\"window\":..}} or {{\"region\":..}}, got {}",
                 kind(other)
             ),
             EX,
@@ -1427,6 +1567,100 @@ mod tests {
         );
         assert_eq!(t(json!({"area": 1})).unwrap_err().field, "target");
         assert_eq!(t(json!(7)).unwrap_err().field, "target");
+        assert_eq!(t(json!({"screen": 2})), Ok(LookTarget::Display(2)));
+        assert_eq!(t(json!({"screen": 0})), Ok(LookTarget::Display(0)));
+        for bad in [json!(-1), json!("2"), json!(1.5), json!(null)] {
+            let error = t(json!({ "screen": bad })).unwrap_err();
+            assert_eq!(error.field, "target.screen");
+        }
+        // Who gets it wrong is told all the forms there are.
+        for wrong in [json!("monitor 2"), json!(7)] {
+            let problem = t(wrong).unwrap_err().problem;
+            for form in ["\"screen\"", "\"displays\"", "{\"screen\":2}"] {
+                assert!(problem.contains(form), "{form} is not in: {problem}");
+            }
+        }
+        // One target at a time.
+        let both = t(json!({"screen": 2, "window": "Save As"})).unwrap_err();
+        assert_eq!(both.field, "target.screen");
+        let more = t(json!({"screen": 2, "scale": 1})).unwrap_err();
+        assert_eq!(more.field, "target.scale");
+    }
+
+    #[test]
+    fn window_and_menu_steps() {
+        let arrange = |window: WindowSel, to: Arrange| Step::Arrange { window, to };
+        let titled = || WindowSel::Title("Save As".into());
+        assert_eq!(
+            ok(json!({"resize": "Save As", "w": 800, "h": 600})),
+            arrange(titled(), Arrange::Resize { w: 800, h: 600 })
+        );
+        // A monitor left of the main one has negative X.
+        assert_eq!(
+            ok(json!({"move": "0x2a0f1c", "x": -1500, "y": 0})),
+            arrange(WindowSel::Id(0x2a0f1c), Arrange::Move { x: -1500, y: 0 })
+        );
+        for (verb, to) in [
+            ("maximize", Arrange::Maximize),
+            ("minimize", Arrange::Minimize),
+            ("restore", Arrange::Restore),
+        ] {
+            assert_eq!(ok(json!({ verb: "Save As" })), arrange(titled(), to));
+            assert_eq!(
+                ok(json!({ verb: "focused" })),
+                arrange(WindowSel::Focused, to)
+            );
+        }
+        assert_eq!(
+            ok(json!({"menu": "Save As", "path": ["File", " Save As... "]})),
+            Step::Menu {
+                window: titled(),
+                path: vec!["File".into(), "Save As...".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn a_window_or_menu_step_with_a_mistake_names_the_field() {
+        for (step, field) in [
+            (json!({"resize": "Save As", "w": 800}), "h"),
+            (json!({"resize": "Save As", "w": 0, "h": 600}), "w"),
+            (json!({"resize": "Save As", "w": 800, "h": 1_000_001}), "h"),
+            (json!({"resize": "*", "w": 800, "h": 600}), "resize"),
+            (json!({"move": "Save As", "x": 100}), "y"),
+            (json!({"move": "Save As", "x": "100", "y": 5}), "x"),
+            (json!({"move": "Save As", "x": -1_000_001, "y": 5}), "x"),
+            (json!({"move": "*", "x": 100, "y": 5}), "move"),
+            (json!({"maximize": "*"}), "maximize"),
+            (json!({"minimize": "*"}), "minimize"),
+            (json!({"minimize": ""}), "minimize"),
+            (json!({"restore": "*"}), "restore"),
+            (json!({"restore": true}), "restore"),
+            (json!({"menu": "Save As"}), "path"),
+            (json!({"menu": "Save As", "path": "File"}), "path"),
+            (json!({"menu": "Save As", "path": []}), "path"),
+            (
+                json!({"menu": "Save As", "path": ["1", "2", "3", "4", "5", "6"]}),
+                "path",
+            ),
+            (json!({"menu": "Save As", "path": ["File", " "]}), "path[1]"),
+            (json!({"menu": "Save As", "path": [3]}), "path[0]"),
+            (json!({"menu": "*", "path": ["File"]}), "menu"),
+        ] {
+            assert_eq!(
+                bad(step.clone()).field,
+                format!("steps[2].{field}"),
+                "{step}"
+            );
+        }
+        // A key that belongs to another step.
+        for step in [
+            json!({"maximize": "Save As", "w": 800}),
+            json!({"move": "Save As", "x": 1, "y": 2, "w": 3}),
+            json!({"menu": "Save As", "path": ["File"], "text": "x"}),
+        ] {
+            bad(step);
+        }
     }
 
     // ------------------------------------------------------- every mistake
@@ -1573,6 +1807,54 @@ mod tests {
         assert_eq!(check_time(&vec![core(1000); 32]), Ok(()));
         assert!(check_time(&vec![core(u64::MAX); 5]).is_err());
         assert_eq!(check_time(&[]), Ok(()));
+    }
+
+    #[test]
+    fn the_waits_beside_a_window_or_menu_step_end_within_45_seconds_together() {
+        let taken = |list: Vec<Value>| steps(Some(&Value::Array(list)));
+        let wait = |ms: u64| json!({"wait": ms});
+        for step in [
+            json!({"maximize": "Editor"}),
+            json!({"menu": "Editor", "path": ["File", "New"]}),
+        ] {
+            assert!(taken(vec![wait(19_000), step.clone(), wait(26_000)]).is_ok());
+            let e = taken(vec![wait(19_000), step, wait(26_001)]).unwrap_err();
+            assert_eq!(e.field, "steps");
+            assert!(e.problem.contains("not 45001"), "{}", e.problem);
+            assert!(e.problem.contains("several calls"), "{}", e.problem);
+        }
+    }
+
+    #[test]
+    fn a_window_or_menu_step_that_comes_too_late_for_sure_is_refused_before_the_waits() {
+        let taken = |list: Vec<Value>| steps(Some(&Value::Array(list)));
+        let wait = |ms: u64| json!({"wait": ms});
+        for step in [
+            json!({"maximize": "Editor"}),
+            json!({"menu": "Editor", "path": ["File", "New"]}),
+        ] {
+            assert!(taken(vec![wait(20_000), step.clone()]).is_ok());
+            assert!(taken(vec![step.clone(), wait(45_000)]).is_ok());
+            for list in [
+                vec![wait(20_001), step.clone()],
+                vec![
+                    wait(10_000),
+                    json!({"click": "e1"}),
+                    wait(10_001),
+                    step.clone(),
+                ],
+                vec![step.clone(), wait(30_000), step.clone()],
+            ] {
+                let e = taken(list).unwrap_err();
+                assert_eq!(e.field, "steps");
+                assert!(e.problem.contains("another call"), "{}", e.problem);
+            }
+            // These can all be over sooner than they may take.
+            let short = json!({"wait_for": {"text": "x"}, "timeout_ms": 30_000});
+            assert!(taken(vec![short, step.clone()]).is_ok());
+            let hold = || json!({"hold": "space", "ms": 10_000});
+            assert!(taken(vec![hold(), hold(), hold(), step]).is_ok());
+        }
     }
 
     #[test]
@@ -1828,6 +2110,12 @@ mod tests {
             r#"{"expand":"e8"}"#,
             r#"{"collapse":"e8"}"#,
             r#"{"focus":"Save As"}"#,
+            r#"{"resize":"Save As","w":800,"h":600}"#,
+            r#"{"move":"Save As","x":100,"y":50}"#,
+            r#"{"maximize":"Save As"}"#,
+            r#"{"minimize":"Save As"}"#,
+            r#"{"restore":"Save As"}"#,
+            r#"{"menu":"Notepad","path":["File","Save As..."]}"#,
             r#"{"open":"notepad"}"#,
             r#"{"wait":500}"#,
             r#"{"wait_for":{"text":"Saved"},"timeout_ms":5000}"#,

@@ -5,6 +5,7 @@
 //! `Unsupported` and so does this.
 
 use deskhawk_capture::pixels;
+use deskhawk_core::place::numbered;
 use deskhawk_core::{Error, Look, LookTarget, Result, WindowSel};
 
 use crate::engine::Engine;
@@ -21,7 +22,9 @@ impl Engine {
         let screen = self.sys.screen()?;
         let wanted = match target {
             LookTarget::Element(r) => {
-                let rect = self.resolve_ref(r)?.element.rect;
+                let target = self.resolve_ref(r)?;
+                self.sure_of_place(target.window)?;
+                let rect = target.element.rect;
                 if rect.is_empty() {
                     return Err(Error::refused(format!("{r} has no rectangle on screen")));
                 }
@@ -30,6 +33,7 @@ impl Engine {
             LookTarget::Window(WindowSel::All) | LookTarget::Screen => screen,
             LookTarget::Window(sel) => {
                 let info = self.resolve(sel)?;
+                self.sure_of_place(info.id)?;
                 if info.minimized {
                     return Err(Error::refused(
                         "the window is minimized; nothing of it is on screen",
@@ -38,6 +42,7 @@ impl Engine {
                 info.rect
             }
             LookTarget::Region(rect) => *rect,
+            LookTarget::Display(number) => numbered(&self.displays()?, *number)?.rect,
         };
         let rect = intersect(wanted, screen);
         if rect.is_empty() {
@@ -66,5 +71,16 @@ impl Engine {
             height,
             colors,
         })
+    }
+
+    /// A picture that could be of another window than the one asked for is
+    /// not taken.
+    fn sure_of_place(&self, window: u64) -> Result<()> {
+        if self.sys.place_is_a_guess(window) {
+            return Err(Error::refused(
+                "it cannot be told for sure which of the window manager's windows this one is, so the picture could show another one; it may be told while the window is in front",
+            ));
+        }
+        Ok(())
     }
 }

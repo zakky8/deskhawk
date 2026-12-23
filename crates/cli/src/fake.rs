@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::place::{fits_in_call, numbered, Display};
 use deskhawk_core::{
     drag_echo, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect, Element,
     ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Program, Query, Rect,
@@ -18,6 +19,8 @@ use deskhawk_core::{
     WaitUntil, WindowInfo, WindowSel, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS,
     MIN_HOLD_MS,
 };
+
+mod desk;
 
 pub const EDITOR_ID: u64 = 0x1001;
 pub const NOTES_ID: u64 = 0x1002;
@@ -70,6 +73,8 @@ struct Inner {
     /// The person uses the mouse or keyboard until then.
     busy_until: Option<Instant>,
     keeps_clipboard: bool,
+    /// The monitors, and what goes with windows besides their controls.
+    desk: desk::Desk,
 }
 
 /// What is on the pretend clipboard. A paste puts it back, so it looks the
@@ -628,6 +633,7 @@ impl Inner {
                 WindowSel::Title(t) => format!("focus {t:?}"),
                 WindowSel::All => "focus *".to_string(),
             },
+            Step::Arrange { .. } | Step::Menu { .. } => crate::limit::echo(step),
             Step::Open { target } => format!("open {target:?}"),
             Step::Wait { ms } => format!("wait {ms}"),
             Step::WaitFor { timeout_ms, .. } => format!("wait_for (up to {timeout_ms} ms)"),
@@ -934,6 +940,7 @@ impl Inner {
             Step::Wait { .. } | Step::WaitFor { .. } => Outcome::done(Effect::NoChange, "wait"),
             Step::Drag { .. } | Step::Hold { .. } => Outcome::done(Effect::NoChange, "input"),
             Step::Paste { text, into } => self.paste(started, text, into.as_deref()),
+            Step::Arrange { .. } | Step::Menu { .. } => Outcome::done(Effect::NoChange, "none"),
         }
     }
 
@@ -1019,6 +1026,7 @@ impl FakeDesktop {
                 copies: 1,
                 busy_until: None,
                 keeps_clipboard: false,
+                desk: desk::Desk::new(),
             }),
             changed: Condvar::new(),
             started: Instant::now(),
@@ -1050,6 +1058,8 @@ impl FakeDesktop {
     fn step_within(&self, step: &Step, bounds: &dyn Bounds) -> Outcome {
         let (place, keys) = match step {
             Step::Drag { .. } | Step::Hold { .. } => return self.long_step(step, bounds),
+            Step::Arrange { window, to } => return self.arrange_window(window, to, bounds),
+            Step::Menu { window, path } => return self.choose_menu(window, path, bounds),
             // A real engine has brought the window of a ref to the front by
             // now. This one has not, so it asks about the keyboard only for
             // a step without one.
@@ -1319,7 +1329,22 @@ impl Desktop for FakeDesktop {
             .collect())
     }
 
+    fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        let inner = self.lock();
+        if inner.desk.covers(x, y) {
+            return Ok(None);
+        }
+        let mut windows = inner.windows.iter().map(|w| &w.info);
+        let there = windows.find(|w| !w.minimized && w.rect.contains(x, y));
+        Ok(there.map(|w| w.id))
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        Ok(self.lock().desk.displays())
+    }
+
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        let called = Instant::now();
         let too_many = steps.len() > MAX_STEPS;
         let mut skipping = false;
         let mut results = Vec::with_capacity(steps.len());
@@ -1340,8 +1365,12 @@ impl Desktop for FakeDesktop {
                     detail: String::new(),
                     error: None,
                 }
+            } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
+                Outcome::refused(e.code, e.message)
             } else {
                 match step {
+                    Step::Arrange { window, to } => self.arrange_window(window, to, &Anywhere),
+                    Step::Menu { window, path } => self.choose_menu(window, path, &Anywhere),
                     Step::Wait { ms } => {
                         std::thread::sleep(Duration::from_millis((*ms).min(MAX_WAIT_MS)));
                         Outcome::done(Effect::NoChange, "wait")
@@ -1477,6 +1506,7 @@ impl Desktop for FakeDesktop {
             }
             LookTarget::Region(r) => *r,
             LookTarget::Screen => Rect::new(0, 0, 1920, 1080),
+            LookTarget::Display(number) => numbered(&g.desk.displays(), *number)?.rect,
         };
         // 4x4: three white rows and one blue row.
         let mut rgb = Vec::with_capacity(48);

@@ -20,6 +20,8 @@ Each script downloads the latest release archive for your system, checks it agai
 
 From 0.1.5 on, every release archive has signed build provenance. `gh attestation verify <file> --repo zakky8/deskhawk` shows that a download was built by this repository's release workflow from the tagged source; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. This is not code signing: Windows and macOS still show their warnings.
 
+After an upgrade, run `deskhawk serve --shutdown` once. An engine host of the old version that is still running does not know the new commands and answers them with `invalid`. On Windows the install script ends it by itself.
+
 ## Windows, from a release
 
 1. Download `deskhawk-<version>-windows-x64.zip` and `SHA256SUMS.txt` from the [latest release](https://github.com/zakky8/deskhawk/releases/latest).
@@ -69,7 +71,7 @@ The program is `target/release/deskhawk`. Put it on your `PATH`.
 deskhawk skill --install claude
 ```
 
-This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the eight commands that read and act; `resume`, `serve`, `skill`, `bench` and `pilot` still ask you.
+This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act; `resume`, `serve`, `skill`, `bench` and `pilot` still ask you.
 
 An agent can still reach for its own desktop tool first unless the request names DeskHawk. One standing line fixes that: "For anything in a desktop app or window on this computer, use the deskhawk skill." Putting that line in your `CLAUDE.md` is the way to make DeskHawk the default: `deskhawk skill --install claude --prefer` adds it in a marked block, only when you run it, and `--no-prefer` takes it out ([details](commands.md#skill)). Test results are on the [status page](status.md#claude-code).
 
@@ -85,4 +87,4 @@ This writes `~/.agents/skills/deskhawk/SKILL.md`. Not tested: Codex runs shell c
 
 For any other agent, print the skill with `deskhawk skill` and put the text where that agent reads its instructions, or write it to a folder with `deskhawk skill --dir PATH`. `--install` never replaces a different file that is already there unless you add `--force`.
 
-Last updated: 2026-12-20
+Last updated: 2026-12-23

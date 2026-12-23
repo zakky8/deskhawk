@@ -136,5 +136,6 @@ same_states! {
     STATE_MANAGES_DESCENDANTS = ManagesDescendants,
     STATE_INDETERMINATE = Indeterminate,
     STATE_CHECKABLE = Checkable,
+    STATE_HAS_POPUP = HasPopup,
     STATE_READ_ONLY = ReadOnly,
 }

@@ -1,7 +1,25 @@
 # Testing the Linux backend
 
-**Not run on Linux.** This crate has only been built and tested on Windows.
-What has been checked there:
+**Parts of it have run on Linux, on virtual displays only.** No section of this
+file reports a run on a person's own desktop.
+
+What ran:
+
+- On 2026-12-18 and 2026-12-20 CI jobs read a GTK calculator on a virtual
+  display, pressed its buttons and took its picture (`docs/platforms.md`).
+- On 2026-12-22 and 2026-12-23 the rows of section 12, except the one about
+  Wayland, ran in a container with a virtual X11 display: `displays`,
+  `look screen`, the window steps, `menu`, clicks, an app limit, the stop key
+  and the pause on the person's input, for which a second X server around the
+  first one stood in. The programs were made with GTK 3, GTK 4, Qt 5 and Qt 6.
+  That section says which versions and window managers, and what came of it.
+
+Sections 1 to 11 are written as a plan and report no run. So this file tells of
+no run of `hover`, `drag`, `hold`, `click --with`, `open`, `paste`, `clipboard`
+and `apps`, and of none on Wayland. What was added to section 12 later is marked
+there as not run, but for one row.
+
+What is checked without a desktop, on Windows:
 
 - `cargo check --target x86_64-unknown-linux-gnu --all-targets`: the whole
   crate, the Linux-only `src/os/` included, type-checks for Linux.
@@ -9,16 +27,15 @@ What has been checked there:
   on Windows.
 - `cargo clippy --all-targets`: clean.
 
-Nothing under `src/os/` has ever talked to an accessibility bus or an X
-server. Every statement below about what a command "should print" is what
-the code is meant to do, not something that was seen. A step that prints
-something else is a finding: please note the desktop, the session type
-(`echo $XDG_SESSION_TYPE`), the toolkit of the app and the exact output.
+A statement below about what a command "should print" is what the code is meant
+to do, not something that was seen, unless its section says that it ran. A step
+that prints something else is a finding: please note the desktop, the session
+type (`echo $XDG_SESSION_TYPE`), the toolkit of the app and the exact output.
 
 ## What you need
 
 - A Linux desktop with the at-spi2 service (`at-spi2-core`; every
-  mainstream desktop ships it) and Rust 1.85 or newer. No C libraries,
+  mainstream desktop ships it) and Rust 1.95 or newer. No C libraries,
   `pkg-config` or C compiler are needed.
 - Two sessions to cover everything: one **X11**, one **Wayland**.
 - A few apps of different toolkits. Suggestions: a GTK 3 app, a GTK 4 app
@@ -26,8 +43,7 @@ something else is a finding: please note the desktop, the session type
   LibreOffice Calc for a large tree, and `zenity --password` for a password
   field.
 
-Build and run the unit tests on the Linux machine first; this is also the
-first time the tests of the pure modules run on Linux:
+Build and run the unit tests on the Linux machine first:
 
 ```
 cd crates/linux
@@ -116,7 +132,9 @@ To check against what is on screen:
 3. Rectangles (X11): an element's rectangle is where it is on the screen.
    `look` in step 9 gives a picture to compare with. Watch for a constant
    offset in GTK 3 and GTK 4 apps with client-side decorations (shadows):
-   this is the least certain part of reading.
+   this is the least certain part of reading. In a GTK 4 app the rectangle is
+   that of a control's contents, without its padding, and with version 4.14 or
+   later every control is at `0,0 0x0`. See section 12.
 4. Rectangles (Wayland): relative to the window's own top-left corner.
 5. A password field (`zenity --password`, then `see --window <its title>
    --text`): the field is marked `password`, has no value however much is
@@ -164,6 +182,10 @@ helps ("toggle", "expand") and takes the first otherwise. Report any control
 where the wrong thing happened, with `see --text` output for it. Also
 report any action that worked on screen but printed `Refused` with "the app
 answered that it did not do the action".
+
+A name with a dot in it, such as "window.close" or "clipboard.copy", is a
+command of GTK 4. The engine takes none of those but the two that open and close
+a row of a list.
 
 ## 7. Real input
 
@@ -277,10 +299,147 @@ in your language, without the ones that need a terminal. `deskhawk act open
 If it is not, send the `Exec` line of its desktop entry and the app name that
 `deskhawk windows` prints.
 
+## 12. Monitors, windows and menus (X11 only)
+
+These are commands of the `deskhawk` program, not of the probe: run
+`cargo build -p deskhawk` in the root of the repository and use
+`target/debug/deskhawk`. `W` stands for a part of the title of a window that
+has a menu bar and nothing unsaved.
+
+| Command | Expected |
+|---|---|
+| `displays` | One line for each monitor, the main one first, as `xrandr --listmonitors` has them |
+| `look screen 2` | The second monitor alone. `look screen` shows all of them in one picture |
+| `act move W 200,150` | `confirmed`, and `windows` shows the window there |
+| `act resize W 130x40` | `unverified`, with the smallest size the window takes |
+| `act resize W 50x50` | `refused`, because less than 120 points of the title bar would be left. The size it names is allowed |
+| `act move W 90000,150` | `refused`. The position it names is accepted when you send it. A window manager can keep more of a large window on the monitor: openbox keeps a tenth of it, and the reply is `unverified` then, a little further in |
+| `act maximize W`, then `act restore W` | `confirmed` twice, the window back in its old size |
+| `act minimize W`, then `act restore W` | `confirmed` twice. For the last window of a program the first reply says so |
+| Two windows of one program with one title: `act minimize` with the id of each | The right one goes. When both lay at the same place before the engine first listed them, or the program is made with GTK 4 and both have one size: `refused` |
+| `act menu W File <an item with a visible result>` | `confirmed`, and what changed |
+| `act menu W File Quit` | `refused`, the menu closed again, the program still there |
+| `act menu W File nosuchitem` | `not_found` with the items that are there, the menu closed again |
+| Any `act` above while you keep moving the mouse | `refused` with `paused` after three seconds, and nothing has moved or opened |
+| Any `act` above while you hold a mouse button down and keep the mouse still | `refused` with `paused`, and nothing has moved or opened |
+| `act menu W File nosuchitem`, and move the mouse as soon as the menu opens | The step ends, and the menu stays open |
+| The stop key while a menu is open | Every step after it is `refused` with `stopped` |
+| Take one monitor away after `displays`, then move `W` to where it was | `refused` |
+| Any of them on Wayland | `unsupported` |
+| `limit W`, then `act click X,Y` where an `xterm` lies over `W` | `refused` with `out_of_scope`, though `windows` does not list the `xterm`. With the `xterm` behind `W` the click runs |
+| `act move W X,Y` so that `W` reaches past the right edge of the screen, then `act click` on a ref or a point beyond that edge | `refused`, and the pointer stays where it was |
+| `act click X,Y` while a program keeps the pointer inside its own window, and X,Y is outside of it | `refused`, and no button was pressed |
+| `act click <ref>` for each control of a GTK 4 program | That control is pressed, or the step is `refused` and says why. No other control is pressed |
+
+Six tests do a part of this by themselves. They move windows and click in them,
+so they are marked `#[ignore]`; run them inside `crates/linux`:
+
+```
+cargo test --lib -- --ignored --test-threads=1
+DESKHAWK_TEST_WINDOW="W" cargo test --test desktop -- --ignored
+DESKHAWK_TEST_WINDOW="W" cargo test --test clicks -- --ignored
+```
+
+The first line runs two that show windows of their own for a moment; one of them
+needs a window manager. The second line runs three that need a program whose
+first menu has an item "Quit" and that has no other window. The last one clicks
+every check box and switch of its window twice, so take a window where they
+change nothing else. It fails where such a click is refused: in a program made
+with GTK 4.14 or later, and with an older GTK 4 when the window has a switch. No
+title and no text of the window is printed.
+
+**Run on 2026-12-22 and 2026-12-23** in a container with Ubuntu 24.04.5: Xvfb
+21.1.12 with one screen of 3200 x 1200, openbox 3.6.1, at-spi2-core 2.52.0, one
+GTK 3.24.41 and one Qt 5.15.13 program. `xrandr --setmonitor` made two monitors
+at 100% of it. Every row came out as written with both programs, except the one
+about Wayland, which was not tried. The first five tests passed. The one that
+clicks passed with a window of GTK 3.24.41, GTK 4.10.4, GTK 4.12.3, Qt 5.15.13
+and Qt 6.4.2; those of GTK 4 had check boxes and no switch.
+
+Both programs also went through the rows about windows and menus under xfwm4
+4.18.0, metacity 3.52.0 and i3 4.23, and under openbox with `Xft.dpi` at 144
+(150%). xfwm4 and metacity have rules of their own for a window near the edge of
+the monitors: metacity keeps all of it on one, and the reply is `unverified`
+with the place it got. i3 keeps its windows tiled. There `move` and `minimize`
+are `no_change` after two seconds, `resize` to less is `unverified`, `maximize`
+is `unsupported`, and `menu` works.
+
+For the rows with the mouse and the stop key, a second X server (Xephyr
+21.1.12) ran inside the first, with a window manager of its own. `xdotool` moved
+the mouse and pressed the key of the outer server, so the inner one got them as
+from a real device. Input that `xdotool` sends to the same server does not
+count as the person's: the guard leaves out what programs send there.
+
+The menus were also tried with Mousepad 0.6.1, Geany 2.0 and LibreOffice Writer
+24.2.7, and the steps for a window and `menu` with one Qt 6.4.2 and one GTK
+4.14.5 program. The one made with Qt 6 did as the one made with Qt 5. In the one
+made with GTK 4 the steps for a window worked, and `menu` was `unsupported`.
+
+Mistakes in the reading showed up on the way and are corrected: the items in an
+open GTK 3 menu were missing, those past the edge of the window counted as
+hidden, a minimised Qt window had no title, a checked item in a Qt menu did
+not say so, and every control of a GTK 4 program was called disabled.
+
+**GTK 4, by version.** A program made with GTK 4 answers 0,0 when it is asked for
+a place on the screen, so the engine asks for the place inside the window and
+adds where the X server has that window. What the answer means changed twice.
+This was seen on 2026-12-23 with small programs that also printed where GTK
+itself had drawn each control:
+
+| Version | What the program tells | What comes of it |
+|---|---|---|
+| 4.4.0, 4.6.9, 4.8.1, 4.10.4, 4.12.3 | The contents of the control, without its padding and border | Clicks reach the control. Where a picture is (a button with only an icon, a switch, a text field) the program does not say what lies there, so the click is refused |
+| 4.14.5 | The whole control, but moved right and down by its padding, and on a page of a notebook or a stack by the margin of that page once more | No place is shown, and every click on a ref is refused |
+| 4.16.3, 4.18.5, 4.20.1, 4.22.4, 4.24.1 | A place that leaves out the padding and borders of all that hold the control, up to 58 points off in the trial | The same |
+
+The program makes the same mistake when it is asked what lies at a point, so
+nothing it says can put a wrong place right. A version whose first two numbers
+are not in the table counts as a wrong one. To add one, compare the places as
+above, also on a page with a margin and in a list that is scrolled half a row,
+and put it into `counts` in `src/places.rs`.
+
+- `act click` went through every control of two windows for each version, one
+  with the title bar of the window manager and one that draws its own, and with
+  4.6.9 and 4.12.3 also under xfwm4 with shadows.
+- With 4.22.4, `invoke`, `toggle`, `set`, `select`, the keyboard, `click X,Y` on
+  a check box and a menu button, and `invoke` on an item of the open menu worked.
+- What is in an open menu or another popover has no place in any version. A
+  click on it is refused; `invoke`, or the arrow keys and Enter, choose it.
+- `gtk4-widget-factory` 4.14.5 ended itself when `GetActions` was asked of one
+  of its buttons. So the engine asks for the names one by one with `GetName`,
+  and never asks such a program for the shortcuts of its menu items.
+- That and the places make reading such a window slower: a small one takes about
+  twice as long. The numbers are in `docs/benchmarks.md`, under "Linux".
+- Programs made with 4.4 to 4.8 say of no control that it shows. `see` lists
+  them with `--offscreen` only, as it did before.
+- A web page in a window of WebKitGTK 2.52.6 told none of its elements.
+- What holds the control is asked for its place as well, one after the other. A
+  call with many clicks deep inside a window of a busy GTK 4.4 to 4.12 program
+  can take longer than 45 seconds for that reason.
+
+**Added after those runs, and not run yet, but for the row that says so:**
+
+| Command | Expected |
+|---|---|
+| Open a menu of `W` by hand, then `act click` on the ref of a control that lies below it | `refused`, because a popup of the program is at that place. The menu stays open, and no item of it is pressed |
+| The same menu, then `see W` and `act click` on the ref of one of its items | That item is pressed. Say so when it is `refused`: the engine knows an open menu by its left and right edge, and both have to be where the program tells them, give or take 32 pixels |
+| The same with an open combo box and an item of its list. Also with one that has to be scrolled into view, and with a list that reaches past the edge of its dialog over another window of the program | The same |
+| `act hover` on a control whose tooltip then lies over another control, and `act click` on the ref of that one | `refused`. After `act hover` somewhere else, and with the tooltip gone, the same click presses it |
+| `act click X,Y` on an item of the open menu | That item is pressed. This ran on 2026-12-23, with an app limit on, before the last change to this code, and not since |
+| `act click X,Y --double` on a program that takes the pointer with the first click | `failed`, and `1 of 2 clicks had been sent` |
+
+The first line of tests above has a hold of the pointer that begins between two
+clicks since then. That part was not run either.
+
+Most worth trying next: the window managers of GNOME and KDE (Mutter, KWin),
+Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
+
 ## What is known to be missing
 
 - Wayland: real input, bringing a window to the front, the guard, the stop
   key and `look` (the portal routes are not built).
+- Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,
+  `minimize`, `restore` and `menu`.
 - Windows of apps that do not speak AT-SPI are not listed, also on X11.
 - Characters the active keyboard layout has no key for cannot be typed; the
   engine never changes the keyboard mapping to make room for them. Layouts
@@ -289,9 +448,44 @@ If it is not, send the `Exec` line of its desktop entry and the app name that
 - An element's AT-SPI id (`aid`) is not read.
 - `colors` and `look_marked` (optional operations of the trait) are not
   implemented.
-- A window is matched to its X window by process id and title. Where that
-  fails, the window is still read through AT-SPI but cannot be brought to
-  the front, so input steps aimed at it are refused.
+- A window is matched to its X window by process id, title, place and size.
+  Where that leaves a doubt, the window is still read through AT-SPI, but steps
+  that place it or have to bring it to the front are refused, and so is
+  `look` at it while it is not in front. Two that are alike stay told apart
+  once they had been for a second, and no longer than the lists agree with it.
+  One for which no X window is left at all gets no picture either way, unless
+  its program says where on the screen it is.
+- A program in a sandbox has no X window under the process id that AT-SPI knows.
+  Its window is told by the title together with the place or the size, and not
+  while another window could be it. By the title alone it is only listed, and
+  only where one of each is left. This was tried with windows that were given a
+  wrong process id, and with two small GTK 4.14.5 programs, each in a process
+  namespace of its own (bubblewrap 0.9.0) with `xdg-dbus-proxy` 0.1.5 between it
+  and the accessibility bus. No installed Flatpak or Snap program was tried.
+- No click on a ref in a program made with GTK 4.14 or later, and none on what is
+  in a popover of any GTK 4 program: see section 12. `type --into` fails in all
+  of them, because the program lets nobody else set the focus.
+- An app whose name has one of `/ \ : * ? " < > |` in it cannot be put in an app
+  limit.
+- The items of a closed GTK 3 menu are not read; `see` shows them while the
+  menu is open.
+- Of the popups that can lie over a control, a step with the mouse on a ref sees
+  only one that is a window of its own. A popup that the program draws inside its
+  own window still gets the click. GTK 3 is known to do that with popovers, such
+  as the menu behind a button in a title bar; it was not tried here.
+- A popup that its program lists as a window of its own, as section 3 expects of a
+  GTK 3 menu or combo box, counts as another window. A step with the mouse on a
+  ref of the window below is refused there, also when the control is in that
+  popup. One on a ref of the popup itself is refused where it cannot be told which
+  X window that is. Not tried.
+- An item of a menu that has closed is not told from any other control. Where its
+  program goes on telling a place for it, a step with the mouse on its ref goes
+  to what lies there now. Not tried.
+- Only for a program made with GTK 4 is a place turned from the program's points
+  into pixels. What a GTK 3 or a Qt program tells when it is drawn larger
+  (`GDK_SCALE=2`, `QT_SCALE_FACTOR=2`) is not proven. If it tells points, a step
+  with the mouse on a ref goes to another place of the same window. The 150% in
+  section 12 was `Xft.dpi`, which is another setting.
 - `paste` and `clipboard` on Wayland (the Clipboard portal is not built).
 - Clipboard content that its program hands over in parts (`INCR`), as it does
   with a long text: `paste` is refused over it, and `clipboard` does not read

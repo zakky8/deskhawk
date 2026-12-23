@@ -14,7 +14,7 @@
 //!   `NSAccessibility…` constants (which the `objc2-app-kit` binding lists
 //!   as extern statics, so their string values are not in its source). The
 //!   macOS-only test in `mac::tests` compares each of them with the AppKit
-//!   static at run time. Not run on macOS yet. A wrong name here cannot do
+//!   static at run time, in CI on a macOS runner. A wrong name here cannot do
 //!   harm: the role falls back to "custom".
 
 // A table of the system's names: it is kept whole, used or not.
@@ -43,6 +43,11 @@ pub const WINDOWS: &str = "AXWindows";
 pub const FRONTMOST: &str = "AXFrontmost";
 pub const FOCUSED_UI_ELEMENT: &str = "AXFocusedUIElement";
 pub const FOCUSED_APPLICATION: &str = "AXFocusedApplication";
+/// On an app: its menu bar. Read, with the next three, on 2026-12-22.
+pub const MENU_BAR: &str = "AXMenuBar";
+pub const MENU_ITEM_CMD_CHAR: &str = "AXMenuItemCmdChar";
+pub const MENU_ITEM_CMD_MODIFIERS: &str = "AXMenuItemCmdModifiers";
+pub const MENU_ITEM_MARK_CHAR: &str = "AXMenuItemMarkChar";
 
 // --------------------------------------------------------------------- roles
 

@@ -1,6 +1,7 @@
 //! Real input: Quartz events, each tagged as the engine's own.
 //!
-//! Not run on macOS.
+//! Run on macOS in CI only, with a key press and a click. Scrolling and what
+//! `hover`, `drag`, `hold` and `click --with` send have not run there.
 //!
 //! The tag (`INPUT_TAG`) travels in the event's source user data. The guard's
 //! event tap reads it back and so tells this input from the person's.

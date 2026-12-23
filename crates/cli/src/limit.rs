@@ -26,6 +26,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
+use deskhawk_core::menu;
+use deskhawk_core::place::{fits_in_call, Display};
 use deskhawk_core::{
     drag_echo, listed_owners, program_named, Bounds, Change, ChangeKind, Desktop, Effect,
     ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton, Program,
@@ -95,11 +97,13 @@ impl Allowed {
     }
 
     /// May a window of this app be seen and used? A window with no app name
-    /// is allowed only when there is no limit.
+    /// is allowed only when there is no limit. On Linux an app has the name
+    /// it gives itself, capitals and all.
     pub fn allows(&self, app: &str) -> bool {
+        let app = as_kept(app);
         match self {
             Self::Every => true,
-            Self::Apps(set) => !app.is_empty() && set.contains(app),
+            Self::Apps(set) => !app.is_empty() && set.contains(&app),
             Self::Unreadable(_) => false,
         }
     }
@@ -158,11 +162,16 @@ impl Allowed {
     }
 }
 
-/// An app name as a limit holds it: trimmed and lower case, as the engine
-/// reports apps (`notepad`, `calculatorapp`). A name with a folder in it is
-/// refused, and so are the programs that show the person's questions.
+/// The form in which a limit holds and compares the name of an app.
+fn as_kept(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// An app name as a limit holds it: trimmed and lower case (`notepad`,
+/// `calculatorapp`). A name with a folder in it is refused, and so are the
+/// programs that show the person's questions.
 pub fn app_name(text: &str) -> std::result::Result<String, String> {
-    let name = text.trim().to_lowercase();
+    let name = as_kept(text);
     if name.is_empty() {
         return Err("an app name must not be empty".into());
     }
@@ -991,8 +1000,8 @@ impl Limited {
     }
 
     /// The listed window at a screen point: the one the system reports
-    /// there, or, for the fake desktop, the front-most one whose rectangle
-    /// holds the point.
+    /// there, or else the one the engine tells of. Where neither can say it,
+    /// there is none.
     fn window_at(&self, list: &[WindowInfo], x: i32, y: i32) -> Option<WindowInfo> {
         #[cfg(windows)]
         if self.system_points {
@@ -1000,9 +1009,8 @@ impl Limited {
         }
         #[cfg(not(windows))]
         let _ = self.system_points;
-        list.iter()
-            .find(|w| !w.minimized && w.rect.contains(x, y))
-            .cloned()
+        let there = self.inner.window_at_point(x, y).ok().flatten()?;
+        list.iter().find(|w| w.id == there).cloned()
     }
 
     /// Is this screen point on a window inside the limit?
@@ -1085,6 +1093,14 @@ impl Limited {
             Step::Focus { window } => self.pick(allowed, window).map(|w| Step::Focus {
                 window: WindowSel::Id(w.id),
             }),
+            Step::Arrange { window, to } => self.pick(allowed, window).map(|w| Step::Arrange {
+                window: WindowSel::Id(w.id),
+                to: *to,
+            }),
+            Step::Menu { window, path } => self.pick(allowed, window).map(|w| Step::Menu {
+                window: WindowSel::Id(w.id),
+                path: path.clone(),
+            }),
             Step::Open { target } => match allowed {
                 Allowed::Apps(apps) => inside(opens(target, apps)),
                 _ => inside(false),
@@ -1140,6 +1156,16 @@ impl Limited {
     /// Run steps, each checked within the limit just before it runs. The
     /// changes of every window stay in the results.
     pub fn act_raw(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.act_since(Instant::now(), steps, stop_on_error)
+    }
+
+    /// [`Limited::act_raw`] for a call that began at `called`.
+    pub(crate) fn act_since(
+        &self,
+        called: Instant,
+        steps: &[Step],
+        stop_on_error: bool,
+    ) -> Vec<StepResult> {
         let none_runs = |code: ErrorCode, detail: String| -> Vec<StepResult> {
             steps
                 .iter()
@@ -1189,6 +1215,12 @@ impl Limited {
                 not_run(index, step, ErrorCode::Refused, QUESTION_OPEN.into())
             } else if let (Step::Open { target }, false) = (step, self.stopped()) {
                 self.open(&allowed, step, target)
+            } else if let (Err(e), false) =
+                (fits_in_call(steps, index, called.elapsed()), self.stopped())
+            {
+                // The engine gets one step at a time here and does not know
+                // how long the call has run.
+                not_run(index, step, e.code, e.message)
             } else if !allowed.is_limited() || self.stopped() {
                 // A stop comes first: the engine refuses the step itself.
                 self.run_one(step)
@@ -1196,6 +1228,12 @@ impl Limited {
                 match self.check_step(&allowed, step) {
                     Ok(Step::WaitFor { until, timeout_ms }) => self.wait_for(&until, timeout_ms),
                     Ok(checked) if sends_input(&checked) => self.run_within(&checked),
+                    // They wait like a step with real input.
+                    Ok(checked @ (Step::Arrange { .. } | Step::Menu { .. })) => {
+                        let result = self.run_within(&checked);
+                        self.note_named(&checked, &result);
+                        result
+                    }
                     Ok(checked) => self.run_one(&checked),
                     Err(e) => StepResult {
                         index,
@@ -1319,6 +1357,18 @@ impl Limited {
                 result
             }
             Err(e) => not_run(0, step, e.code, e.message),
+        }
+    }
+
+    /// The answer to a menu step can name items of its window by their refs,
+    /// such as the two that have one name, for the next step to use.
+    fn note_named(&self, step: &Step, result: &StepResult) {
+        if let Step::Menu {
+            window: WindowSel::Id(id),
+            ..
+        } = step
+        {
+            self.note_refs(*id, &named_refs(&result.detail));
         }
     }
 
@@ -1543,6 +1593,7 @@ impl Limited {
     fn picture_of(&self, allowed: &Allowed, target: &LookTarget) -> Result<(u64, LookTarget)> {
         match target {
             LookTarget::Screen | LookTarget::Window(WindowSel::All) => Err(self.no_pixels(allowed)),
+            LookTarget::Display(_) => Err(self.no_pixels(allowed)),
             LookTarget::Window(sel) => {
                 let w = self.pick(allowed, sel)?;
                 Ok((w.id, LookTarget::Window(WindowSel::Id(w.id))))
@@ -1616,6 +1667,17 @@ impl Bounds for Limited {
         })
     }
 
+    fn window(&self, id: u64) -> Result<()> {
+        let allowed = self.allowed();
+        if !allowed.is_limited() {
+            return Ok(());
+        }
+        let window = self.pick(&allowed, &WindowSel::Id(id))?;
+        // To list the windows can take a while, and the limit can change in
+        // that time.
+        self.program(&window.app)
+    }
+
     fn keyboard(&self) -> Result<()> {
         // As for a point. A step into a control has made sure by then that
         // its window is in front, or one that belongs to it.
@@ -1665,6 +1727,22 @@ impl Desktop for Limited {
         let front = self.inner.front()?;
         let told = !allowed.is_limited() || self.pick(&allowed, &WindowSel::Id(front)).is_ok();
         told.then_some(front)
+    }
+
+    fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        let there = self.inner.window_at_point(x, y)?;
+        let allowed = self.allowed();
+        if !allowed.is_limited() {
+            return Ok(there);
+        }
+        let inside = self.windows()?;
+        Ok(there.filter(|id| inside.iter().any(|w| w.id == *id)))
+    }
+
+    /// Where the monitors are says nothing about any window, so a limit
+    /// leaves nothing out.
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.inner.displays()
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
@@ -1799,9 +1877,30 @@ fn not_run(index: usize, step: &Step, code: ErrorCode, detail: String) -> StepRe
     }
 }
 
+/// The refs that the engine's text for a menu step names. Each stands before
+/// the name of its item in quotes. A name is the program's own, and has no
+/// quote in it there.
+fn named_refs(text: &str) -> Vec<String> {
+    let before = text.rsplit_once('"').map_or("", |(before, _)| before);
+    let around_names = before.split('"').step_by(2);
+    let last_words = around_names.filter_map(|part| part.split_whitespace().last());
+    let refs = last_words.filter(|word| crate::steps::is_ref(word));
+    refs.map(str::to_string).collect()
+}
+
+/// How a step names its window, as an echo shows it.
+fn window_text(window: &WindowSel) -> String {
+    match window {
+        WindowSel::Focused => "focused".to_string(),
+        WindowSel::Id(id) => hex_id(*id),
+        WindowSel::Title(t) => quote(t),
+        WindowSel::All => "*".to_string(),
+    }
+}
+
 /// A short echo of a step that is safe to log, for a step the engine did not
 /// see. Text to type or set appears as its length only.
-fn echo(step: &Step) -> String {
+pub(crate) fn echo(step: &Step) -> String {
     let clip = |s: &str| plain(s, 60);
     let at = |t: &Target| match t {
         Target::Ref(r) => clip(r),
@@ -1868,6 +1967,10 @@ fn echo(step: &Step) -> String {
             WindowSel::Title(t) => format!("focus {}", quote(t)),
             WindowSel::All => "focus *".to_string(),
         },
+        Step::Arrange { window, to } => to.echo(&window_text(window)),
+        Step::Menu { window, path } => {
+            menu::echo(&window_text(window), path, |name| quote(&clip(name)))
+        }
         Step::Open { target } => format!("open {}", clip(target)),
         Step::Wait { ms } => format!("wait {ms}ms"),
         Step::WaitFor { timeout_ms, .. } => format!("wait_for (up to {timeout_ms} ms)"),

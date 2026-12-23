@@ -1,15 +1,19 @@
 //! macOS behind the `Sys` trait: accessibility elements, the Quartz window
 //! list and events, the workspace, and ScreenCaptureKit.
 //!
-//! **Not run on macOS.** Everything in this folder compiles for
-//! `aarch64-apple-darwin` and `x86_64-apple-darwin` and has never executed.
-//! `TESTING.md` lists the checks a tester has to make on a real Mac.
+//! **Run in CI only, and not all of it.** On a hosted macOS runner the window
+//! list, reading, `invoke`, a key press, a click, `look`, the pause and the
+//! stop key have worked. `board`, `desk`, `menus` and `open` have not run on a
+//! Mac, and no person has tried any of this on a Mac of their own.
+//! `TESTING.md` lists the checks a tester has to make.
 
 mod ax;
 mod board;
 mod capture;
+mod desk;
 mod events;
 mod input;
+mod menus;
 mod open;
 mod read;
 mod tap;
@@ -18,22 +22,28 @@ mod winlist;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{Error, ErrorCode, Program, Rect, Result, WindowInfo};
 use deskhawk_scene::paste::Clipboard;
+use deskhawk_scene::scene::RawNode;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_graphics::{CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
 
+use crate::desk::KeptFree;
 use crate::engine::{lock, NO_ACCESSIBILITY};
 use crate::guard::{Guard, Watch};
 use crate::keycodes::MacKey;
 use crate::open::OpenTarget;
 use crate::plan::InputEvent;
-use crate::sys::{EventSink, Handle, PatternOp, Permissions, ReadOut, Shot, Sys};
+use crate::sys::{
+    EventSink, Handle, HeldWindows, Keys, PatternOp, Permissions, ReadOut, Shot, Sys,
+};
+use crate::sys::{MenuNode, MenuOp, Put};
 use crate::MacConfig;
 
 /// The permissions are asked for at most this often.
@@ -41,6 +51,8 @@ const PERMISSIONS_TTL: Duration = Duration::from_millis(500);
 
 pub(crate) struct MacSys {
     windows: Mutex<winlist::WindowCache>,
+    /// The windows whose live element a step holds on to.
+    held: Mutex<HeldWindows>,
     /// Set when the last window list is known to be out of date.
     stale: Arc<AtomicBool>,
     permissions: Mutex<Option<(Instant, Permissions)>>,
@@ -77,11 +89,28 @@ impl MacSys {
         crate::debug(|| format!("accessibility: messaging timeout {seconds} s, set: {set}"));
         Ok(Arc::new(MacSys {
             windows: Mutex::new(winlist::WindowCache::default()),
+            held: Mutex::new(HeldWindows::default()),
             stale: Arc::new(AtomicBool::new(false)),
             permissions: Mutex::new(None),
             events: Mutex::new(None),
             tap: Mutex::new(None),
         }))
+    }
+
+    /// The windows, and the apps that did not say what the list needs from
+    /// them.
+    fn list(&self) -> Result<(Vec<WindowInfo>, HashSet<u32>)> {
+        let accessible = self.permissions().accessibility;
+        let mut cache = lock(&self.windows);
+        if self.stale.swap(false, Ordering::SeqCst) {
+            cache.invalidate();
+        }
+        let list = cache.windows(accessible)?;
+        Ok((list, cache.untold().clone()))
+    }
+
+    fn held(&self, info: &WindowInfo) -> Option<Handle> {
+        lock(&self.held).get(info.id)
     }
 
     fn accessible(&self) -> Result<()> {
@@ -113,17 +142,25 @@ impl Sys for MacSys {
     }
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
-        let accessible = self.permissions().accessibility;
-        let mut cache = lock(&self.windows);
-        if self.stale.swap(false, Ordering::SeqCst) {
-            cache.invalidate();
-        }
-        cache.windows(accessible)
+        self.list().map(|(list, _)| list)
+    }
+
+    fn windows_told_by(&self, pid: u32) -> Option<Vec<WindowInfo>> {
+        let (list, untold) = self.list().ok()?;
+        (!untold.contains(&pid)).then_some(list)
+    }
+
+    fn still_there(&self, window: u64) -> bool {
+        lock(&self.windows).still_has(window)
+    }
+
+    fn hold_window(&self, window: u64, element: Option<Handle>) {
+        lock(&self.held).set(window, element);
     }
 
     fn read_window(&self, info: &WindowInfo, deadline: Duration) -> Result<ReadOut> {
         self.accessible()?;
-        read::read_window(info, deadline)
+        read::read_window(info, self.held(info).as_ref(), deadline)
     }
 
     fn pattern(&self, handle: &Handle, op: &PatternOp) -> Result<bool> {
@@ -139,8 +176,12 @@ impl Sys for MacSys {
         read::covered(handle, x, y)
     }
 
-    fn key_window(&self, info: &WindowInfo) -> Option<bool> {
-        read::key_window(info)
+    fn key_window(&self, info: &WindowInfo) -> Keys {
+        read::key_window(info, self.held(info).as_ref())
+    }
+
+    fn keys_to_a_sheet(&self, info: &WindowInfo) -> Option<bool> {
+        read::keys_to_a_sheet(info, self.held(info).as_ref())
     }
 
     fn current_rect(&self, handle: &Handle) -> Result<Rect> {
@@ -156,12 +197,14 @@ impl Sys for MacSys {
         read::focused_is_password()
     }
 
-    fn bring_to_front(&self, info: &WindowInfo) -> Result<()> {
+    fn bring_to_front(&self, info: &WindowInfo, now: &dyn Fn() -> Result<()>) -> Result<()> {
         self.accessible()?;
-        let taken = read::raise(info)?;
+        self.stale.store(true, Ordering::SeqCst);
+        let taken = read::raise(info, self.held(info).as_ref(), now)?;
         if !taken {
             // The accessibility way did not take: ask the app itself to come
             // forward. The system may decline; the caller checks the result.
+            now()?;
             if let Some(app) =
                 NSRunningApplication::runningApplicationWithProcessIdentifier(info.pid as i32)
             {
@@ -194,6 +237,54 @@ impl Sys for MacSys {
 
     fn screens(&self) -> Vec<Rect> {
         capture::screens()
+    }
+
+    fn displays(&self) -> Vec<(Rect, f64, bool)> {
+        desk::displays()
+    }
+
+    fn window_handle(&self, info: &WindowInfo, list: &[WindowInfo]) -> Result<Handle> {
+        self.accessible()?;
+        desk::window_handle(info, list)
+    }
+
+    fn window_place(&self, window: &Handle) -> Result<(Rect, bool)> {
+        desk::window_place(window)
+    }
+
+    fn put(&self, window: &Handle, to: &Put, now: &dyn Fn() -> Result<()>) -> Result<bool> {
+        self.accessible()?;
+        let done = desk::put(window, to, now);
+        self.stale.store(true, Ordering::SeqCst);
+        done
+    }
+
+    fn kept_free(&self, window: &Handle) -> KeptFree {
+        desk::kept_free(window)
+    }
+
+    fn menu_bar(&self, info: &WindowInfo, deadline: Duration) -> Result<Vec<MenuNode>> {
+        self.accessible()?;
+        menus::bar(info.pid, deadline)
+    }
+
+    fn menu_shows(&self, item: &Handle) -> Result<bool> {
+        menus::shows(item)
+    }
+
+    fn menu_below(&self, item: &Handle, deadline: Duration) -> Result<Option<Vec<MenuNode>>> {
+        menus::below(item, deadline)
+    }
+
+    fn menu_item(&self, item: &Handle) -> Result<RawNode> {
+        menus::again(item)
+    }
+
+    fn menu_op(&self, item: &Handle, op: MenuOp, now: &dyn Fn() -> Result<()>) -> Result<bool> {
+        self.accessible()?;
+        let done = menus::act(item, op, now);
+        self.stale.store(true, Ordering::SeqCst);
+        done
     }
 
     fn capture(&self, rect: Rect) -> Result<Shot> {

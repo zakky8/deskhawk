@@ -1,6 +1,6 @@
 [package]
 name = "deskhawk-mac"
-description = "The macOS Desktop: accessibility tree, timeline, actions, input, guard and look. Not run on macOS yet."
+description = "The macOS Desktop: accessibility tree, timeline, actions, input, guard and look. Run on macOS in CI only, and not all of it."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

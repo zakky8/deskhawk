@@ -14,6 +14,9 @@
 //! focus <window>          open <target>           wait <ms>
 //! wait-for <condition> [--timeout MS]
 //! paste <text> [--into <ref>]
+//! resize <window> <W>x<H> move <window> <X,Y>
+//! maximize <window>       minimize <window>       restore <window>
+//! menu <window> <name> [<name> ...]
 //!
 //! condition: change | quiet <ms> | element <text> [--role R] [--gone] [--window SEL]
 //!          | text <text> [--window SEL] | window <title> [--gone]
@@ -22,12 +25,16 @@
 //! The result is the same JSON the `act` and `wait` tools take, checked here
 //! with the same code the tools use, so a mistake is a usage error before
 //! anything is sent.
+//!
+//! `menu` is the one verb that takes a list: its first name is taken as text
+//! whatever it is, and more names follow up to a `then` or an option. A
+//! later name that is `then` itself or starts with `--` needs JSON.
 
 use serde_json::{json, Map, Value};
 
 use crate::steps;
 
-pub const VERBS: &str = "click, invoke, set, type, key, hover, drag, hold, scroll, toggle, select, expand, collapse, focus, open, wait, wait-for, paste";
+pub const VERBS: &str = "click, invoke, set, type, key, hover, drag, hold, scroll, toggle, select, expand, collapse, focus, open, wait, wait-for, paste, resize, move, maximize, minimize, restore, menu";
 pub const CONDITIONS: &str = "change, quiet, element, text, window";
 
 /// Options of the command itself, which may stand before the first step and
@@ -128,6 +135,12 @@ fn target(token: &str) -> Value {
         }
     }
     json!(token)
+}
+
+/// Two whole numbers with one of these characters between them.
+fn pair(token: &str, between: &[char]) -> Option<(i32, i32)> {
+    let (a, b) = token.split_once(between)?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
 /// One condition, for `wait-for` and for the `wait` command. `stop_at_then`
@@ -334,6 +347,52 @@ fn step(c: &mut Cursor) -> Result<Value, String> {
                 "focus Notepad",
             )?;
             m.insert("focus".into(), json!(w));
+        }
+        "resize" => {
+            const EX: &str = "resize Notepad 800x600";
+            let w = c.fixed("resize", "a window and its new size", EX)?;
+            let size = c.fixed("resize", "the new size after the window", EX)?;
+            let (width, height) =
+                pair(size, &['x', 'X']).ok_or_else(|| format!("resize needs a size of two whole numbers with an x between them, got `{size}`; for example: {EX}"))?;
+            m.insert("resize".into(), json!(w));
+            m.insert("w".into(), json!(width));
+            m.insert("h".into(), json!(height));
+        }
+        "move" => {
+            const EX: &str = "move Notepad 100,50";
+            let w = c.fixed("move", "a window and the place of its top left corner", EX)?;
+            let to = c.fixed("move", "a point X,Y after the window", EX)?;
+            let (x, y) = pair(to, &[',']).ok_or_else(|| {
+                format!("move needs a point X,Y after the window, got `{to}`; for example: {EX}")
+            })?;
+            m.insert("move".into(), json!(w));
+            m.insert("x".into(), json!(x));
+            m.insert("y".into(), json!(y));
+        }
+        "maximize" | "minimize" | "restore" => {
+            let w = c.fixed(
+                verb,
+                "a window: an id such as 0x2a0f1c or part of a title",
+                &format!("{verb} Notepad"),
+            )?;
+            m.insert(verb.into(), json!(w));
+        }
+        "menu" => {
+            const EX: &str = "menu Notepad File \"Save As...\"";
+            let w = c.fixed("menu", "a window and the names of a menu path", EX)?;
+            let mut path = vec![c.fixed("menu", "the name of a menu after the window", EX)?];
+            while let Some(name) = c.peek() {
+                if c.outer_option()? {
+                    continue;
+                }
+                if name == "then" || name.starts_with("--") {
+                    break;
+                }
+                path.push(name);
+                c.at += 1;
+            }
+            m.insert("menu".into(), json!(w));
+            m.insert("path".into(), json!(path));
         }
         "open" => {
             let t = c.fixed("open", "an app, a file or a URL", "open notepad")?;
@@ -569,6 +628,27 @@ mod tests {
         assert_eq!(one(&["collapse", "e8"]), json!({"collapse": "e8"}));
         assert_eq!(one(&["focus", "Save As"]), json!({"focus": "Save As"}));
         assert_eq!(one(&["focus", "0x2a0f1c"]), json!({"focus": "0x2a0f1c"}));
+        assert_eq!(
+            one(&["resize", "Save As", "800x600"]),
+            json!({"resize": "Save As", "w": 800, "h": 600})
+        );
+        assert_eq!(
+            one(&["move", "0x2a0f1c", "-1500,40"]),
+            json!({"move": "0x2a0f1c", "x": -1500, "y": 40})
+        );
+        assert_eq!(
+            one(&["maximize", "Save As"]),
+            json!({"maximize": "Save As"})
+        );
+        assert_eq!(
+            one(&["minimize", "focused"]),
+            json!({"minimize": "focused"})
+        );
+        assert_eq!(one(&["restore", "Save As"]), json!({"restore": "Save As"}));
+        assert_eq!(
+            one(&["menu", "Notepad", "File", "Save As..."]),
+            json!({"menu": "Notepad", "path": ["File", "Save As..."]})
+        );
         assert_eq!(one(&["open", "notepad"]), json!({"open": "notepad"}));
         assert_eq!(one(&["wait", "500"]), json!({"wait": 500}));
         assert_eq!(
@@ -668,6 +748,56 @@ mod tests {
             ]
         );
         assert!(steps_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_names_of_a_menu_path_end_at_then_or_an_option() {
+        assert_eq!(
+            steps_of(&["menu", "Notepad", "File", "Save", "then", "key", "enter"]),
+            vec![
+                json!({"menu": "Notepad", "path": ["File", "Save"]}),
+                json!({"key": "enter"})
+            ]
+        );
+        assert_eq!(
+            one(&["menu", "Notepad", "File", "--keep-going", "Save"]),
+            json!({"menu": "Notepad", "path": ["File", "Save"]})
+        );
+        // The first name is text whatever it is.
+        assert_eq!(
+            one(&["menu", "Notepad", "then"]),
+            json!({"menu": "Notepad", "path": ["then"]})
+        );
+        assert!(mistake(&["menu", "Notepad", "File", "--kepe-going"])
+            .starts_with("unexpected `--kepe-going` after the menu step"));
+        assert!(mistake(&["menu", "Notepad"]).starts_with("menu needs the name of a menu"));
+        assert!(mistake(&["menu"]).starts_with("menu needs a window"));
+        assert!(mistake(&["menu", "Notepad", "1", "2", "3", "4", "5", "6"])
+            .contains("must hold 1 to 5 names, got 6"));
+    }
+
+    #[test]
+    fn a_window_step_with_a_mistake_shows_how_it_is_written() {
+        for (line, starts) in [
+            (&["resize", "Notepad"][..], "resize needs the new size"),
+            (&["resize", "Notepad", "800"], "resize needs a size"),
+            (&["resize", "Notepad", "800x"], "resize needs a size"),
+            (&["resize", "Notepad", "0x600"], "step 1: steps[0].w"),
+            (&["resize", "*", "800x600"], "step 1: steps[0].resize"),
+            (&["move", "Notepad"], "move needs a point X,Y"),
+            (&["move", "Notepad", "100x50"], "move needs a point X,Y"),
+            (&["move", "Notepad", "100", "50"], "move needs a point X,Y"),
+            (&["maximize"], "maximize needs a window"),
+            (&["minimize"], "minimize needs a window"),
+            (&["restore"], "restore needs a window"),
+            (
+                &["restore", "Notepad", "now"],
+                "unexpected `now` after the restore",
+            ),
+        ] {
+            let text = mistake(line);
+            assert!(text.starts_with(starts), "{line:?}: {text}");
+        }
     }
 
     #[test]

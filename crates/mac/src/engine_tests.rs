@@ -1832,7 +1832,7 @@ fn key_steps() -> Vec<Step> {
 
 /// Run the steps, all at once, while another step has the turn. `meanwhile`
 /// happens while they wait for it.
-fn in_line(
+pub(crate) fn in_line(
     desk: &MacDesktop,
     steps: Vec<Step>,
     run: impl Fn(Step) -> deskhawk_core::StepResult + Sync,
@@ -2741,3 +2741,102 @@ fn the_new_steps_are_refused_like_all_real_input() {
 
 #[path = "paste_tests.rs"]
 mod paste;
+
+/// The system would put the pointer at the edge of the nearest display, and
+/// something else is there.
+#[test]
+fn nothing_is_sent_to_a_point_that_is_on_no_display() {
+    let display = |x: i32, w: i32| vec![(Rect::new(x, 0, w, 900), 2.0, true)];
+    let (sys, desk) = desktop();
+    see(&desk);
+    // The window goes on past the edge, and the middle of e7 is there too.
+    sys.lock().desk.monitors = display(0, 100);
+    assert_eq!(desk.window_at_point(130, 110).unwrap(), Some(1));
+    let out = || at(130, 110);
+    let scroll = Step::Scroll {
+        target: out(),
+        dx: 0,
+        dy: 1,
+    };
+    let by_way_of = Step::Drag {
+        from: at(5, 5),
+        to: at(50, 50),
+        via: vec![(130, 110)],
+        button: MouseButton::Left,
+    };
+    let beyond = [
+        click_with(out(), ""),
+        Step::Hover { target: out() },
+        scroll,
+        drag(out(), at(50, 50)),
+        drag(at(50, 50), out()),
+        by_way_of,
+    ];
+    for step in beyond {
+        let r = one(&desk, step);
+        let got = (r.effect, r.error);
+        assert_eq!(got, (Effect::Refused, Some(ErrorCode::Invalid)), "{r:?}");
+        assert_eq!(r.detail, "130,110 is on no monitor");
+    }
+    for step in mouse_steps() {
+        let r = one(&desk, step);
+        if r.step.contains("e7") {
+            assert_eq!(r.error, Some(ErrorCode::Refused), "{r:?}");
+            let why = "the middle of e7 is on no monitor";
+            assert!(r.detail.starts_with(why), "{r:?}");
+        } else {
+            assert_eq!(r.error, None, "{r:?}");
+        }
+    }
+    sys.lock().sent.clear();
+    // The display goes while the steps wait, and the one beside it is left.
+    sys.lock().desk.monitors = display(0, 1440);
+    let mut steps = mouse_steps();
+    steps.retain(|step| !matches!(step, Step::Drag { .. }));
+    steps.push(drag(at(5, 5), at(50, 50)));
+    let unplug = || sys.lock().desk.monitors = display(1440, 800);
+    for r in in_line(&desk, steps, |step| one(&desk, step), unplug) {
+        assert_eq!(r.effect, Effect::Refused, "{r:?}");
+        assert!(r.detail.contains("is on no monitor"), "{r:?}");
+    }
+    assert!(sys.lock().sent.is_empty());
+}
+
+#[test]
+fn a_drag_does_not_let_go_where_a_display_is_gone() {
+    let (sys, desk) = desktop();
+    see(&desk);
+    let desktop = sys.clone();
+    // Once the button is down the display ends before the drag does.
+    let limit = Where(move |_, _| {
+        let mut s = desktop.lock();
+        if !s.held().is_empty() {
+            s.desk.monitors = vec![(Rect::new(0, 0, 450, 900), 2.0, true)];
+        }
+        true
+    });
+    let step = drag(at(5, 5), at(500, 400));
+    let r = desk.act_within(&step, &limit).unwrap();
+    assert_eq!((r.effect, r.route.as_str()), (Effect::Failed, "input"));
+    assert!(r.detail.contains("500,400 is on no monitor"), "{r:?}");
+    let s = sys.lock();
+    assert!(s.held().is_empty());
+    assert_eq!(s.sent.last(), Some(&up(5, 5, MouseButton::Left)));
+}
+
+/// Under an app limit a step at a point is for the app of this window.
+#[test]
+fn the_window_at_a_point_is_the_front_most_one_that_shows() {
+    let there = |minimized: bool, x: i32| {
+        let (_, desk) = desktop_with(config(), |sys| {
+            let mut over = window(2, 8, "Over it", Rect::new(20, 20, 300, 200), false);
+            over.minimized = minimized;
+            sys.lock().windows.insert(0, over);
+        });
+        desk.window_at_point(x, 40).unwrap()
+    };
+    assert_eq!(there(false, 30), Some(2));
+    assert_eq!(there(true, 30), Some(1));
+    assert_eq!(there(false, 500), Some(1));
+    assert_eq!(there(false, 5000), None);
+}

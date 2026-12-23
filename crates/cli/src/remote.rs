@@ -79,6 +79,7 @@ fn run(
         "windows" => value(&desktop.windows()?),
         "owner_of" => value(&desktop.owner_of(arg(params, "window")?)),
         "front" => value(&desktop.front()),
+        "displays" => value(&desktop.displays()?),
         "see" => {
             let mut opts: deskhawk_core::SeeOptions = arg(params, "opts")?;
             opts.max = opts.max.clamp(1, SEE_MAX_CAP as usize);
@@ -166,6 +167,7 @@ mod client_side {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
+    use deskhawk_core::place::Display;
     use deskhawk_core::{
         Change, Desktop, ElementColors, Error, FindHit, LookTarget, MarkedLook, Query, Result,
         RunState, SeeOptions, Snapshot, Status, Step, StepResult, WaitResult, WaitUntil,
@@ -281,6 +283,10 @@ mod client_side {
 
         fn front(&self) -> Option<u64> {
             self.get(json!({ "op": "front" })).unwrap_or(None)
+        }
+
+        fn displays(&self) -> Result<Vec<Display>> {
+            self.get(json!({ "op": "displays" }))
         }
 
         fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
@@ -409,6 +415,52 @@ mod tests {
         let v = ask(&desktop, json!({ "op": "changes", "since": 0 }));
         assert_eq!(v["ok"]["seq"], 1);
         assert_eq!(v["ok"]["changes"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn monitors_and_window_steps_go_through_the_door() {
+        use deskhawk_core::place::{Arrange, Display};
+        let desktop = FakeDesktop::new();
+        let v = ask(&desktop, json!({ "op": "displays" }));
+        let displays: Vec<Display> = serde_json::from_value(v["ok"].clone()).expect("the monitors");
+        assert_eq!(Ok(displays), desktop.displays());
+        let v = ask(
+            &desktop,
+            json!({ "op": "look", "target": LookTarget::Display(2), "max_px": 64 }),
+        );
+        assert_eq!(v["ok"]["rect"]["x"], -2560);
+
+        // The command line's own checks are not on this way: the engine has
+        // to refuse what they would have.
+        let window = WindowSel::Focused;
+        let steps = vec![
+            Step::Arrange {
+                window: window.clone(),
+                to: Arrange::Resize { w: 0, h: 600 },
+            },
+            Step::Menu {
+                window: window.clone(),
+                path: vec!["File".into(); 6],
+            },
+            Step::Menu {
+                window: window.clone(),
+                path: vec!["File".into(), " ".into()],
+            },
+            Step::Arrange {
+                window,
+                to: Arrange::Resize { w: 700, h: 500 },
+            },
+        ];
+        let v = ask(
+            &desktop,
+            json!({ "op": "act", "steps": steps, "stop_on_error": false }),
+        );
+        let results: Vec<StepResult> =
+            serde_json::from_value(v["ok"].clone()).expect("step results");
+        let codes: Vec<_> = results.iter().map(|r| r.error).collect();
+        let invalid = Some(ErrorCode::Invalid);
+        assert_eq!(codes, [invalid, invalid, invalid, None]);
+        assert_eq!(results[3].effect, Effect::Confirmed);
     }
 
     #[test]

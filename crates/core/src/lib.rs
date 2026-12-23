@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
 
+pub mod closing;
+pub mod gate;
+pub mod menu;
+pub mod place;
+
 /// Most steps one `act` call may carry.
 pub const MAX_STEPS: usize = 32;
 /// Longest a single `wait` may block, so it fits every client's tool timeout.
@@ -493,6 +498,17 @@ pub enum Step {
     Expand { target: String, open: bool },
     /// Bring a window to the front.
     Focus { window: WindowSel },
+    /// Resize, move, maximize, minimize or restore a window.
+    Arrange {
+        window: WindowSel,
+        to: place::Arrange,
+    },
+    /// Open a path of a window's menu bar through the items' own actions and
+    /// press the last item of it.
+    Menu {
+        window: WindowSel,
+        path: Vec<String>,
+    },
     /// Open an app, file or URL through the shell's open verb. No arguments.
     Open { target: String },
     /// Sleep on the PC.
@@ -546,6 +562,7 @@ pub struct StepResult {
     pub step: String,
     pub effect: Effect,
     /// "pattern", "input", "clipboard", "shell", "wait" or "none".
+    /// "window" for a step that moves, sizes, hides or shows one.
     pub route: String,
     /// Reason or error text; empty on plain success.
     pub detail: String,
@@ -566,6 +583,8 @@ pub enum LookTarget {
     Region(Rect),
     /// The primary screen.
     Screen,
+    /// One monitor, by its number in [`Desktop::displays`].
+    Display(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -708,6 +727,14 @@ pub trait Bounds: Sync {
     fn program(&self, _app: &str) -> Result<()> {
         Err(Error::refused("nothing says that this program may start"))
     }
+    /// This window, by its id, must be one that may be used. A window step
+    /// and a menu step ask before everything they ask the system for. To look
+    /// a window up can take a while, so a menu step asks [`Bounds::program`]
+    /// for the app of its window once more right before it acts. Nothing is
+    /// allowed that does not say so.
+    fn window(&self, _id: u64) -> Result<()> {
+        Err(Error::refused("nothing says that this window may be used"))
+    }
 }
 
 /// No bounds: the whole desktop may be used.
@@ -721,6 +748,9 @@ impl Bounds for Anywhere {
         Ok(())
     }
     fn program(&self, _app: &str) -> Result<()> {
+        Ok(())
+    }
+    fn window(&self, _id: u64) -> Result<()> {
         Ok(())
     }
 }
@@ -745,6 +775,20 @@ pub trait Desktop: Send + Sync {
     /// window does or the backend cannot tell.
     fn front(&self) -> Option<u64> {
         None
+    }
+
+    /// The listed window that a click at this point of the screen goes to,
+    /// or into a menu of whose program it goes. `None` when no window is
+    /// there, or one that is not listed: a list can lack the windows of
+    /// programs that tell nothing of themselves.
+    fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        let there = |w: &&WindowInfo| !w.minimized && w.rect.contains(x, y);
+        Ok(self.windows()?.iter().find(there).map(|w| w.id))
+    }
+
+    /// The monitors there are now. Number 1 is the main one.
+    fn displays(&self) -> Result<Vec<place::Display>> {
+        Err(Error::unsupported("this backend cannot list the monitors"))
     }
 
     /// The elements of one window. `WindowSel::All` is invalid here.
@@ -1094,6 +1138,8 @@ mod tests {
         }
         assert!(Silent.program("notepad").is_err());
         assert!(Anywhere.program("notepad").is_ok());
+        assert!(Silent.window(1).is_err());
+        assert!(Anywhere.window(1).is_ok());
     }
 
     #[test]

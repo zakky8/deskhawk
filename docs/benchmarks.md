@@ -96,6 +96,38 @@ In tokens these are estimates, because no tokenizer was run: at four bytes a tok
 
 For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` visual tokens and lists a 1920×1080 image at 2,691 tokens on Claude 4.7 and later models ([source](https://platform.claude.com/docs/en/build-with-claude/vision), read 2026-12-20). Tools that work from screenshots often send a smaller image: by the same formula 1280×800 is `46 × 29` = 1,334 tokens. So the replies of each whole task above come to about what one screenshot costs: less than a full-HD one, and for the Calculator task about the same as a 1280×800 one. With the skill file counted (6,499 bytes, about 1,600 to 2,200 tokens, read once in a session), a session's first task comes to about as much as one such screenshot, or more. How many screenshots a screenshot-based agent would need for the same tasks was not measured, and no other tool was run, so none of this is a measured saving.
 
+## Linux, on a virtual machine
+
+These numbers come from another machine than the one at the top of this page, and not from `bench`. They were measured on 2026-12-23 and show what two parts of the Linux backend take.
+
+| | |
+|---|---|
+| CPU | 4 cores of an Intel Xeon at 2.10 GHz, as a virtual machine |
+| Memory | 15 GB |
+| System | Ubuntu 24.04.5, X11 on Xvfb 21.1.12 without a real screen, openbox 3.6.1 |
+| Build | Rust 1.95.0 |
+
+### Reading a window
+
+One read of a whole window, as the engine host prints it when `DESKHAWK_DEBUG` is set. "Before" is the program as it was before it worked out where the controls of a GTK 4 program are. Both builds read the same open window: two engine hosts of each took turns, with eight calls of `see` for each host, and the first read of each host is left out. That makes 13 or 14 reads for each number. Release profile, milliseconds.
+
+| Window | Elements | Before: median (min, max) | Now: median (min, max) |
+|---|---|---|---|
+| GNOME Text Editor 46.3, made with GTK 4.14.5 | 66 | 11.6 (9.7, 14.7) | 21.4 (17.2, 23.0) |
+| A large table, made with GTK 4.14.5 | 4,080 | 458.9 (423.5, 531.8) | 560.4 (510.5, 694.2) |
+| A small form, made with GTK 3.24.41 | 7 | 1.8 (1.3, 2.4) | 1.9 (1.2, 3.6) |
+
+### A menu in a slow program
+
+A small GTK 3 program takes the given time for every answer from the moment its first menu opens. `menu` was asked for an item two menus deep. It gave up in each run, pressed nothing, and said that the menu may still be open. The time is that of the whole step, as the reply gives it, with closing the menu and the last look at the window. Three runs each, debug build, seconds.
+
+| Time for each answer | Whole step |
+|---|---|
+| 150 ms | 8.5, 8.5, 8.6 |
+| 400 ms | 8.9, 8.9, 8.9 |
+| 700 ms | 11.6, 8.9, 11.6 |
+| 1,500 ms | 9.6, 9.6, 9.5 |
+
 ## What is not measured here
 
 - Any other tool. The token figures above compare DeskHawk's replies with the published cost of one image, not with a run of a screenshot-based agent.

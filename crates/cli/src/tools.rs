@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use deskhawk_core::ErrorCode;
 use deskhawk_core::{
     Change, ChangeKind, Desktop, Effect, Element, Error, LookTarget, Query, Rect, Scope,
     SeeOptions, StepResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
@@ -20,7 +21,7 @@ use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
 use crate::format::{
-    self, code_word, effect_word, plain, DETAIL_MAX, MAX_CHANGE_LINES, NAME_MAX, UNTRUSTED_HEADER,
+    self, code_word, effect_word, plain, MAX_CHANGE_LINES, NAME_MAX, UNTRUSTED_HEADER,
 };
 use crate::limit::{Allowed, Limited};
 use crate::steps::{self, ArgError};
@@ -125,8 +126,11 @@ pub fn definitions() -> Value {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": 32,
-                        "items": { "type": "object" },
-                        "description": "One action per step: {\"click\":\"e12\"} (or a point {\"x\":10,\"y\":20}; optional \"button\":\"right\" or \"middle\", \"count\":2, \"with\":\"ctrl+shift\"), {\"hover\":\"e12\"}, {\"drag\":\"e3\",\"to\":\"e9\"} (refs or points; optional \"via\":[up to 8 points], \"button\":\"right\"), {\"invoke\":\"e3\"}, {\"set\":\"e5\",\"text\":\"hello\"}, {\"type\":\"hello\",\"into\":\"e5\"} (into is optional), {\"key\":\"ctrl+s\"}, {\"hold\":\"space\",\"ms\":800} (10 to 10000), {\"scroll\":\"e9\",\"dy\":3} (wheel notches, positive is down; also \"dx\"), {\"toggle\":\"e4\",\"to\":true} (without to it flips), {\"select\":\"e7\"}, {\"expand\":\"e8\"}, {\"collapse\":\"e8\"}, {\"focus\":\"Save As\"} (a window title or id), {\"open\":\"notepad\"} (an app, file or URL, or a program's display name), {\"wait\":500} (ms), {\"wait_for\":{\"text\":\"Saved\"},\"timeout_ms\":5000} (a condition as in wait), {\"paste\":\"a long text\",\"into\":\"e5\"} (goes over the clipboard, whose content comes back; into is optional). In a call with a hold, a drag or a paste, the holds, drags (5 s each), pastes (9 s each) and waits may take 45 s together."
+                        "items": {
+                            "type": "object",
+                            "description": "Window and menu steps, for one window (a title or id): {\"move\":\"Notes\",\"x\":0,\"y\":0}, {\"resize\":\"Notes\",\"w\":800,\"h\":600}, {\"maximize\":\"Notes\"} (also minimize, restore), {\"menu\":\"Notes\",\"path\":[\"File\",\"Save As\"]} (items of its menu bar)."
+                        },
+                        "description": "One action per step: {\"click\":\"e12\"} (or a point {\"x\":10,\"y\":20}; optional \"button\":\"right\" or \"middle\", \"count\":2, \"with\":\"ctrl+shift\"), {\"hover\":\"e12\"}, {\"drag\":\"e3\",\"to\":\"e9\"} (refs or points; optional \"via\":[up to 8 points], \"button\":\"right\"), {\"invoke\":\"e3\"}, {\"set\":\"e5\",\"text\":\"hello\"}, {\"type\":\"hello\",\"into\":\"e5\"} (into is optional), {\"key\":\"ctrl+s\"}, {\"hold\":\"space\",\"ms\":800} (10 to 10000), {\"scroll\":\"e9\",\"dy\":3} (wheel notches, positive is down; also \"dx\"), {\"toggle\":\"e4\",\"to\":true} (without to it flips), {\"select\":\"e7\"}, {\"expand\":\"e8\"}, {\"collapse\":\"e8\"}, {\"focus\":\"Save As\"} (a window title or id), {\"open\":\"notepad\"} (an app, file or URL, or a program's display name), {\"wait\":500} (ms), {\"wait_for\":{\"text\":\"Saved\"},\"timeout_ms\":5000} (a condition as in wait), {\"paste\":\"a long text\",\"into\":\"e5\"} (goes over the clipboard, whose content comes back; into is optional). In a call with a hold, drag, paste, window or menu step, the holds, drags (5 s each), pastes (9 s each) and waits may take 45 s together; a window or menu step starts only in its first 20 s."
                     },
                     "stop_on_error": { "type": "boolean", "description": "Default true: skip the rest after a step fails or is refused." },
                     "since": since()
@@ -159,7 +163,7 @@ pub fn definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "description": "A ref, {\"window\":\"focused\"} (default; an id or title works too), {\"region\":{\"x\":0,\"y\":0,\"w\":400,\"h\":300}} or \"screen\"." },
+                    "target": { "description": "A ref, {\"window\":\"focused\"} (default; an id or title works too), {\"region\":{\"x\":0,\"y\":0,\"w\":400,\"h\":300}} or \"screen\". {\"screen\":2} is monitor 2; \"displays\" lists the monitors without a picture." },
                     "max_px": { "type": "integer", "minimum": LOOK_PX_MIN, "maximum": LOOK_PX_CAP, "description": "Longest side in pixels. Default 1024." },
                     "image": { "type": "boolean", "description": "false returns only the rectangle and the colours." }
                 },
@@ -376,7 +380,8 @@ fn step_json(r: &StepResult, filter: &Filter) -> Value {
         m.insert("error".into(), json!(code_word(code)));
     }
     if !r.detail.is_empty() {
-        m.insert("detail".into(), json!(plain(&r.detail, DETAIL_MAX)));
+        let max = format::detail_max(r);
+        m.insert("detail".into(), json!(plain(&r.detail, max)));
     }
     let (changes, hidden) = filter.split(&r.changes);
     insert_changes(&mut m, &changes, hidden);
@@ -875,10 +880,20 @@ impl Session {
     /// An error from the engine, together with the current changes, so the
     /// caller can correct itself in one step.
     fn failed(&mut self, since: Option<u64>, e: &Error) -> ToolReply {
+        self.failed_with(since, e, format::error_lines)
+    }
+
+    /// [`Session::failed`], with the error as `lines` writes it.
+    fn failed_with(
+        &mut self,
+        since: Option<u64>,
+        e: &Error,
+        lines: fn(&mut String, ErrorCode, &str),
+    ) -> ToolReply {
         let shown = self.show_changes(since);
         let mut prev = self.last_call_ms;
         let (mut text, mut data) = self.open(&shown, &mut prev);
-        format::error_lines(&mut text, e.code, &e.message);
+        lines(&mut text, e.code, &e.message);
         data.insert(
             "error".into(),
             json!({ "code": code_word(e.code), "message": plain(&e.message, 300) }),
@@ -1212,6 +1227,28 @@ impl Session {
         Ok(ToolReply::new(text, data, false))
     }
 
+    /// `look` at `"displays"`: where the monitors are, without a picture.
+    fn displays(&mut self) -> ToolReply {
+        let displays = match self.desktop.displays() {
+            Ok(displays) => displays,
+            Err(e) => return self.failed(None, &e),
+        };
+        let list: Vec<Value> = displays
+            .iter()
+            .map(|d| {
+                json!({
+                    "number": d.number,
+                    "rect": rect_json(&d.rect),
+                    "scale": format::scale(d.scale),
+                    "main": d.main,
+                })
+            })
+            .collect();
+        let mut data = Map::new();
+        data.insert("displays".into(), Value::Array(list));
+        ToolReply::new(format::displays_text(&displays), data, false)
+    }
+
     fn look(&mut self, a: &Map<String, Value>) -> Result<ToolReply, ArgError> {
         const EX: &str = r#"{"target":"e12","max_px":800}"#;
         steps::only_keys(a, "", "look", &["target", "max_px", "image"], EX)?;
@@ -1219,7 +1256,9 @@ impl Session {
             Some(v) => steps::boolean(v, "image", r#"{"target":"e12","image":false}"#)?,
             None => true,
         };
+        let displays = steps::opt(a, "target").is_some_and(|v| v == "displays");
         let target = match steps::opt(a, "target") {
+            Some(_) if displays => LookTarget::Screen,
             Some(v) => steps::look_target(v, "target")?,
             None => LookTarget::Window(WindowSel::Focused),
         };
@@ -1227,11 +1266,18 @@ impl Session {
             Some(v) => capped(v, "max_px", LOOK_PX_MIN, LOOK_PX_CAP, EX)?,
             None => LOOK_PX_DEFAULT,
         } as u32;
+        if displays {
+            return Ok(self.displays());
+        }
         let look = match self.desktop.look(&target, max_px) {
             Ok(look) if look.png.is_empty() => {
                 return Ok(self.failed(None, &Error::os("the engine returned no image")))
             }
             Ok(look) => look,
+            // The text names the monitors there are, so no hint is needed.
+            Err(e) if e.code == ErrorCode::NotFound && matches!(target, LookTarget::Display(_)) => {
+                return Ok(self.failed_with(None, &e, format::error_line))
+            }
             Err(e) => return Ok(self.failed(None, &e)),
         };
         let mut data = Map::new();
@@ -1308,6 +1354,7 @@ impl Session {
 mod tests {
     use super::*;
     use crate::fake::FakeDesktop;
+    use crate::format::DETAIL_MAX;
     use std::cell::Cell;
 
     fn session() -> Session {
@@ -1788,6 +1835,35 @@ window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 1
             "the instructions are {} bytes",
             INSTRUCTIONS.len()
         );
+    }
+
+    /// A caller behind the MCP door learns the forms from the list alone.
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn the_tool_list_shows_the_steps_for_a_window_and_they_are_taken() {
+        let defs = definitions();
+        let tool = |name: &str| {
+            let mut tools = defs.as_array().unwrap().iter();
+            let tool = tools.find(|t| t["name"] == name).unwrap();
+            tool["inputSchema"]["properties"].clone()
+        };
+        let forms = tool("act")["steps"]["items"]["description"].clone();
+        let forms = forms.as_str().unwrap();
+        let mut names = Vec::new();
+        for form in forms.split('{').skip(1) {
+            let form = format!("{{{}", form.split('}').next().unwrap()) + "}";
+            let step: Value = serde_json::from_str(&form).unwrap();
+            assert!(steps::step(&step, 0).is_ok(), "{form}");
+            names.extend(step.as_object().unwrap().keys().cloned());
+        }
+        for name in ["move", "resize", "maximize", "menu"] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+        assert!(forms.contains("(also minimize, restore)"));
+        let targets = tool("look")["target"]["description"].clone();
+        for form in ["{\"screen\":2}", "\"displays\""] {
+            assert!(targets.as_str().unwrap().contains(form), "{form}");
+        }
     }
 
     #[test]
@@ -2443,6 +2519,8 @@ hint: that control is gone; call see or find again for fresh refs"
         let cut = format!("{}…", "x".repeat(DETAIL_MAX));
         assert_eq!(step_json(&r, &all)["detail"], cut);
         assert!(format::step_line(1, &r).ends_with(&format!(": {cut}")));
+        r.route = "window".into();
+        assert_eq!(step_json(&r, &all)["detail"], r.detail);
     }
 
     // ------------------------------------------------------------ the limit

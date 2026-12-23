@@ -10,10 +10,15 @@
 //! accessibility routes (invoke, set, toggle, select, expand, scroll bar)
 //! keep working. One left click on a ref takes such a route there.
 
+mod menu;
+mod window;
+
 use std::sync::mpsc;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::gate::Gate;
+use deskhawk_core::place::{fits_in_call, on_a_monitor};
 use deskhawk_core::{
     Anywhere, Bounds, Change, ChangeKind, Effect, Element, Error, ErrorCode, MouseButton, Rect,
     Result, Step, StepResult, Target, WaitUntil, WindowSel, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
@@ -24,7 +29,8 @@ use deskhawk_scene::scene::RefState;
 use deskhawk_scene::set::SetCheck;
 
 use crate::engine::{lock, Engine, RefTarget};
-use crate::system::ElementOp;
+use crate::system::{ElementOp, Unsent};
+use crate::under::{self, Under, OWN_POPUP};
 use crate::Key;
 
 mod paste;
@@ -110,6 +116,19 @@ impl Stop {
             },
             _ => Stop::failed(route, e),
         }
+    }
+
+    /// Input that did not go out to its end. Once some of it is out the step
+    /// is not refused, which would say that it did not run.
+    /// The code must not say so either, and `Refused` would.
+    fn from_unsent(Unsent { mut why, partly }: Unsent) -> Stop {
+        if !partly {
+            return Stop::from_error("input", why);
+        }
+        if why.code == ErrorCode::Refused {
+            why.code = ErrorCode::Os;
+        }
+        Stop::failed("input", why)
     }
 
     /// A drag or a hold that ended early. With nothing pressed it is
@@ -291,6 +310,10 @@ pub(crate) fn echo(step: &Step, masked: bool) -> String {
             Some(r) => format!("paste {} into {}", shown(text, true), clip(r)),
             None => format!("paste {}", shown(text, true)),
         },
+        Step::Arrange { window, to } => to.echo(&selector(window)),
+        Step::Menu { window, path } => {
+            deskhawk_core::menu::echo(&selector(window), path, |name| shown(name, false))
+        }
     }
 }
 
@@ -341,6 +364,12 @@ fn concerns(touched: Option<u64>, change: &Change) -> bool {
 /// that read fails nothing is sent: whatever is at the earlier place now is
 /// not what the agent named. The step fails with the read's own code.
 fn place_after_front(r: &str, reread: Result<Rect>) -> std::result::Result<Rect, Stop> {
+    if let Err(e) = &reread {
+        // Its app was asked and has no answer, so there is nothing to aim at.
+        if e.code == ErrorCode::Refused {
+            return Err(Stop::from_error("none", cannot_aim(r, e.clone())));
+        }
+    }
     reread.map_err(|e| Stop {
         effect: Effect::Failed,
         code: e.code,
@@ -350,6 +379,11 @@ fn place_after_front(r: &str, reread: Result<Rect>) -> std::result::Result<Rect,
         ),
         route: "none",
     })
+}
+
+/// Why nothing is sent to an element, for the reply.
+fn cannot_aim(r: &str, e: Error) -> Error {
+    Error::new(e.code, format!("{r} cannot be aimed at: {}", e.message))
 }
 
 /// For a step aimed at a screen point: the window under the point just
@@ -422,18 +456,6 @@ impl End {
             End::Point(x, y) => format!("{x},{y}"),
         }
     }
-
-    /// Is `now`, the window at its place, still its `own` one?
-    fn still_in(&self, own: u64, now: u64) -> std::result::Result<(), Stop> {
-        match self {
-            End::Point(..) => same_window_at_point(own, now),
-            End::Control(_) if own == now => Ok(()),
-            End::Control(_) => Err(Stop::refused(
-                ErrorCode::Refused,
-                format!("another window covers {}", self.name()),
-            )),
-        }
-    }
 }
 
 // ------------------------------------------------------------------ engine
@@ -452,6 +474,16 @@ impl Engine {
     }
 
     pub fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.act_since(Instant::now(), steps, stop_on_error)
+    }
+
+    /// Run the steps of a call that began at `called`.
+    pub(crate) fn act_since(
+        &self,
+        called: Instant,
+        steps: &[Step],
+        stop_on_error: bool,
+    ) -> Vec<StepResult> {
         if steps.len() > MAX_STEPS {
             return steps
                 .iter()
@@ -491,6 +523,17 @@ impl Engine {
                     route: "none".to_string(),
                     detail: "an earlier step did not succeed".to_string(),
                     error: None,
+                    changes: Vec::new(),
+                    ms: 0.0,
+                }
+            } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
+                StepResult {
+                    index,
+                    step: echo(step, self.mask_without_asking(step)),
+                    effect: Effect::Refused,
+                    route: "none".to_string(),
+                    detail: e.message,
+                    error: Some(e.code),
                     changes: Vec::new(),
                     ms: 0.0,
                 }
@@ -627,6 +670,14 @@ impl Engine {
                 result.step = echo(step, true);
                 return self.paste(result, text, into.as_deref(), bounds);
             }
+            Step::Arrange { window, to } => {
+                result.step = echo(step, false);
+                return self.arrange_step(Instant::now(), window, to, bounds, result);
+            }
+            Step::Menu { window, path } => {
+                result.step = echo(step, false);
+                return self.menu_step(Instant::now(), window, path, bounds, result);
+            }
             _ => {}
         }
 
@@ -732,7 +783,7 @@ impl Engine {
     /// signals say, so that what the preparation changed is not counted as
     /// the effect of the input that follows.
     fn baseline_after_focus(&self, window: u64) {
-        if window == 0 {
+        if !self.exists(window) {
             return;
         }
         let _ = self.force_read(window);
@@ -794,8 +845,18 @@ impl Engine {
         self.still_allowed(asked, still)
     }
 
+    /// Input sent to a point that is on no monitor would land at the nearest
+    /// edge of one, on whatever is there.
+    fn on_a_monitor(&self, at: Point, r: Option<&str>) -> std::result::Result<(), Stop> {
+        self.sys
+            .displays()
+            .and_then(|list| on_a_monitor(&list, at, r))
+            .map_err(|e| Stop::from_error("input", e))
+    }
+
     /// Is the window at this point still the `checked` one, by a new list?
     fn still_at(&self, checked: u64, (x, y): Point) -> std::result::Result<(), Stop> {
+        self.on_a_monitor((x, y), None)?;
         let _ = self.windows(Duration::ZERO);
         same_window_at_point(checked, self.window_at(x, y))
     }
@@ -806,16 +867,83 @@ impl Engine {
         same_window_in_front(checked, self.foreground())
     }
 
+    /// The same for a step that names no window. The one in front can be in
+    /// no list, as a terminal is. Then the number that the window manager has
+    /// for it tells it from another one like that.
+    fn still_has_keys(&self, checked: u64, front: u32) -> std::result::Result<(), Stop> {
+        self.still_in_front(checked)?;
+        same_window_in_front(front.into(), self.sys.in_front().into())
+    }
+
+    /// Does the app say that this control is what is at the point, where it
+    /// has to be asked? It can take a while to answer, so this comes before
+    /// the look at the app limit.
+    fn reaches(&self, t: &RefTarget, (x, y): Point) -> std::result::Result<(), Stop> {
+        self.sys
+            .reaches(t.window, &t.handle, x, y)
+            .map_err(|e| Stop::from_error("input", cannot_aim(&t.element.r, e)))
+    }
+
     /// The same for a control: nothing lies over it at this point.
-    fn still_uncovered(&self, t: &RefTarget, (x, y): Point) -> std::result::Result<(), Stop> {
+    fn still_uncovered(&self, t: &RefTarget, at: Point) -> std::result::Result<(), Stop> {
+        self.on_a_monitor(at, Some(&t.element.r))?;
         let _ = self.windows(Duration::ZERO);
-        if self.window_at(x, y) == t.window {
-            return Ok(());
+        self.on_top(t, at)
+    }
+
+    /// Does a click at this point go to the window of this control, and to
+    /// no menu or other popup of the program that lies over the control?
+    ///
+    /// Only a popup that is a window of its own is seen. One that the program
+    /// draws inside its own window still gets the click. GTK 3 is known to do
+    /// that with popovers; it was not tried here.
+    fn on_top(&self, t: &RefTarget, (x, y): Point) -> std::result::Result<(), Stop> {
+        let r = &t.element.r;
+        match self.under(x, y) {
+            Ok(Under::Listed(window)) if window == t.window => Ok(()),
+            // It is counted for the window of the program that lies below it
+            // there, which need not be the one of the control.
+            Ok(Under::Popup { of, place }) if self.one_program(of, t.window) => {
+                if self.is_shown_by(r, place) {
+                    return Ok(());
+                }
+                let why = Error::refused(OWN_POPUP);
+                Err(Stop::from_error("input", cannot_aim(r, why)))
+            }
+            _ => Err(Stop::refused(
+                ErrorCode::Refused,
+                format!("another window covers {r}"),
+            )),
         }
-        Err(Stop::refused(
-            ErrorCode::Refused,
-            format!("another window covers {}", t.element.r),
-        ))
+    }
+
+    /// Are these two windows of one program?
+    fn one_program(&self, a: u64, b: u64) -> bool {
+        let program = |id| self.window_info(id).map(|w| w.pid).filter(|pid| *pid != 0);
+        a == b || program(a).is_some_and(|pid| program(b) == Some(pid))
+    }
+
+    /// Is the element of this ref in the popup at this place, by the last
+    /// read of its window?
+    fn is_shown_by(&self, r: &str, popup: Rect) -> bool {
+        let scene = lock(&self.scene);
+        let RefState::Live { window, number } = scene.refs.lookup(r) else {
+            return false;
+        };
+        let model = scene.models.get(&window);
+        model.is_some_and(|model| {
+            let at = model.index.get(&number);
+            at.is_some_and(|at| under::shows(popup, &model.elements, *at))
+        })
+    }
+
+    /// Is what is at this end of a drag still the window `own`, where the end
+    /// is a point, or still the control?
+    fn still_in(&self, end: &End, own: u64, at: Point) -> std::result::Result<(), Stop> {
+        match end {
+            End::Point(..) => same_window_at_point(own, self.window_at(at.0, at.1)),
+            End::Control(t) => self.on_top(t, at),
+        }
     }
 
     /// A button that is down before we press one is the person's, even when
@@ -852,15 +980,22 @@ impl Engine {
     }
 
     fn front(&self, window: u64) -> std::result::Result<(), Stop> {
+        self.front_once(window, &|| self.still_clear().map_err(Stop::into_error))
+    }
+
+    /// The same when `now` allows it. Looking for the window takes its time,
+    /// so that is asked last.
+    fn front_once(
+        &self,
+        window: u64,
+        now: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Stop> {
+        let failed = |e: Error| Stop::from_error("input", e);
         if !self.exists(window) {
-            return Err(Stop::from_error(
-                "input",
-                Error::not_found("the window closed"),
-            ));
+            return Err(failed(Error::not_found("the window closed")));
         }
-        self.sys
-            .activate(window)
-            .map_err(|e| Stop::from_error("input", e))
+        now().map_err(failed)?;
+        self.sys.activate(window).map_err(failed)
     }
 
     fn window_appeared_since(&self, seq0: u64) -> bool {
@@ -876,13 +1011,30 @@ impl Engine {
     /// own so a call the app holds on to cannot hold the caller. `Ok(true)`
     /// means the call was still running when the engine stopped waiting.
     fn pattern(&self, target: &RefTarget, op: ElementOp, seq0: u64) -> Result<bool> {
-        let (tx, rx) = mpsc::sync_channel::<Result<()>>(1);
         let sys = Arc::clone(&self.sys);
         let handle = target.handle.clone();
+        // This call is as good as out once its thread runs.
+        let gate = Gate::default();
+        gate.pass();
+        self.aside(&gate, seq0, &|| {}, move || sys.element_op(&handle, &op))
+    }
+
+    /// The same for any call that goes through `gate` right before it asks
+    /// the app to do something. One that has not got that far when the
+    /// engine stops waiting is called off, and that is a `Timeout`. While it
+    /// waits it does what `meanwhile` says, again and again.
+    fn aside(
+        &self,
+        gate: &Gate,
+        seq0: u64,
+        meanwhile: &dyn Fn(),
+        call: impl FnOnce() -> Result<()> + Send + 'static,
+    ) -> Result<bool> {
+        let (tx, rx) = mpsc::sync_channel::<Result<()>>(1);
         std::thread::Builder::new()
             .name("deskhawk-action".into())
             .spawn(move || {
-                let _ = tx.send(sys.element_op(&handle, &op));
+                let _ = tx.send(call());
             })
             .map_err(|e| Error::os(format!("cannot start an action thread: {e}")))?;
         let started = Instant::now();
@@ -894,13 +1046,20 @@ impl Engine {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
+            meanwhile();
             let waited = started.elapsed();
             if waited >= PATTERN_DEADLINE {
+                if gate.shut() {
+                    return Err(Error::timeout("the app did not answer in time"));
+                }
                 return Ok(true);
             }
             // Once a window has appeared, the call is most likely held up
             // by a modal dialog it opened; waiting longer gains nothing.
-            if waited >= Duration::from_millis(150) && self.window_appeared_since(seq0) {
+            if waited >= Duration::from_millis(150)
+                && gate.passed()
+                && self.window_appeared_since(seq0)
+            {
                 return Ok(true);
             }
         }
@@ -977,7 +1136,16 @@ impl Engine {
             ));
         }
         let at = rect.center();
-        self.still_uncovered(target, at)?;
+        self.reaches(target, at)?;
+        let free = self.still_uncovered(target, at);
+        if free.is_err() && target.element.rect.is_empty() {
+            // An item of an open list that did not show had no place when the
+            // window was last read, so it did not count as in that popup.
+            let _ = self.force_read(target.window);
+            self.still_uncovered(target, at)?;
+        } else {
+            free?;
+        }
         Ok(at)
     }
 
@@ -1010,9 +1178,7 @@ impl Engine {
         let beside = held::beside(at, |(x, y)| self.window_at(x, y) == window);
         self.mouse_allowed(bounds.points(&[beside, at]), still())?;
         let seq0 = self.timeline.seq();
-        self.sys
-            .hover(at, beside)
-            .map_err(|e| Stop::from_error("input", e))?;
+        self.sys.hover(at, beside).map_err(Stop::from_unsent)?;
 
         let most = HOVER_WAIT.min(Duration::from_millis(self.cfg.settle_deadline_ms));
         let until = Instant::now() + most;
@@ -1064,7 +1230,7 @@ impl Engine {
                     let read = self.sys.element_rect(t.window, &t.handle);
                     let rect = place_after_front(&t.element.r, read)?;
                     let (x, y) = rect.center();
-                    if rect.is_empty() || self.window_at(x, y) != t.window {
+                    if rect.is_empty() || self.on_top(t, (x, y)).is_err() {
                         break;
                     }
                     (x, y)
@@ -1110,13 +1276,15 @@ impl Engine {
         let _turn = self.clear_for_input()?;
         let (from, to) = self.aim_both(&start, &end)?;
         let way = Way::new(from, via, to).map_err(|e| Stop::from_error("input", e))?;
+        for at in via.iter().chain([&from, &to]) {
+            self.on_a_monitor(*at, None)?;
+        }
 
-        // Every later look is compared with these two, so they have to be
-        // the right ones: aiming takes a while, and in that time a window
-        // can come over a control that was free.
-        let (began, ends) = (window(from), window(to));
-        start.still_in(own[0], began)?;
-        end.still_in(own[1], ends)?;
+        // Aiming takes a while, and in that time a window can come over a
+        // control that was free.
+        self.still_in(&start, own[0], from)?;
+        self.still_in(&end, own[1], to)?;
+        let [began, ends] = own;
         self.baseline_after_focus(began);
         if ends != began {
             self.baseline(ends);
@@ -1128,17 +1296,26 @@ impl Engine {
         let there = self
             .windows(Duration::ZERO)
             .map_err(|e| Stop::from_error("input", e))?;
-        same_window_at_point(began, window(from))?;
-        same_window_at_point(ends, window(to))?;
-        let begins = || self.still_at(began, from).map_err(Stop::into_error);
+        self.still_in(&start, began, from)?;
+        self.still_in(&end, ends, to)?;
+        let begins = || {
+            let still = match &start {
+                End::Point(..) => self.still_at(began, from),
+                End::Control(t) => self.still_uncovered(t, from),
+            };
+            still.map_err(Stop::into_error)
+        };
         let there: Vec<u64> = there.iter().map(|w| w.id).collect();
         let program = |window: u64| self.window_info(window).map_or(0, |w| w.pid);
         let mine = program(began);
         let lands = || {
+            self.on_a_monitor(to, None).map_err(Stop::into_error)?;
             let _ = self.windows(Duration::ZERO);
             let on = window(to);
             let own = mine != 0 && program(on) == mine;
-            if held::may_land(on, began, ends, &there, own) {
+            // A control in a popup that lies over another window.
+            let control = || matches!(&end, End::Control(t) if self.on_top(t, to).is_ok());
+            if held::may_land(on, began, ends, &there, own) || control() {
                 Ok(())
             } else {
                 Err(Error::refused("another window came over its end"))
@@ -1154,7 +1331,7 @@ impl Engine {
             })?;
         Ok(Ran {
             also: (began != ends && began != 0).then_some(began),
-            ..self.input_ran((ends != 0).then_some(ends), seq0, began == 0)
+            ..self.input_ran((ends != 0).then_some(ends), seq0, !self.exists(began))
         })
     }
 
@@ -1232,6 +1409,7 @@ impl Engine {
                 let at = self.aim(&target)?;
                 let window = target.window;
                 self.baseline_after_focus(window);
+                self.reaches(&target, at)?;
                 self.mouse_allowed(
                     held::may_click(bounds, at, &with),
                     self.still_uncovered(&target, at),
@@ -1239,7 +1417,7 @@ impl Engine {
                 let seq0 = self.timeline.seq();
                 self.sys
                     .click(at, *button, *count, &with)
-                    .map_err(input_error)?;
+                    .map_err(Stop::from_unsent)?;
                 Ok(self.input_ran(Some(window), seq0, false))
             }
             Step::Click {
@@ -1265,7 +1443,7 @@ impl Engine {
                 let seq0 = self.timeline.seq();
                 self.sys
                     .click((*x, *y), *button, *count, &with)
-                    .map_err(input_error)?;
+                    .map_err(Stop::from_unsent)?;
                 Ok(self.input_ran((window != 0).then_some(window), seq0, false))
             }
 
@@ -1277,6 +1455,7 @@ impl Engine {
                 let _turn = self.clear_for_input()?;
                 let at = self.aim(&target)?;
                 self.baseline_after_focus(target.window);
+                self.reaches(&target, at)?;
                 let still = || self.still_uncovered(&target, at);
                 self.hover_at(at, target.window, bounds, &still)
             }
@@ -1306,12 +1485,13 @@ impl Engine {
                 let (x, y) = self.aim(&target)?;
                 let window = target.window;
                 self.baseline_after_focus(window);
+                self.reaches(&target, (x, y))?;
                 self.mouse_allowed(
                     bounds.points(&[(x, y)]),
                     self.still_uncovered(&target, (x, y)),
                 )?;
                 let seq0 = self.timeline.seq();
-                self.sys.scroll(x, y, *dx, *dy).map_err(input_error)?;
+                self.sys.scroll(x, y, *dx, *dy).map_err(Stop::from_unsent)?;
                 Ok(self.input_ran(Some(window), seq0, false))
             }
             Step::Scroll {
@@ -1325,7 +1505,9 @@ impl Engine {
                 self.baseline(window);
                 self.mouse_allowed(bounds.points(&[(*x, *y)]), self.still_at(window, (*x, *y)))?;
                 let seq0 = self.timeline.seq();
-                self.sys.scroll(*x, *y, *dx, *dy).map_err(input_error)?;
+                self.sys
+                    .scroll(*x, *y, *dx, *dy)
+                    .map_err(Stop::from_unsent)?;
                 Ok(self.input_ran((window != 0).then_some(window), seq0, false))
             }
 
@@ -1352,7 +1534,7 @@ impl Engine {
                 self.baseline_after_focus(window);
                 self.still_allowed(bounds.keyboard(), self.still_in_front(window))?;
                 let seq0 = self.timeline.seq();
-                self.sys.type_text(text).map_err(input_error)?;
+                self.sys.type_text(text).map_err(Stop::from_unsent)?;
                 Ok(self.input_ran(Some(window), seq0, *masked))
             }
             Step::Type { text, into: None } => {
@@ -1360,6 +1542,7 @@ impl Engine {
                 // for one that comes to the front while the step reads or
                 // waits.
                 let window = self.foreground();
+                let front = self.sys.in_front();
                 *masked = self.focus_is_password();
                 self.need_input()?;
                 let _turn = self.clear_for_input()?;
@@ -1367,9 +1550,9 @@ impl Engine {
                 // The focus may have moved to a password field while the
                 // engine waited for the person; read it again before the keys.
                 *masked = mask_typed(*masked, self.focus_is_password());
-                self.still_allowed(bounds.keyboard(), self.still_in_front(window))?;
+                self.still_allowed(bounds.keyboard(), self.still_has_keys(window, front))?;
                 let seq0 = self.timeline.seq();
-                self.sys.type_text(text).map_err(input_error)?;
+                self.sys.type_text(text).map_err(Stop::from_unsent)?;
                 Ok(self.input_ran((window != 0).then_some(window), seq0, *masked))
             }
             Step::Key { chord } => {
@@ -1377,13 +1560,14 @@ impl Engine {
                 let parsed = keys::parse_chord(chord).map_err(input_error)?;
                 self.need_input()?;
                 let window = self.foreground();
+                let front = self.sys.in_front();
                 let _turn = self.clear_for_input()?;
                 self.baseline(window);
                 // What a key does in a password field does not show.
                 let blind = self.focus_is_password();
-                self.still_allowed(bounds.keyboard(), self.still_in_front(window))?;
+                self.still_allowed(bounds.keyboard(), self.still_has_keys(window, front))?;
                 let seq0 = self.timeline.seq();
-                self.sys.press(&parsed).map_err(input_error)?;
+                self.sys.press(&parsed).map_err(Stop::from_unsent)?;
                 Ok(self.input_ran((window != 0).then_some(window), seq0, blind))
             }
             Step::Hold { chord, ms } => {
@@ -1391,12 +1575,16 @@ impl Engine {
                 let time = held::hold_time(*ms).map_err(input_error)?;
                 self.need_input()?;
                 let window = self.foreground();
+                let front = self.sys.in_front();
                 let _turn = self.clear_for_input()?;
                 self.baseline(window);
                 let blind = self.focus_is_password();
                 let seq0 = self.timeline.seq();
                 let clear = || self.still_clear().map_err(Stop::into_error);
-                let begins = || self.still_in_front(window).map_err(Stop::into_error);
+                let begins = || {
+                    let still = self.still_has_keys(window, front);
+                    still.map_err(Stop::into_error)
+                };
                 self.sys
                     .hold(&keys, time, &clear, bounds, &begins)
                     .map_err(|cut| {
@@ -1445,6 +1633,10 @@ impl Engine {
             Step::Paste { .. } => Err(Stop::refused(
                 ErrorCode::Invalid,
                 "a paste is handled before this point",
+            )),
+            Step::Arrange { .. } | Step::Menu { .. } => Err(Stop::refused(
+                ErrorCode::Invalid,
+                "window and menu steps are handled before this point",
             )),
         }
     }

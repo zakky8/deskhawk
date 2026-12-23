@@ -5,9 +5,11 @@
 //! one. Then the engine waits for the scene to settle and reports what
 //! changed.
 
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::gate::Gate;
+use deskhawk_core::place::fits_in_call;
 use deskhawk_core::{
     Anywhere, Bounds, Change, ChangeKind, Effect, Element, Error, ErrorCode, MouseButton, Rect,
     Result, Step, StepResult, Target, WaitUntil, WindowSel, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
@@ -23,12 +25,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::engine::{lock, Engine, RefTarget};
+use crate::pool::Pending;
 use crate::surface::{self, Spot};
 use crate::uia;
 use crate::winlist;
 
+mod menu;
 mod paste;
 mod programs;
+mod window;
 
 /// A pattern call gets this long. An invoke that opens a modal dialog does
 /// not return until the dialog closes, so a call that runs out of time is
@@ -314,6 +319,10 @@ pub(crate) fn echo(step: &Step, masked: bool) -> String {
             Some(r) => format!("paste {} into {}", shown(text, true), clip(r)),
             None => format!("paste {}", shown(text, true)),
         },
+        Step::Arrange { window, to } => to.echo(&selector(window)),
+        Step::Menu { window, path } => {
+            deskhawk_core::menu::echo(&selector(window), path, |name| shown(name, false))
+        }
     }
 }
 
@@ -349,8 +358,9 @@ fn has_action(target: &RefTarget, action: &str) -> bool {
 // ------------------------------------------------------------ window focus
 
 /// Restore a window if it is minimized and make it the foreground window.
-/// Runs on a pool worker so a hung app cannot block the caller.
-fn bring_to_front(id: u64) -> Result<()> {
+/// Runs on a pool worker so a hung app cannot block the caller. `now` is
+/// asked before each request goes out: each of them is waited for.
+fn bring_to_front(id: u64, now: &dyn Fn() -> Result<()>) -> Result<()> {
     let hwnd = winlist::hwnd_of(id);
     if !winlist::exists(id) {
         return Err(Error::not_found("the window closed"));
@@ -373,6 +383,7 @@ fn bring_to_front(id: u64) -> Result<()> {
     };
 
     if winlist::is_minimized(id) {
+        now()?;
         // SAFETY: asks the window to restore itself without waiting for it.
         unsafe {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
@@ -385,6 +396,7 @@ fn bring_to_front(id: u64) -> Result<()> {
     if in_front() {
         return Ok(());
     }
+    now()?;
     // SAFETY: a plain request; the system may decline it.
     unsafe {
         let _ = SetForegroundWindow(hwnd);
@@ -392,12 +404,13 @@ fn bring_to_front(id: u64) -> Result<()> {
     if wait_front(150) {
         return Ok(());
     }
+    now()?;
     // The system only lets the foreground thread hand the foreground on.
     // Sharing input state with that thread for a moment makes this thread
     // count as it. Nothing is typed or clicked.
     // SAFETY: attach and detach are paired; the message peek only makes
     // sure this thread has a message queue, which attaching needs.
-    unsafe {
+    let go = unsafe {
         let front = winlist::foreground();
         let front_thread = if front != 0 {
             winlist::thread_of(winlist::hwnd_of(front))
@@ -407,18 +420,21 @@ fn bring_to_front(id: u64) -> Result<()> {
         let me = GetCurrentThreadId();
         let mut msg = MSG::default();
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-        if front_thread != 0
+        let attached = front_thread != 0
             && front_thread != me
-            && AttachThreadInput(me, front_thread, true).as_bool()
-        {
-            let _ = BringWindowToTop(hwnd);
-            let _ = SetForegroundWindow(hwnd);
-            let _ = AttachThreadInput(me, front_thread, false);
-        } else {
-            let _ = BringWindowToTop(hwnd);
+            && AttachThreadInput(me, front_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        // That one waited for the app, so this is asked once more.
+        let go = now();
+        if go.is_ok() {
             let _ = SetForegroundWindow(hwnd);
         }
-    }
+        if attached {
+            let _ = AttachThreadInput(me, front_thread, false);
+        }
+        go
+    };
+    go?;
     if wait_front(400) {
         Ok(())
     } else {
@@ -669,6 +685,7 @@ impl Engine {
     }
 
     pub fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        let called = Instant::now();
         if steps.len() > MAX_STEPS {
             return steps
                 .iter()
@@ -708,6 +725,17 @@ impl Engine {
                     route: "none".to_string(),
                     detail: "an earlier step did not succeed".to_string(),
                     error: None,
+                    changes: Vec::new(),
+                    ms: 0.0,
+                }
+            } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
+                StepResult {
+                    index,
+                    step: echo(step, self.mask_without_asking(step)),
+                    effect: Effect::Refused,
+                    route: "none".to_string(),
+                    detail: e.message,
+                    error: Some(e.code),
                     changes: Vec::new(),
                     ms: 0.0,
                 }
@@ -845,6 +873,14 @@ impl Engine {
             Step::Paste { text, into } => {
                 result.step = echo(step, true);
                 return self.paste(result, text, into.as_deref(), bounds);
+            }
+            Step::Arrange { window, to } => {
+                result.step = echo(step, false);
+                return self.arrange_step(Instant::now(), window, to, bounds, result);
+            }
+            Step::Menu { window, path } => {
+                result.step = echo(step, false);
+                return self.menu_step(Instant::now(), window, path, bounds, result);
             }
             _ => {}
         }
@@ -1072,9 +1108,82 @@ impl Engine {
     }
 
     fn front(&self, window: u64) -> std::result::Result<(), Stop> {
-        self.pool
-            .run(Duration::from_millis(1500), move |_| bring_to_front(window))
-            .map_err(|e| Stop::from_error("input", e))
+        self.front_once(window, self.last_look(), &|| {})
+    }
+
+    /// The same when `look` allows it, which is asked before each request.
+    /// While this waits it does what `meanwhile` says, again and again.
+    fn front_once(
+        &self,
+        window: u64,
+        look: impl Fn() -> Result<()> + Send + 'static,
+        meanwhile: &dyn Fn(),
+    ) -> std::result::Result<(), Stop> {
+        self.front_by(move |now| bring_to_front(window, now), look, meanwhile)
+    }
+
+    /// The same, where `bring` does it. It asks the question it is given
+    /// right before each request.
+    fn front_by(
+        &self,
+        bring: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<()> + Send + 'static,
+        look: impl Fn() -> Result<()> + Send + 'static,
+        meanwhile: &dyn Fn(),
+    ) -> std::result::Result<(), Stop> {
+        let wait = Duration::from_millis(1500);
+        let until = Instant::now() + wait;
+        // A request goes out right after a look that allows it.
+        let asked = Arc::new(Gate::default());
+        let asks = Arc::clone(&asked);
+        // After that time nobody waits for it, and the reply is out.
+        let now = move || {
+            if Instant::now() >= until {
+                return Err(Error::timeout("nobody waits for this any more"));
+            }
+            look()?;
+            asks.pass();
+            Ok(())
+        };
+        let late = || {
+            Error::timeout(
+                "the program did not answer within 1500 ms; its window may still come to the front when it does",
+            )
+        };
+        let sent = Arc::clone(&asked);
+        let pending = self.pool.begin(None, move |_| {
+            bring(&now)?;
+            // A window that was asked takes its time to come. A person who
+            // goes on, or a stop, ends the step also when it is there by now.
+            match sent.passed() {
+                true => now(),
+                false => Ok(()),
+            }
+        });
+        let done = loop {
+            match pending.wait(Duration::from_millis(15)) {
+                Some(done) => break done.flatten(),
+                None if Instant::now() >= until => {
+                    pending.abandon();
+                    break Err(late());
+                }
+                None => meanwhile(),
+            }
+        };
+        done.map_err(|e| {
+            // Not the one of a `look` that says that its time is up.
+            let e = match e.code {
+                ErrorCode::Timeout if Instant::now() >= until => late(),
+                _ => e,
+            };
+            if !asked.passed() {
+                return Stop::from_error("input", e);
+            }
+            // The step did not leave everything as it was.
+            let mut stop = Stop::failed("input", e);
+            stop.detail
+                .push_str("; by then the window had been asked to come to the front");
+            stop
+        })
     }
 
     fn window_appeared_since(&self, seq0: u64) -> bool {
@@ -1101,20 +1210,44 @@ impl Engine {
                 PatternOp::Scroll(dx, dy) => uia::scroll(&element.0, dx, dy),
             }
         });
+        // This call is as good as out once a worker has it.
+        let gate = Gate::default();
+        gate.pass();
+        self.await_action(pending, &gate, seq0, &|| {})
+    }
+
+    /// Wait for a call that goes through `gate` right before it asks the app
+    /// to do something. One that has not got that far when the engine stops
+    /// waiting is called off, and that is a `Timeout`. While it waits it does
+    /// what `meanwhile` says, again and again.
+    fn await_action(
+        &self,
+        pending: Pending<Result<()>>,
+        gate: &Gate,
+        seq0: u64,
+        meanwhile: &dyn Fn(),
+    ) -> Result<bool> {
         let started = Instant::now();
         loop {
             match pending.wait(Duration::from_millis(15)) {
                 Some(Ok(done)) => return done.map(|_| false),
                 Some(Err(e)) => return Err(e),
-                None => {}
+                None => meanwhile(),
             }
             let waited = started.elapsed();
             if waited >= PATTERN_DEADLINE {
+                if gate.shut() {
+                    pending.abandon();
+                    return Err(Error::timeout("the app did not answer in time"));
+                }
                 return Ok(true);
             }
             // Once a window has appeared, the call is most likely held up
             // by a modal dialog it opened; waiting longer gains nothing.
-            if waited >= Duration::from_millis(150) && self.window_appeared_since(seq0) {
+            if waited >= Duration::from_millis(150)
+                && gate.passed()
+                && self.window_appeared_since(seq0)
+            {
                 return Ok(true);
             }
         }
@@ -1919,6 +2052,10 @@ impl Engine {
                 ErrorCode::Invalid,
                 "a paste is handled before this point",
             )),
+            Step::Arrange { .. } | Step::Menu { .. } => Err(Stop::refused(
+                ErrorCode::Invalid,
+                "window and menu steps are handled before this point",
+            )),
         }
     }
 
@@ -2598,6 +2735,60 @@ mod tests {
             (r.effect, r.error),
             (Effect::Refused, Some(ErrorCode::Stopped))
         );
+    }
+
+    #[test]
+    fn a_window_that_was_asked_to_the_front_when_the_step_ended_is_told_of() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let engine = Engine::bare();
+        // The look with this number says no. When none does, the system does
+        // not let the window come.
+        let ends = |no_at: usize, code: ErrorCode| {
+            let looks = AtomicUsize::new(1);
+            let look = move || match looks.fetch_add(1, Ordering::SeqCst) {
+                at if at == no_at => Err(Error::new(code, "no more")),
+                _ => Ok(()),
+            };
+            let bring = |now: &dyn Fn() -> Result<()>| {
+                now()?;
+                now()?;
+                Err(Error::refused("it stays behind"))
+            };
+            let stop = engine.front_by(bring, look, &|| {}).unwrap_err();
+            (stop.effect, stop.code, stop.route, stop.detail)
+        };
+        let asked = |why| format!("{why}; by then the window had been asked to come to the front");
+        for code in [ErrorCode::Paused, ErrorCode::Stopped, ErrorCode::OutOfScope] {
+            let before = (Effect::Refused, code, "none", "no more".to_string());
+            assert_eq!(ends(1, code), before);
+            let after = (Effect::Failed, code, "input", asked("no more"));
+            assert_eq!(ends(2, code), after);
+        }
+        let declined = (
+            Effect::Failed,
+            ErrorCode::Refused,
+            "input",
+            asked("it stays behind"),
+        );
+        assert_eq!(ends(3, ErrorCode::Paused), declined);
+        let comes = |now: &dyn Fn() -> Result<()>| now();
+        assert!(engine.front_by(comes, || Ok(()), &|| {}).is_ok());
+        // It came, but not before the step had ended.
+        let looks = AtomicUsize::new(1);
+        let look = move || match looks.fetch_add(1, Ordering::SeqCst) {
+            1 => Ok(()),
+            _ => Err(Error::new(ErrorCode::Stopped, "no more")),
+        };
+        let stop = engine.front_by(comes, look, &|| {}).unwrap_err();
+        assert_eq!(
+            (stop.effect, stop.code),
+            (Effect::Failed, ErrorCode::Stopped)
+        );
+        assert_eq!(stop.detail, asked("no more"));
+        // It was in front already, so nothing went out to it.
+        let there = |_: &dyn Fn() -> Result<()>| Ok(());
+        let no = || Err(Error::new(ErrorCode::Stopped, "no more"));
+        assert!(engine.front_by(there, no, &|| {}).is_ok());
     }
 
     #[test]

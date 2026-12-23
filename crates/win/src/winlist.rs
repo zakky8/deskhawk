@@ -386,6 +386,27 @@ pub(crate) fn list_windows() -> Vec<WindowInfo> {
         .collect()
 }
 
+/// Is a window visible, and not hidden by the compositor?
+pub(crate) fn is_shown(id: u64) -> bool {
+    let hwnd = hwnd_of(id);
+    // SAFETY: IsWindowVisible accepts any handle value.
+    exists(id) && unsafe { IsWindowVisible(hwnd) }.as_bool() && !is_cloaked(hwnd)
+}
+
+/// What the app of a window shows besides the windows that are listed: its
+/// open menus, when they have a window of their own, its tips and the like.
+/// The process that holds the frames of all packaged apps is not one of
+/// them: what it shows can be another app's.
+pub(crate) fn menu_windows(id: u64) -> Vec<u64> {
+    let app = hosted_pid(hwnd_of(id)).unwrap_or_else(|| pid_of(hwnd_of(id)));
+    let of_the_app = |hwnd: HWND| pid_of(hwnd) == app || root_owner_of(hwnd) == id;
+    top_level()
+        .into_iter()
+        .filter(|h| id_of(*h) != id && is_shown(id_of(*h)) && of_the_app(*h) && !passes_filter(*h))
+        .map(id_of)
+        .collect()
+}
+
 /// Handles of the windows that pass the filter, front to back.
 pub(crate) fn list_handles() -> Vec<u64> {
     top_level()

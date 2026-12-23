@@ -1,6 +1,7 @@
 //! Reading a window's accessibility tree, and the accessibility actions.
 //!
-//! Not run on macOS.
+//! Run on macOS in CI only: reading the system Calculator, and `invoke` on
+//! its buttons.
 //!
 //! One element costs up to three messages to its app: one bulk read of
 //! everything except the value, the value only where `roles::wants_value`
@@ -18,7 +19,7 @@ use objc2_core_foundation::{CFNumber, CFType};
 use super::ax::{self, AxEl, Slot};
 use crate::axnames as n;
 use crate::roles::{self, AxFacts, AxValue};
-use crate::sys::{Handle, PatternOp, ReadOut};
+use crate::sys::{Handle, Keys, PatternOp, ReadOut};
 use crate::windows::{self, AxWindow};
 
 /// The most elements one read keeps.
@@ -64,30 +65,60 @@ pub(crate) fn mac(handle: &Handle) -> Result<&MacHandle> {
         .ok_or_else(|| Error::os("not an element of this desktop"))
 }
 
+/// What a window is described by.
+const WINDOW: [&str; 4] = [n::TITLE, n::POSITION, n::SIZE, n::MINIMIZED];
+
 /// What the app says about its windows: the elements and, beside each, its
 /// rectangle, title and whether it is minimized.
 pub(crate) fn app_windows(pid: u32) -> std::result::Result<(Vec<AxEl>, Vec<AxWindow>), AXError> {
     let found = AxEl::app(pid).children(n::WINDOWS)?;
-    let wanted = ax::names(&[n::TITLE, n::POSITION, n::SIZE, n::MINIMIZED]);
+    let wanted = ax::names(&WINDOW);
     let mut els = Vec::with_capacity(found.len());
     let mut described = Vec::with_capacity(found.len());
     for el in found {
         let Ok(slots) = el.attrs(&wanted) else {
             continue;
         };
-        let get = |i: usize| slots.get(i).and_then(Slot::value);
-        described.push(AxWindow {
-            title: get(0).and_then(ax::as_string).unwrap_or_default(),
-            rect: ax::rect_from(get(1).and_then(ax::as_point), get(2).and_then(ax::as_size)),
-            minimized: get(3).and_then(ax::as_bool).unwrap_or(false),
-        });
+        described.push(describe(&slots));
         els.push(el);
     }
     Ok((els, described))
 }
 
-/// The accessibility element of a listed window, when its app has one.
-pub(crate) fn window_element(info: &WindowInfo) -> Result<Option<AxEl>> {
+fn describe(slots: &[Slot]) -> AxWindow {
+    let get = |i: usize| slots.get(i).and_then(Slot::value);
+    AxWindow {
+        title: get(0).and_then(ax::as_string).unwrap_or_default(),
+        rect: ax::rect_from(get(1).and_then(ax::as_point), get(2).and_then(ax::as_size)),
+        minimized: get(3).and_then(ax::as_bool).unwrap_or(false),
+    }
+}
+
+/// The same for a step that changes one of them. It is an error when the app
+/// does not answer for each in time: another could pass for the one left out.
+pub(crate) fn every_window(
+    pid: u32,
+    deadline: Duration,
+) -> std::result::Result<(Vec<AxEl>, Vec<AxWindow>), AXError> {
+    let until = Instant::now() + deadline;
+    let found = AxEl::app(pid).children(n::WINDOWS)?;
+    let wanted = ax::names(&WINDOW);
+    let mut described = Vec::with_capacity(found.len());
+    for el in &found {
+        if Instant::now() >= until {
+            return Err(AXError::CannotComplete);
+        }
+        described.push(describe(&ax::answered(el.attrs(&wanted)?)?));
+    }
+    Ok((found, described))
+}
+
+/// The accessibility element of a listed window, when its app has one:
+/// `held` when a step holds on to it.
+fn window_element(info: &WindowInfo, held: Option<&Handle>) -> Result<Option<AxEl>> {
+    if let Some(held) = held {
+        return Ok(Some(mac(held)?.el.clone()));
+    }
     let (mut els, described) = match app_windows(info.pid) {
         Ok(found) => found,
         // An app that does not speak the accessibility API has no tree; that is not an error.
@@ -176,15 +207,20 @@ fn frame_only(info: &WindowInfo, started: Instant) -> ReadOut {
         nodes: vec![node],
         handles: vec![handle(AxEl::app(info.pid), n::R_WINDOW)],
         truncated: false,
+        late: false,
         ms: started.elapsed().as_secs_f64() * 1000.0,
     }
 }
 
 /// Read the whole tree of a window, in document order.
-pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadOut> {
+pub(crate) fn read_window(
+    info: &WindowInfo,
+    held: Option<&Handle>,
+    deadline: Duration,
+) -> Result<ReadOut> {
     let started = Instant::now();
     let until = started + deadline;
-    let Some(root) = window_element(info)? else {
+    let Some(root) = window_element(info, held)? else {
         return Ok(frame_only(info, started));
     };
     let wanted = ax::names(&BULK);
@@ -192,6 +228,7 @@ pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadO
     let mut nodes: Vec<RawNode> = Vec::new();
     let mut handles: Vec<Handle> = Vec::new();
     let mut truncated = false;
+    let mut late = false;
     let mut silent = 0u32;
     let mut window_rect = info.rect;
     // Depth first, children pushed last to first, so nodes come out in document order.
@@ -205,6 +242,7 @@ pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadO
         let slots = match el.attrs(&wanted) {
             Ok(slots) => {
                 silent = 0;
+                late |= slots.iter().any(Slot::is_late);
                 slots
             }
             Err(e) if depth == 0 => return Err(ax::error_for(e, "reading the window")),
@@ -212,6 +250,7 @@ pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadO
                 // An element that went away while the tree was read is left
                 // out. An app that stopped answering ends the read.
                 if e == AXError::CannotComplete {
+                    late = true;
                     silent += 1;
                     if silent >= MAX_SILENT {
                         truncated = true;
@@ -226,8 +265,9 @@ pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadO
             window_rect = f.rect;
         }
         if roles::wants_value(&f.role, &f.subrole, f.subrole_known) {
-            if let Ok(v) = el.attr(n::VALUE) {
-                f.value = value_of(&v);
+            match el.attr(n::VALUE) {
+                Ok(v) => f.value = value_of(&v),
+                Err(e) => late |= e == AXError::CannotComplete,
             }
         }
         if roles::wants_actions(&f.role) {
@@ -251,6 +291,7 @@ pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadO
         nodes,
         handles,
         truncated,
+        late,
         ms: started.elapsed().as_secs_f64() * 1000.0,
     })
 }
@@ -259,7 +300,7 @@ pub(crate) fn read_window(info: &WindowInfo, deadline: Duration) -> Result<ReadO
 
 /// `Ok(false)`: done. `Ok(true)`: the app had not answered when the call
 /// gave up, which is what a press that opens a menu or a modal dialog does.
-fn done(e: AXError, doing: &str) -> Result<bool> {
+pub(super) fn done(e: AXError, doing: &str) -> Result<bool> {
     if e == AXError::Success {
         Ok(false)
     } else if e == AXError::CannotComplete {
@@ -390,15 +431,48 @@ pub(crate) fn covered(handle: &Handle, x: i32, y: i32) -> Option<bool> {
 }
 
 /// Does the app say this window takes its key presses?
-pub(crate) fn key_window(info: &WindowInfo) -> Option<bool> {
-    let keyed = AxEl::app(info.pid).element(n::FOCUSED_WINDOW).ok()?;
-    let ours = window_element(info).ok()??;
-    if keyed.same(&ours) {
-        return Some(true);
+pub(crate) fn key_window(info: &WindowInfo, held: Option<&Handle>) -> Keys {
+    let keyed = match AxEl::app(info.pid).element(n::FOCUSED_WINDOW) {
+        Ok(keyed) => keyed,
+        Err(e) if e == AXError::NoValue || e == AXError::AttributeUnsupported => {
+            return Keys::Untold
+        }
+        Err(_) => return Keys::Unsure,
+    };
+    let ours = window_element(info, held).ok().flatten();
+    Keys::to_named(ours.map(|ours| keyed.same(&ours)), || {
+        keyed.string(n::SUBROLE)
+    })
+}
+
+/// Does the app say that a sheet of this window takes its key presses? A
+/// sheet hangs from its window, or from another sheet, as the one for a new
+/// folder does from the one that saves. `None` when a question got no answer.
+pub(crate) fn keys_to_a_sheet(info: &WindowInfo, held: Option<&Handle>) -> Option<bool> {
+    const SHEETS: usize = 4;
+    // "There is none" is an answer; every other error is not.
+    let no =
+        |e: AXError| (e == AXError::NoValue || e == AXError::AttributeUnsupported).then_some(false);
+    let mut at = match AxEl::app(info.pid).element(n::FOCUSED_WINDOW) {
+        Ok(keyed) => keyed,
+        Err(e) => return no(e),
+    };
+    let ours = window_element(info, held).ok().flatten()?;
+    for _ in 0..SHEETS {
+        match at.attr(n::ROLE) {
+            Ok(role) if ax::as_string(&role).as_deref() == Some(n::R_SHEET) => {}
+            Ok(_) => return Some(false),
+            Err(e) => return no(e),
+        }
+        at = match at.element(n::PARENT) {
+            Ok(parent) => parent,
+            Err(e) => return no(e),
+        };
+        if at.same(&ours) {
+            return Some(true);
+        }
     }
-    // Another ordinary window has the keys: a clear no. A sheet, a dialog
-    // or a panel may belong to this window, and then the app cannot say.
-    (keyed.string(n::SUBROLE).as_deref() == Some(n::S_STANDARD_WINDOW)).then_some(false)
+    Some(false)
 }
 
 /// Where the element is now. An element that gives no position or size has
@@ -475,7 +549,8 @@ const LOOK: f32 = 0.3;
 /// The same for the question whether it answers at all.
 const ANSWER: f32 = 0.1;
 
-/// All text of a field.
+/// All text of a field. Another thread that asks the same element meanwhile
+/// has the shorter time as well, see `ax::AxEl`.
 pub(crate) fn field_text(handle: &Handle) -> Option<String> {
     let el = &mac(handle).ok()?.el;
     el.set_timeout(LOOK);
@@ -501,16 +576,26 @@ pub(crate) fn focused_app_pid() -> Option<u32> {
 }
 
 /// Restore a window if it is minimized, raise it, and bring its app forward.
-/// Returns whether the accessibility API took the request.
-pub(crate) fn raise(info: &WindowInfo) -> Result<bool> {
-    let window = window_element(info)?;
+/// `now` is asked before each request goes out: to find the window can take
+/// its time, and so can each answer. Returns whether the accessibility API
+/// took the request.
+pub(crate) fn raise(
+    info: &WindowInfo,
+    held: Option<&Handle>,
+    now: &dyn Fn() -> Result<()>,
+) -> Result<bool> {
+    let window = window_element(info, held)?;
     if let Some(window) = &window {
         if window.boolean(n::MINIMIZED) == Some(true) {
+            now()?;
             let _ = window.set_bool(n::MINIMIZED, false);
         }
+        now()?;
         let _ = window.perform(n::A_RAISE);
+        now()?;
         let _ = window.set_bool(n::MAIN, true);
     }
+    now()?;
     let app = AxEl::app(info.pid);
     Ok(app.set_bool(n::FRONTMOST, true) == AXError::Success && window.is_some())
 }

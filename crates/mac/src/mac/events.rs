@@ -1,7 +1,8 @@
 //! Notifications: accessibility observers on the apps whose windows are
 //! tracked, and the workspace's own notifications about apps.
 //!
-//! Not run on macOS.
+//! Whether the notifications arrive on a Mac has not been checked
+//! (TESTING.md, step 7).
 //!
 //! Both only say "look again". An accessibility notification marks the
 //! app's tracked windows dirty and, for window-level ones, asks for a look

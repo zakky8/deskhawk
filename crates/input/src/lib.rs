@@ -75,6 +75,15 @@ pub fn ensure_dpi_aware() {
     send::ensure_dpi_aware();
 }
 
+/// `Refused` while a mouse button is down: before DeskHawk presses one it is
+/// the person's, even when they hold it still.
+pub fn no_button_down() -> Result<()> {
+    #[cfg(windows)]
+    return send::no_button_down();
+    #[cfg(not(windows))]
+    unsupported("no_button_down")
+}
+
 /// Move the pointer. Fails with `Invalid` when the point is on no screen,
 /// with `Refused` while a mouse button is down, as every function here that
 /// moves it, and with `Os` when the pointer does not arrive (something else

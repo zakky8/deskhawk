@@ -9,6 +9,7 @@ use deskhawk_core::{Rect, Result};
 use deskhawk_scene::scene::RawNode;
 
 use crate::roles::{self, Extra, Facts, Ifaces, TextUse, STATE_MANAGES_DESCENDANTS};
+use crate::roles::{ROLE_MENU, STATE_EXPANDED, STATE_SELECTED};
 use crate::system::Handle;
 
 /// A read stops here and is marked truncated.
@@ -205,6 +206,7 @@ pub fn cache_rows(bus: &str, entries: Vec<CacheEntry>) -> HashMap<String, Row> {
         let children = match e.children {
             Some(list) if list.is_empty() => Kids::None,
             Some(list) => Kids::Known(list),
+            None if e.count < 0 && open_menu(e.role, e.states) => Kids::Ask,
             None if e.count <= 0 => Kids::None,
             None => match by_parent.remove(&e.object.path) {
                 Some(mut kids) => {
@@ -234,6 +236,33 @@ pub fn cache_rows(bus: &str, entries: Vec<CacheEntry>) -> HashMap<String, Row> {
         );
     }
     rows
+}
+
+/// Does this app leave its menus out of its cache, their items uncounted?
+/// GTK 3 does: it says -1 for each.
+pub fn menus_uncounted(entries: &[CacheEntry]) -> bool {
+    let uncounted = |e: &CacheEntry| e.role == ROLE_MENU && e.count < 0 && e.children.is_none();
+    entries.iter().any(uncounted)
+}
+
+/// Is this the item of a menu that shows? In such an app only its items are
+/// asked for: those of closed menus are not on screen, there can be hundreds
+/// of them, and each is a few calls.
+pub fn open_menu(role: u32, states: u64) -> bool {
+    role == ROLE_MENU && states & (STATE_SELECTED | STATE_EXPANDED) != 0
+}
+
+/// The same for an object that its app was asked for on its own, `app` being
+/// the one with uncounted menus if there is one. A window can hold a part of
+/// another program, a page for example, and what that says of its own menus
+/// has another meaning.
+pub fn kids_of(object: &Handle, app: Option<&str>, role: u32, states: u64) -> Kids {
+    let closed = role == ROLE_MENU && !open_menu(role, states);
+    if closed && app == Some(object.bus.as_str()) {
+        Kids::None
+    } else {
+        Kids::Ask
+    }
 }
 
 /// The facts of every walked object.
@@ -289,9 +318,25 @@ pub fn plan_reads(walked: &[Walked], facts: &[Facts]) -> Vec<Need> {
         .collect()
 }
 
+/// Which objects are part of a menu that opens over the window and past its
+/// edges: all that hang below a menu or below an item of one.
+fn in_a_menu(walked: &[Walked]) -> Vec<bool> {
+    let mut out: Vec<bool> = Vec::with_capacity(walked.len());
+    for w in walked {
+        let inside = w.parent.is_some_and(|p| {
+            out.get(p).is_some_and(|inside| *inside)
+                || walked
+                    .get(p)
+                    .is_some_and(|p| roles::is_menu_part(p.row.role))
+        });
+        out.push(inside);
+    }
+    out
+}
+
 /// Turn the walk and what was read beside it into raw nodes. The first
 /// object is the window itself; its shifted rectangle is what "inside the
-/// window" is measured against.
+/// window" is measured against. A menu is not: it reaches past the window.
 pub fn build_nodes(
     walked: &[Walked],
     facts: &[Facts],
@@ -311,6 +356,7 @@ pub fn build_nodes(
             )
         });
     let none = Extra::default();
+    let in_a_menu = in_a_menu(walked);
     walked
         .iter()
         .zip(facts)
@@ -318,7 +364,7 @@ pub fn build_nodes(
         .map(|(i, (w, f))| {
             let extra = extras.get(i).unwrap_or(&none);
             // The window is measured against nothing.
-            let within = if i == 0 { None } else { frame };
+            let within = if i == 0 || in_a_menu[i] { None } else { frame };
             roles::raw_node(
                 &w.handle.bus,
                 &w.handle.path,
@@ -465,6 +511,47 @@ mod tests {
             Kids::Known(vec![Handle::new(":1.5", "/z"), Handle::new(":1.5", "/y")])
         );
         assert_eq!(rows["/z"].children, Kids::None);
+    }
+
+    #[test]
+    fn a_menu_whose_items_are_not_counted_is_asked_while_it_shows() {
+        let menu = |path: &str, states: u64| CacheEntry {
+            role: ROLE_MENU,
+            states: LIVE | states,
+            ..entry(path, "/bar", 0, -1)
+        };
+        let entries = vec![
+            menu("/closed", 0),
+            menu("/open", STATE_SELECTED),
+            menu("/expanded", STATE_EXPANDED),
+            // Not a menu: a list that does not count its rows stays unread.
+            CacheEntry {
+                states: LIVE | STATE_SELECTED,
+                ..entry("/list", "/w", 0, -1)
+            },
+        ];
+        assert!(menus_uncounted(&entries));
+        let rows = cache_rows(":1.5", entries);
+        assert_eq!(rows["/closed"].children, Kids::None);
+        assert_eq!(rows["/open"].children, Kids::Ask);
+        assert_eq!(rows["/expanded"].children, Kids::Ask);
+        assert_eq!(rows["/list"].children, Kids::None);
+        // An app that counts them, and one that tells of nothing else.
+        let counted = CacheEntry {
+            count: 3,
+            ..menu("/menu", 0)
+        };
+        assert!(!menus_uncounted(&[counted]));
+        assert!(!menus_uncounted(&[entry("/list", "/w", 0, -1)]));
+        // The same for one that is not in the cache, in that app alone.
+        let (own, page) = (Handle::new(":1.5", "/m"), Handle::new(":1.9", "/m"));
+        let app = Some(":1.5");
+        assert_eq!(kids_of(&own, app, ROLE_MENU, LIVE), Kids::None);
+        let open = LIVE | STATE_SELECTED;
+        assert_eq!(kids_of(&own, app, ROLE_MENU, open), Kids::Ask);
+        assert_eq!(kids_of(&own, app, ROLE_PANEL, LIVE), Kids::Ask);
+        assert_eq!(kids_of(&own, None, ROLE_MENU, LIVE), Kids::Ask);
+        assert_eq!(kids_of(&page, app, ROLE_MENU, LIVE), Kids::Ask);
     }
 
     #[test]
@@ -700,5 +787,51 @@ mod tests {
             deskhawk_scene::scene::role_name(nodes[1].control_type),
             "list"
         );
+    }
+
+    /// A window that is smaller than its menus: they open past its edges.
+    #[test]
+    fn what_is_in_a_menu_counts_wherever_it_lies() {
+        // GTK hangs the items below the item in the bar, Qt puts the menu
+        // itself between the two.
+        for popup in [false, true] {
+            let mut f = Fake::default();
+            f.add("win", ROLE_FRAME, &["bar", "button"]);
+            f.add("bar", ROLE_MENU_BAR, &["file", "help"]);
+            let below: &[&str] = if popup { &["menu"] } else { &["print", "more"] };
+            let role = if popup { ROLE_MENU_ITEM } else { ROLE_MENU };
+            f.add("file", role, below);
+            f.add("menu", ROLE_POPUP_MENU, &["print", "more"]);
+            f.add("print", ROLE_MENU_ITEM, &["label"]);
+            f.add("label", ROLE_LABEL, &[]);
+            f.add("more", ROLE_MENU_ITEM, &[]);
+            f.add("help", ROLE_MENU_ITEM, &[]);
+            f.add("button", ROLE_BUTTON, &[]);
+            f.rows.get_mut(&h("more")).unwrap().states = STATE_ENABLED | STATE_SENSITIVE;
+            let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+            let rects = |name: &str| match name {
+                "win" => Rect::new(100, 100, 360, 62),
+                "bar" | "file" => Rect::new(100, 120, 40, 20),
+                "help" => Rect::new(900, 120, 40, 20),
+                // Below the window, and the button is scrolled out there.
+                _ => Rect::new(100, 200, 80, 20),
+            };
+            let extras: Vec<Extra> = walked
+                .iter()
+                .map(|w| Extra {
+                    rect: Some(rects(&w.row.name)),
+                    ..Default::default()
+                })
+                .collect();
+            let nodes = build_nodes(&walked, &all_facts(&walked), &extras, (0, 0));
+            let hidden: Vec<&str> = nodes
+                .iter()
+                .filter(|n| n.offscreen)
+                .map(|n| n.name.as_str())
+                .collect();
+            // An item that is not showing stays hidden, and so does one of
+            // the bar itself that is past the edge.
+            assert_eq!(hidden, ["more", "help", "button"], "popup {popup}");
+        }
     }
 }

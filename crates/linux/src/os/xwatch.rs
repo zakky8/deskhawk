@@ -2,7 +2,10 @@
 //! person's input, holds the stop key and notices when the window manager
 //! changes its list of windows.
 //!
-//! Not run on Linux. Sources, read 2026-12-18: the XInput 2 protocol (raw
+//! Run on 2026-12-22 and 2026-12-23 on a virtual display, with the mouse and
+//! the stop key of an X server around it: see TESTING.md, section 12.
+//!
+//! Sources, read 2026-12-18: the XInput 2 protocol (raw
 //! events are delivered to clients that selected them on the root window;
 //! since version 2.1 they arrive whatever grabs are in force and carry
 //! `sourceid`, the device that really made the event), the X server's
@@ -119,11 +122,26 @@ fn watch_input(conn: &RustConnection, root: u32) -> Option<HashSet<u16>> {
     Some(xtest)
 }
 
+/// The stop key: the code of its key and the modifiers that go with it.
+#[derive(Clone, Copy)]
+struct StopKey {
+    code: u8,
+    modifiers: u16,
+}
+
+impl StopKey {
+    /// Is it this key that went down, `held` being the modifiers that are?
+    fn is(self, code: u32, held: impl FnOnce() -> Option<u16>) -> bool {
+        code == u32::from(self.code)
+            && held().is_some_and(|held| held & self.modifiers == self.modifiers)
+    }
+}
+
 /// Take the stop key: a passive grab on the root window, once for every
-/// state of Caps Lock and Num Lock. Returns the key's code, or `None` when
+/// state of Caps Lock and Num Lock. Returns the key, or `None` when
 /// the layout has no such key or another program already holds it; nothing
 /// stays grabbed then.
-fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Option<u8> {
+fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Option<StopKey> {
     let setup = conn.setup();
     let (min, max) = (setup.min_keycode, setup.max_keycode);
     let mapping = conn
@@ -192,14 +210,17 @@ fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Option<u8> {
         let _ = conn.flush();
         return None;
     }
-    Some(code)
+    Some(StopKey {
+        code,
+        modifiers: base,
+    })
 }
 
 struct State {
     root: u32,
     wake_window: u32,
     list_atoms: [u32; 3],
-    stop_code: Option<u8>,
+    stop_key: Option<StopKey>,
     /// The XTEST devices, when input is watched.
     xtest: Option<HashSet<u16>>,
 }
@@ -232,10 +253,21 @@ fn run(conn: RustConnection, hub: Arc<Hub>, mut state: State, done: mpsc::Sender
             {
                 hub.windows_dirty()
             }
-            Event::KeyPress(k) if Some(k.detail) == state.stop_code => {
+            Event::KeyPress(k) if state.stop_key.is_some_and(|key| key.code == k.detail) => {
                 hub.guard.stop(STOP_KEY_REASON)
             }
-            Event::XinputRawKeyPress(e) => state.input(&hub, e.sourceid, Some((e.detail, true))),
+            Event::XinputRawKeyPress(e) => {
+                // While an open menu holds the keyboard, the grab of the
+                // stop key gets nothing. This event comes all the same.
+                let held = || {
+                    let pointer = conn.query_pointer(state.root).ok()?.reply().ok()?;
+                    Some(u16::from(pointer.mask))
+                };
+                if state.stop_key.is_some_and(|key| key.is(e.detail, held)) {
+                    hub.guard.stop(STOP_KEY_REASON);
+                }
+                state.input(&hub, e.sourceid, Some((e.detail, true)));
+            }
             Event::XinputRawKeyRelease(e) => state.input(&hub, e.sourceid, Some((e.detail, false))),
             Event::XinputRawButtonPress(e)
             | Event::XinputRawButtonRelease(e)
@@ -298,10 +330,10 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
     } else {
         None
     };
-    let stop_code = hot.and_then(|hot| grab_stop_key(&conn, root, &hot));
+    let stop_key = hot.and_then(|hot| grab_stop_key(&conn, root, &hot));
     conn.flush().map_err(x_error)?;
 
-    let (guard, stop_key) = (xtest.is_some(), stop_code.is_some());
+    let (guard, stops) = (xtest.is_some(), stop_key.is_some());
     let state = State {
         root,
         wake_window,
@@ -310,7 +342,7 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
             atoms.client_list_stacking,
             atoms.active_window,
         ],
-        stop_code,
+        stop_key,
         xtest,
     };
     let (tx, rx) = mpsc::channel();
@@ -318,11 +350,32 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
         .name("deskhawk-x11-watch".into())
         .spawn(move || run(conn, hub, state, tx))
         .map_err(|_| deskhawk_core::Error::os("the X11 watch thread could not be started"))?;
-    crate::debug(|| format!("x11 watch: input seen {guard}, stop key held {stop_key}"));
+    crate::debug(|| format!("x11 watch: input seen {guard}, stop key held {stops}"));
     Ok(Watch {
         guard,
-        stop_key,
+        stop_key: stops,
         wake_window,
         done: Mutex::new(Some(rx)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stop_key_is_its_key_with_all_of_its_modifiers() {
+        let modifiers = CONTROL | MOD1 | SHIFT;
+        let key = StopKey {
+            code: 53,
+            modifiers,
+        };
+        assert!(key.is(53, || Some(modifiers)));
+        // Caps Lock and Num Lock do not matter.
+        assert!(key.is(53, || Some(modifiers | LOCK | (1 << 4))));
+        assert!(!key.is(53, || Some(CONTROL | SHIFT)));
+        assert!(!key.is(53, || None));
+        // Another key: the server is not even asked.
+        assert!(!key.is(54, || panic!("asked for the modifiers")));
+    }
 }

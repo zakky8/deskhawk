@@ -22,7 +22,7 @@ Some tests send real mouse and keyboard input to a small test window. They are m
 cargo test --workspace -- --ignored --test-threads=1
 ```
 
-Run them on a desktop you are not using for anything else at that moment.
+Run them on a desktop you are not using for anything else at that moment. Those in `crates/win/tests/desktop.rs` need a part of the title of a Notepad window in `DESKHAWK_TEST_WINDOW` and fail without it; with `--no-fail-fast` before the first `--` the others run all the same.
 
 On macOS and Linux, build and test as the `TESTING.md` of that backend says.
 

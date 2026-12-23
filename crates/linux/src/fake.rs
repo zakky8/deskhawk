@@ -4,12 +4,16 @@
 //! checked without a Linux desktop: everything above the `System` trait is
 //! the same code that runs over AT-SPI and X11.
 
+mod clicks;
+mod desk;
+
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use deskhawk_core::place::{Arrange, Display, Place};
 use deskhawk_core::{
     Bounds, ChangeKind, Desktop, Effect, Error, ErrorCode, LookTarget, MouseButton, Program, Query,
     Rect, Result, RunState, Scope, SeeOptions, Step, StepResult, Target, WaitUntil, WindowInfo,
@@ -22,8 +26,11 @@ use deskhawk_scene::paste::{Clipboard, Lent};
 use deskhawk_scene::scene::RawNode;
 
 use crate::engine::Hub;
+use crate::plan::{self, Ev, KeyState, Unit};
 use crate::roles;
-use crate::system::{Caps, ElementOp, Handle, ReadOut, System, WindowEvent};
+use crate::system::MenuOp;
+use crate::system::{Caps, ElementOp, Handle, ReadOut, Sent, System, WindowEvent};
+use crate::under::Under;
 use crate::{Key, LinuxConfig, LinuxDesktop};
 
 const BUS: &str = ":1.1";
@@ -69,6 +76,8 @@ struct State {
     /// A window that comes up when the engine asks where an element is, and
     /// how many times from now it asks until then.
     up_at_place: Option<(usize, WindowInfo)>,
+    /// The next plan of input does not go on before this event of it.
+    ends_before: Option<(usize, Error)>,
     /// A mouse button is down before the engine presses one.
     button_before: bool,
     /// The path of the element with the keyboard focus, when that is known.
@@ -84,6 +93,7 @@ struct State {
     meanwhile: Option<Meanwhile>,
     programs: Vec<Program>,
     keeps_clipboard: bool,
+    desk: desk::Desk,
 }
 
 /// What can happen while a step has a key or a button down.
@@ -216,6 +226,17 @@ impl Fake {
         Ok(())
     }
 
+    /// Go through a plan as the X side does. It ends before the event that
+    /// the test has named, for the reason it gave.
+    fn go_through(&self, plan: &[Ev], unit: Unit) -> Sent {
+        let end = self.state().ends_before.take();
+        let now = |n: usize| match &end {
+            Some((at, why)) if n == *at => Err(why.clone()),
+            _ => Ok(()),
+        };
+        plan::send(plan, unit, &now, &|_| Ok(()))
+    }
+
     /// What was sent, less the window that was brought to the front.
     fn sent(&self) -> Vec<String> {
         let s = self.state();
@@ -344,14 +365,22 @@ impl System for Fake {
     }
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>> {
-        let s = self.state();
-        match &s.list_error {
+        self.answered();
+        let mut s = self.state();
+        s.arrive();
+        let list = match &s.list_error {
             Some(e) => Err(e.clone()),
-            None => Ok(s.windows.clone()),
-        }
+            None => Ok(s.desk.silent.as_ref().unwrap_or(&s.windows).clone()),
+        };
+        drop(s);
+        self.moment(desk::When::Listed);
+        list
     }
 
     fn read_window(&self, id: u64, _deadline: Duration) -> Result<ReadOut> {
+        let takes = self.state().desk.read_takes;
+        std::thread::sleep(takes);
+        self.answered();
         let mut s = self.state();
         s.reads += 1;
         if std::mem::take(&mut s.person_at_read) {
@@ -371,12 +400,12 @@ impl System for Fake {
             .iter()
             .map(|p| Handle::new(BUS, p.as_str()))
             .collect();
-        Ok(ReadOut {
+        Ok(s.desk.told(ReadOut {
             nodes: nodes.clone(),
             handles,
-            truncated: false,
+            truncated: s.desk.cut,
             ms: 1.0,
-        })
+        }))
     }
 
     fn element_op(&self, handle: &Handle, op: &ElementOp) -> Result<()> {
@@ -396,6 +425,7 @@ impl System for Fake {
     }
 
     fn element_rect(&self, window: u64, handle: &Handle) -> Result<Rect> {
+        self.answered();
         let mut s = self.state();
         match s.up_at_place.take() {
             Some((1, info)) => {
@@ -405,6 +435,9 @@ impl System for Fake {
             Some((n, info)) => s.up_at_place = Some((n - 1, info)),
             None => {}
         }
+        if s.desk.unplaced.contains(&handle.path) {
+            return Err(Error::refused("nobody tells where it is"));
+        }
         let at = s
             .paths
             .get(&window)
@@ -413,14 +446,21 @@ impl System for Fake {
         Ok(s.trees[&window][at].rect)
     }
 
+    fn reaches(&self, _window: u64, handle: &Handle, _x: i32, _y: i32) -> Result<()> {
+        self.answered();
+        self.says_it_is_there(handle)
+    }
+
     fn focus_is_password(&self) -> Option<bool> {
         self.up_at_question();
+        self.answered();
         self.state().focus_password
     }
 
     fn activate(&self, id: u64) -> Result<()> {
         let mut s = self.state();
-        if !s.caps.input {
+        // The window manager does it, without XTEST.
+        if !s.caps.look {
             return Err(Error::unsupported(
                 "bringing a window to the front needs X11; the portal route is not built",
             ));
@@ -431,6 +471,7 @@ impl System for Fake {
         }
         // The list goes from front to back.
         s.windows.sort_by_key(|w| w.id != id);
+        s.come_back(id);
         drop(s);
         self.hub.windows_dirty();
         Ok(())
@@ -440,17 +481,26 @@ impl System for Fake {
         crate::session::no_input_reason(crate::session::SessionKind::Wayland).to_string()
     }
 
-    fn click(&self, (x, y): Point, button: MouseButton, count: u8, with: &[Key]) -> Result<()> {
-        held::with_modifiers(&FakeBoard(self), with, &RealTime::new(), || {
-            self.input(format!("click {x},{y} {button:?} x{count}"))
+    fn under(&self, x: i32, y: i32, list: &[WindowInfo]) -> Result<Under> {
+        self.answered();
+        self.what_is_at(x, y, list)
+    }
+
+    fn click(&self, (x, y): Point, button: MouseButton, count: u8, with: &[Key]) -> Sent {
+        let plan = plan::click_plan(x, y, button, count)?;
+        plan::click_with(&FakeBoard(self), with, || {
+            self.go_through(&plan, Unit::Clicks)?;
+            Ok(self.input(format!("click {x},{y} {button:?} x{count}"))?)
         })
     }
 
-    fn hover(&self, at: Point, beside: Point) -> Result<()> {
+    fn hover(&self, at: Point, beside: Point) -> Sent {
+        self.go_through(&plan::hover_plan(at, beside)?, Unit::Moves)?;
         self.input(format!(
             "hover {},{} from {},{}",
             at.0, at.1, beside.0, beside.1
-        ))
+        ))?;
+        Ok(())
     }
 
     fn button_down(&self) -> Result<bool> {
@@ -483,21 +533,30 @@ impl System for Fake {
         held::hold(&FakeBoard(self), keys, time, &clock, clear, bounds, begins)
     }
 
-    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Result<()> {
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32) -> Sent {
+        self.go_through(&plan::scroll_plan(x, y, dx, dy)?, Unit::Notches)?;
         self.state()
             .inputs
             .push(format!("scroll {x},{y} {dx},{dy}"));
         Ok(())
     }
 
-    fn type_text(&self, text: &str) -> Result<()> {
+    fn type_text(&self, text: &str) -> Sent {
+        let plan = plan::text_plan(text, &plan::tests::us_keymap(), KeyState::default());
+        if let Ok(plan) = plan {
+            self.go_through(&plan, Unit::Characters)?;
+        }
         self.state()
             .inputs
             .push(format!("type {} chars", text.chars().count()));
         Ok(())
     }
 
-    fn press(&self, keys: &[Key]) -> Result<()> {
+    fn press(&self, keys: &[Key]) -> Sent {
+        let plan = plan::chord_plan(keys, &plan::tests::us_keymap(), KeyState::default());
+        if let Ok(plan) = plan {
+            self.go_through(&plan, Unit::Keys)?;
+        }
         self.state()
             .inputs
             .push(format!("press {} keys", keys.len()));
@@ -524,6 +583,70 @@ impl System for Fake {
 
     fn capture(&self, rect: Rect) -> Result<Vec<u8>> {
         Ok([0x20, 0x40, 0x80].repeat(rect.w as usize * rect.h as usize))
+    }
+
+    fn no_desk(&self) -> Option<crate::session::SessionKind> {
+        self.without_desk()
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.answered();
+        self.monitors()
+    }
+
+    fn place_is_a_guess(&self, id: u64) -> bool {
+        self.state().desk.guessed.contains(&id)
+    }
+
+    fn place(&self, id: u64) -> Result<Place> {
+        self.place_of(id)
+    }
+
+    fn arrange(&self, id: u64, to: &Arrange) -> Result<()> {
+        self.rearrange(id, to)
+    }
+
+    fn on_other_desktop(&self, id: u64) -> bool {
+        self.state().desk.elsewhere.contains(&id)
+    }
+
+    fn in_front(&self) -> u32 {
+        let mut s = self.state();
+        s.desk.looks += 1;
+        s.desk.front
+    }
+
+    fn is_silent(&self, _id: u64) -> bool {
+        self.state().desk.silent.is_some()
+    }
+
+    fn opens_menu(&self, item: &Handle) -> Result<bool> {
+        self.is_submenu(item)
+    }
+
+    fn shortcuts(&self, item: &Handle) -> Result<String> {
+        self.keys_of(item)
+    }
+
+    fn menu_op(&self, item: &Handle, op: MenuOp, now: &dyn Fn() -> Result<()>) -> Result<()> {
+        self.run_item(item, op, now)
+    }
+
+    fn pressed_by_key(&self, _item: &Handle) -> Result<bool> {
+        self.moment(desk::When::HowPressed);
+        Ok(self.state().desk.by_key)
+    }
+
+    fn choose(&self, item: &Handle, now: &dyn Fn() -> Result<()>) -> Result<()> {
+        self.choose_item(item, now)
+    }
+
+    fn menu_key(&self, keys: &[Key], now: &dyn Fn() -> Result<()>) -> Result<()> {
+        self.key_in_menu(keys, now)
+    }
+
+    fn is_checked(&self, item: &Handle, name: &str) -> Result<bool> {
+        self.state().is_checked(&item.path, name)
     }
 
     fn open(&self, target: &str) -> Result<()> {

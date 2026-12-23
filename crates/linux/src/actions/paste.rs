@@ -58,7 +58,7 @@ impl App for Editor<'_> {
     fn press(&self) -> Result<()> {
         let keys = keys::parse_chord(PASTE_CHORD)?;
         self.seq0.set(self.engine.timeline.seq());
-        self.engine.sys.press(&keys)
+        self.engine.sys.press(&keys).map_err(|e| e.why)
     }
 
     fn text(&self) -> Option<String> {

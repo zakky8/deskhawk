@@ -1,9 +1,10 @@
 //! The accessibility client API (`AXUIElement`) behind a small safe surface.
 //!
-//! Not run on macOS. Every call here sends one message to the app that owns
-//! the element and waits for the answer at most the global messaging
-//! timeout, which `MacSys::start` sets on the system-wide element. That is
-//! what keeps a frozen app from blocking a read.
+//! Run on macOS in CI only, for what `see` and `invoke` ask of an app that
+//! answers. Every call here sends one message to the app that owns the
+//! element and waits for the answer at most the global messaging timeout,
+//! which `MacSys::start` sets on the system-wide element. That is what keeps
+//! a frozen app from blocking a read.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -25,7 +26,11 @@ pub(crate) struct AxEl(CFRetained<AXUIElement>);
 // id and an opaque token). Core Foundation retains and releases atomically,
 // and every accessibility call on it is a self-contained message to the app.
 unsafe impl Send for AxEl {}
-// SAFETY: as above; nothing in the object changes after it is created.
+// SAFETY: as above; nothing in the object changes after it is created, but
+// for how long a call on it waits. `read::field_text` sets that while another
+// thread may be asking the same element. It is one number, so that call is
+// taken to wait for the one time or for the other, and nothing worse. This is
+// assumed; it was not checked on a Mac.
 unsafe impl Sync for AxEl {}
 
 impl Clone for AxEl {
@@ -51,9 +56,25 @@ impl Slot {
         }
     }
 
+    /// The app was too late for it, so nobody knows whether there is one.
+    pub fn is_late(&self) -> bool {
+        matches!(self, Slot::Failed(e) if *e == AXError::CannotComplete)
+    }
+
     /// The app said, in so many words, that the element has no such value.
     pub fn says_none(&self) -> bool {
         matches!(self, Slot::Failed(e) if *e == AXError::NoValue || *e == AXError::AttributeUnsupported)
+    }
+
+    /// What `read` takes from the value, or the empty one of its kind where
+    /// there is none. `None` when nobody knows: the app answered with another
+    /// error, or with a value of another kind.
+    pub fn told<T: Default>(&self, read: impl Fn(&CFType) -> Option<T>) -> Option<T> {
+        match self {
+            Slot::Value(v) => read(v),
+            Slot::Empty => Some(T::default()),
+            Slot::Failed(_) => self.says_none().then(T::default),
+        }
     }
 }
 
@@ -149,6 +170,15 @@ pub(crate) fn elements(v: &CFType) -> Vec<AxEl> {
         .collect()
 }
 
+/// The answers of a bulk read, or an error when the app was too late for one
+/// of them: what is missing then is not known to be missing.
+pub(crate) fn answered(slots: Vec<Slot>) -> Result<Vec<Slot>, AXError> {
+    if slots.iter().any(Slot::is_late) {
+        return Err(AXError::CannotComplete);
+    }
+    Ok(slots)
+}
+
 /// The error of the shared contract for an accessibility error.
 pub(crate) fn error_for(e: AXError, doing: &str) -> Error {
     if e == AXError::CannotComplete {
@@ -185,7 +215,8 @@ impl AxEl {
     }
 
     /// The longest one call waits for an app. On the system-wide element
-    /// this sets it for the whole process.
+    /// this sets it for the whole process. On any other it is a part of this
+    /// one object, and holds for every thread that asks the same object.
     pub fn set_timeout(&self, seconds: f32) -> bool {
         // SAFETY: a call on a live element with a plain number.
         unsafe { self.0.set_messaging_timeout(seconds) == AXError::Success }
@@ -286,13 +317,21 @@ impl AxEl {
     }
 
     pub fn settable(&self, name: &str) -> bool {
+        self.allows(name).unwrap_or(false)
+    }
+
+    /// The same, with an error when the app did not say.
+    pub fn allows(&self, name: &str) -> Result<bool, AXError> {
         let mut yes: u8 = 0;
         // SAFETY: `yes` is a valid place for one Boolean and outlives the call.
         let err = unsafe {
             self.0
                 .is_attribute_settable(&cfstr(name), NonNull::from(&mut yes))
         };
-        err == AXError::Success && yes != 0
+        if err != AXError::Success {
+            return Err(err);
+        }
+        Ok(yes != 0)
     }
 
     /// The process the element belongs to.

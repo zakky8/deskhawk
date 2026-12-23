@@ -100,6 +100,11 @@ fn a_program_drives_the_host_through_the_desktop_trait() {
     assert!(!changes.is_empty());
     assert!(later > seq);
 
+    let displays = remote.displays().expect("the monitors");
+    assert_eq!(displays.len(), 3);
+    assert_eq!(displays[1].rect.x, -2560);
+    let look = remote.look(&LookTarget::Display(2), 64);
+    assert_eq!(look.expect("a picture").rect, displays[1].rect);
     let look = remote.look(&LookTarget::Screen, 64).expect("a picture");
     assert_eq!(&look.png[..8], b"\x89PNG\r\n\x1a\n");
 

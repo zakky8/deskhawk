@@ -9,12 +9,15 @@
 //! input, the same settle (quiet time and deadline from the configuration)
 //! and the same effect verdicts.
 
+use std::cell::Cell;
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
+use deskhawk_core::place::{fits_in_call, on_a_monitor};
 use deskhawk_core::{
     Anywhere, Bounds, Change, ChangeKind, Effect, Element, Error, ErrorCode, MouseButton, Rect,
-    Result, Step, StepResult, Target, WaitUntil, WindowSel, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS,
+    Result, Step, StepResult, Target, WaitUntil, WindowInfo, WindowSel, MAX_STEPS, MAX_TYPE_CHARS,
+    MAX_WAIT_MS,
 };
 use deskhawk_scene::held::{self, Cut, Point, RealTime, Way};
 use deskhawk_scene::scene::{self, RefState};
@@ -25,11 +28,13 @@ use crate::engine::{lock, Engine, RefTarget, NO_ACCESSIBILITY};
 use crate::guard::Watch;
 use crate::keycodes::MacKey;
 use crate::plan::{self, InputEvent};
-use crate::sys::PatternOp;
+use crate::sys::{Keys, PatternOp};
 use crate::{keycodes, open, windows};
 
+mod menu;
 mod paste;
 mod programs;
+mod window;
 
 /// How long a step waits for the person to stop using mouse and keyboard.
 const GUARD_WAIT_MS: u64 = 3000;
@@ -43,6 +48,9 @@ const OPEN_SETTLE: Duration = Duration::from_secs(5);
 const HOVER_WAIT: Duration = Duration::from_millis(1800);
 /// How long a window gets to come to the front after it was asked to.
 const FRONT_WAIT: Duration = Duration::from_millis(600);
+/// How often it is looked at whether it is there.
+const FRONT_POLL: Duration = Duration::from_millis(20);
+const CAME_TO_FRONT: &str = "another window came to the front";
 /// Longest text shown in a step echo.
 const ECHO_TEXT: usize = 60;
 
@@ -148,6 +156,51 @@ impl Stop {
 }
 
 type Outcome = std::result::Result<Ran, Stop>;
+
+/// Why a window is not the one that keys or a command of the menu bar go to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Behind {
+    /// Another window is in front, or this one is in the Dock or gone.
+    Covered,
+    /// Its app gives the keys to another of its windows. That can be a panel
+    /// or an alert, which are in no list.
+    Keyless,
+    /// The app did not say which of its windows has the keys.
+    Unsaid,
+}
+
+impl Behind {
+    /// `covered` is what to say of a window that is not in front.
+    fn error(self, covered: &str) -> Error {
+        match self {
+            Behind::Covered => Error::refused(covered),
+            Behind::Keyless => Error::refused("another window of the app has the keyboard"),
+            Behind::Unsaid => {
+                Error::timeout("the app did not say in time which of its windows has the keyboard")
+            }
+        }
+    }
+}
+
+/// Look where the keys go, and look again when the app does not say it, for
+/// as long as `now` lets the step go on. It is `Unsaid` still once the step
+/// has no time left.
+fn told_where(
+    look: impl Fn() -> std::result::Result<(), Behind>,
+    now: &dyn Fn() -> Result<()>,
+) -> Result<std::result::Result<(), Behind>> {
+    loop {
+        let told = look();
+        if told != Err(Behind::Unsaid) {
+            return Ok(told);
+        }
+        match now() {
+            Err(e) if e.code == ErrorCode::Timeout => return Ok(told),
+            other => other?,
+        }
+        std::thread::sleep(FRONT_POLL);
+    }
+}
 
 // ------------------------------------------------------------------- echoes
 
@@ -292,6 +345,10 @@ pub(crate) fn echo(step: &Step, masked: bool) -> String {
             Some(r) => format!("paste {} into {}", shown(text, true), clip(r)),
             None => format!("paste {}", shown(text, true)),
         },
+        Step::Arrange { window, to } => to.echo(&selector(window)),
+        Step::Menu { window, path } => {
+            deskhawk_core::menu::echo(&selector(window), path, |name| shown(name, false))
+        }
     }
 }
 
@@ -390,10 +447,7 @@ fn same_window_in_front(checked: u64, now: u64) -> std::result::Result<(), Stop>
     if checked == now {
         Ok(())
     } else {
-        Err(Stop::refused(
-            ErrorCode::Refused,
-            "another window came to the front",
-        ))
+        Err(Stop::refused(ErrorCode::Refused, CAME_TO_FRONT))
     }
 }
 
@@ -478,6 +532,16 @@ impl Engine {
     }
 
     pub fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.act_since(Instant::now(), steps, stop_on_error)
+    }
+
+    /// Run the steps of a call that began at `called`.
+    pub(crate) fn act_since(
+        &self,
+        called: Instant,
+        steps: &[Step],
+        stop_on_error: bool,
+    ) -> Vec<StepResult> {
         if steps.len() > MAX_STEPS {
             let detail = format!("{} steps in one call; the most is {MAX_STEPS}", steps.len());
             return steps
@@ -516,6 +580,9 @@ impl Engine {
                     "an earlier step did not succeed".to_string(),
                     None,
                 )
+            } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
+                let step = echo(step, self.mask_without_asking(step));
+                refused_result(index, step, Effect::Refused, e.message, Some(e.code))
             } else {
                 self.run_step(index, step, &Anywhere)
             };
@@ -648,6 +715,14 @@ impl Engine {
             Step::Paste { text, into } => {
                 result.step = echo(step, true);
                 return self.paste(result, text, into.as_deref(), bounds);
+            }
+            Step::Arrange { window, to } => {
+                result.step = echo(step, false);
+                return self.arrange_step(Instant::now(), window, to, bounds, result);
+            }
+            Step::Menu { window, path } => {
+                result.step = echo(step, false);
+                return self.menu_step(Instant::now(), window, path, bounds, result);
             }
             _ => {}
         }
@@ -818,7 +893,16 @@ impl Engine {
 
     /// Is the window at this point still the `checked` one?
     fn still_at(&self, checked: u64, (x, y): Point) -> std::result::Result<(), Stop> {
+        self.on_a_monitor((x, y), None)?;
         same_window_at_point(checked, self.window_at(x, y))
+    }
+
+    /// For a point beyond the edge of every monitor the system would put
+    /// the pointer at the nearest edge, where something else is.
+    fn on_a_monitor(&self, at: Point, r: Option<&str>) -> std::result::Result<(), Stop> {
+        self.displays()
+            .and_then(|list| on_a_monitor(&list, at, r))
+            .map_err(|e| Stop::from_error("input", e))
     }
 
     /// The same for the window in front, which gets the keys.
@@ -913,50 +997,170 @@ impl Engine {
     /// to the front in that time. So the list is read again after the
     /// answer, which counts only when the same window is still in front.
     fn in_front(&self, window: u64, pid: u32) -> Option<u64> {
+        let told = self.front_and_keys(window, pid).ok();
+        told.map(|(front, _)| front)
+    }
+
+    /// The same, with what the app said.
+    fn front_and_keys(&self, window: u64, pid: u32) -> std::result::Result<(u64, Keys), Behind> {
         let pair = || {
             let list = self.windows().ok()?;
             let front = list.iter().find(|w| w.focused)?.clone();
             let ours = list.into_iter().find(|w| w.id == window)?;
             (front.pid == pid && !ours.minimized).then_some((front, ours))
         };
-        let (asked, ours) = pair()?;
-        let answer = self.sys.key_window(&ours);
-        let (front, ours) = pair()?;
+        let (asked, ours) = pair().ok_or(Behind::Covered)?;
+        let keys = self.sys.key_window(&ours);
+        let (front, ours) = pair().ok_or(Behind::Covered)?;
         if front.id != asked.id {
-            return None;
+            return Err(Behind::Covered);
         }
-        match answer {
-            Some(takes) => takes.then_some(window),
-            None => {
+        let front = match keys {
+            Keys::Here => window,
+            Keys::Elsewhere => return Err(Behind::Keyless),
+            Keys::Other | Keys::Unsure | Keys::Untold => {
                 let (cx, cy) = front.rect.center();
-                (front.id == window || ours.rect.contains(cx, cy)).then_some(front.id)
+                if front.id != window && !ours.rect.contains(cx, cy) {
+                    return Err(Behind::Covered);
+                }
+                front.id
             }
+        };
+        Ok((front, keys))
+    }
+
+    /// Does the app give the keys to a sheet of the window? `None` when it
+    /// did not say. It takes its time to answer this one too, and `front` has
+    /// to be in front still.
+    fn keys_to_its_sheet(
+        &self,
+        window: u64,
+        front: u64,
+    ) -> std::result::Result<Option<bool>, Behind> {
+        let ours = self.window(window).ok_or(Behind::Covered)?;
+        let told = self.sys.keys_to_a_sheet(&ours);
+        if self.foreground() != front {
+            return Err(Behind::Covered);
+        }
+        Ok(told)
+    }
+
+    /// [`Self::in_front`] for text that is meant for a control of the window.
+    /// It is not for a panel, a dialog or an alert to which the app says that
+    /// it gives the keys. When the app does not say, the list decides here
+    /// too: else nobody could type into an app that is slow to answer.
+    fn in_front_for_text(&self, window: u64, pid: u32) -> std::result::Result<u64, Behind> {
+        let (front, keys) = self.front_and_keys(window, pid)?;
+        if keys == Keys::Other && self.keys_to_its_sheet(window, front)? == Some(false) {
+            return Err(Behind::Keyless);
+        }
+        Ok(front)
+    }
+
+    /// The same for a command of the menu bar, which goes to the window with
+    /// the keys: a dialog or a panel of the app that lies over this one is
+    /// another window. A sheet of it is not.
+    ///
+    /// The window list alone decides only for an app that names no window. It
+    /// does not hold a floating panel or an alert, which are in a layer above
+    /// the windows, so with the keys there this window is still first in it.
+    fn in_front_itself(&self, window: u64, pid: u32) -> std::result::Result<(), Behind> {
+        match self.front_and_keys(window, pid)? {
+            (_, Keys::Here) => Ok(()),
+            (_, Keys::Unsure) => Err(Behind::Unsaid),
+            (front, Keys::Untold) if front == window => Ok(()),
+            (front, keys) => match self.keys_to_its_sheet(window, front)? {
+                Some(true) => Ok(()),
+                None => Err(Behind::Unsaid),
+                Some(false) if keys == Keys::Untold => Err(Behind::Covered),
+                Some(false) => Err(Behind::Keyless),
+            },
         }
     }
 
     /// Restore a window if it is minimized and bring it to the front.
     fn front(&self, window: u64) -> std::result::Result<(), Stop> {
+        self.front_when(window, |pid| {
+            let front = self.in_front(window, pid);
+            front.map(drop).ok_or(Behind::Covered)
+        })
+    }
+
+    /// The same, until it `is_there` for this app.
+    fn front_when(
+        &self,
+        window: u64,
+        is_there: impl Fn(u32) -> std::result::Result<(), Behind>,
+    ) -> std::result::Result<(), Stop> {
         let Some(info) = self.window(window) else {
             return Err(Stop::failed("input", Error::not_found("the window closed")));
         };
-        if self.in_front(window, info.pid).is_some() {
-            return Ok(());
+        let clear = || self.still_clear().map_err(Stop::into_error);
+        self.front_until(&info, || is_there(info.pid), &clear)
+    }
+
+    /// Bring a window to the front unless it `is_there`, and wait for that.
+    /// `now` is asked before each request goes out: to find the window takes
+    /// its time. It also says how long an app is asked again that does not
+    /// say which of its windows has the keys.
+    fn front_until(
+        &self,
+        info: &WindowInfo,
+        is_there: impl Fn() -> std::result::Result<(), Behind>,
+        now: &dyn Fn() -> Result<()>,
+    ) -> std::result::Result<(), Stop> {
+        let asked = Cell::new(false);
+        let stop = |e: Error| {
+            if !asked.get() {
+                return Stop::from_error("input", e);
+            }
+            // The first requests went out, so the step did not leave
+            // everything as it was.
+            let mut stop = Stop::failed("input", e);
+            stop.detail
+                .push_str("; by then the window had been asked to come to the front");
+            stop
+        };
+        let look = || told_where(&is_there, now).map_err(stop);
+        let declined =
+            |why: Behind| why.error("the system did not let the window come to the front");
+        match look()? {
+            Ok(()) => return Ok(()),
+            Err(Behind::Unsaid) => return Err(stop(declined(Behind::Unsaid))),
+            Err(_) => {}
         }
-        self.sys
-            .bring_to_front(&info)
-            .map_err(|e| Stop::from_error("input", e))?;
+        let request = || {
+            now()?;
+            asked.set(true);
+            Ok(())
+        };
+        let before = self.foreground();
+        self.sys.bring_to_front(info, &request).map_err(stop)?;
         let until = Instant::now() + FRONT_WAIT;
         loop {
-            if self.in_front(window, info.pid).is_some() {
-                return Ok(());
+            let told = look()?;
+            // The window takes its time to come. A person who goes on, or a
+            // stop, ends the step also when it is there by now. While the app
+            // did not say, `look` asked for that itself.
+            if told != Err(Behind::Unsaid) {
+                now().map_err(stop)?;
             }
-            if Instant::now() >= until {
-                return Err(Stop::refused(
-                    ErrorCode::Refused,
-                    "the system did not let the window come to the front",
-                ));
+            let Err(why) = told else { return Ok(()) };
+            if why == Behind::Unsaid || Instant::now() >= until {
+                let e = declined(why);
+                // With the same window in front as before, all is as it was,
+                // so the step did not run. Else the app came to the front,
+                // though a panel of it has the keys, or something else did.
+                // And one that was in the Dock is out of it by now.
+                let moved = info.minimized || self.foreground() != before;
+                let ran = why == Behind::Unsaid || moved;
+                return Err(if ran {
+                    stop(e)
+                } else {
+                    Stop::from_error("input", e)
+                });
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(FRONT_POLL);
         }
     }
 
@@ -977,6 +1181,7 @@ impl Engine {
     /// list, read last, has a window that came in that time.
     fn uncovered(&self, t: &RefTarget, (x, y): Point) -> std::result::Result<u64, Stop> {
         let covered = self.sys.covered(&t.handle, x, y) == Some(true);
+        self.on_a_monitor((x, y), Some(&t.element.r))?;
         self.own_window_at(x, y, t.window, t.pid)
             .filter(|_| !covered)
             .ok_or_else(|| {
@@ -1228,6 +1433,9 @@ impl Engine {
         let _turn = self.clear_for_input()?;
         let (from, to) = self.aim_both(&start, &end)?;
         let way = Way::new(from, via, to).map_err(|e| Stop::from_error("input", e))?;
+        for at in via.iter().chain([&from, &to]) {
+            self.on_a_monitor(*at, None)?;
+        }
 
         // Every later look is compared with these two, so they have to be
         // the right ones: aiming takes a while, and in that time a window
@@ -1258,6 +1466,7 @@ impl Engine {
         let there = self.windows().map_err(|e| Stop::from_error("input", e))?;
         let there: Vec<u64> = there.iter().map(|w| w.id).collect();
         let lands = || {
+            self.on_a_monitor(to, None).map_err(Stop::into_error)?;
             let on = window(to);
             let own = mine != 0 && program(on) == mine;
             if held::may_land(on, began, ends, &there, own) {
@@ -1440,19 +1649,22 @@ impl Engine {
                 let target = target.ok_or_else(missing)?;
                 let window = target.window;
                 let _turn = self.clear_for_input()?;
-                self.front(window)?;
+                // Typing goes to whatever has focus, so the window must
+                // really be in front before the first key, and no panel of
+                // the app may have the keys.
+                let there = |covered: &str| {
+                    let front = self.in_front_for_text(window, target.pid);
+                    front.map_err(|why| Stop::from_error("input", why.error(covered)))
+                };
+                self.front_when(window, |pid| self.in_front_for_text(window, pid).map(drop))?;
                 self.sys
                     .set_focus(&target.handle)
                     .map_err(|e| Stop::from_error("input", e))?;
-                // Typing goes to whatever has focus, so the window must
-                // really be in front before the first key.
-                let front = self.in_front(window, target.pid).ok_or_else(|| {
-                    Stop::refused(ErrorCode::Refused, "the element's window is not in front")
-                })?;
+                let front = there("the element's window is not in front")?;
                 self.baseline_after_focus(window, target.pid);
                 self.still_allowed(
                     bounds.keyboard(),
-                    same_window_in_front(front, self.in_front(window, target.pid).unwrap_or(0)),
+                    there(CAME_TO_FRONT).and_then(|now| same_window_in_front(front, now)),
                 )?;
                 let seq0 = self.timeline.seq();
                 self.type_text(text)?;
@@ -1551,6 +1763,10 @@ impl Engine {
             Step::Paste { .. } => Err(Stop::refused(
                 ErrorCode::Invalid,
                 "a paste is handled before this point",
+            )),
+            Step::Arrange { .. } | Step::Menu { .. } => Err(Stop::refused(
+                ErrorCode::Invalid,
+                "window and menu steps are handled before this point",
             )),
         }
     }

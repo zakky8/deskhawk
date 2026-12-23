@@ -1,15 +1,30 @@
 # Testing the macOS backend on a real Mac
 
-**Not run on macOS.** This crate has only been built and tested on Windows.
-It compiles for `aarch64-apple-darwin` and `x86_64-apple-darwin` (`cargo
-check`, no linking), and the parts that do not touch the system pass
-their unit tests on Windows. No line of `src/mac/` has ever been executed. If
-you run the steps below, you are the first person to see whether any of it
-works. Expect corrections to be needed; the list at the end says where they
-are most likely.
+**No person has tried this on a Mac of their own.** Parts of it have run in CI
+on a hosted macOS runner. `docs/platforms.md` has the details. In short:
 
-Every expected output below is what the code is written to print, not what
-anybody has seen it print.
+- The unit tests pass there.
+- On 2026-12-18, with the system Calculator: `status`, `windows`, `see`, four
+  `invoke` steps, one real key press and `look window`. With TextEdit open
+  outside an app limit: the limit and its question box.
+- On 2026-12-20, with the same: a click with the real pointer, the pause while
+  another program posted key presses, the stop key and the resume box, and
+  `look` at the one allowed window with a window of TextEdit over it.
+
+Not run on a Mac:
+
+- `displays`, `look screen 2` and the steps that place a window (`move`,
+  `resize`, `maximize`, `minimize`, `restore`);
+- `menu`, `paste`, `clipboard`, `apps` and `open`;
+- scrolling, `hover`, `drag`, `hold` and `click --with`.
+
+Not checked either: the permission steps, because the runner had the
+permissions already, a second display and a Retina display.
+
+If you run the steps below, you are the first person to do so. Every expected
+output is what the code is written to print. The CI jobs used the `deskhawk`
+program and not the probe of these steps. Expect corrections to be needed; the
+list at the end says where they are most likely.
 
 ## Before you start
 
@@ -48,12 +63,13 @@ your own apps.
 cargo test
 ```
 
-Expect `test result: ok.` with 221 passed, 0 failed: 217 of the 218 tests
-that pass on Windows (one only exists off macOS) plus four that only exist
-on a Mac (`mac::tests`). Those four
-compare the accessibility names written out in `src/axnames.rs` with the ones
-AppKit exports, list the displays, write to a pasteboard of their own and look
-at its change count, and ask for the permission state and the window list.
+Expect `test result: ok.` with 322 passed, 0 failed: 316 of the 317 tests
+that pass on Linux (one only exists off macOS) plus six that only exist
+on a Mac (`mac::tests`). Those six check when a menu item counts as one
+without a shortcut, compare the accessibility names written out in `src/axnames.rs` with the ones
+AppKit exports, list the displays and their scales, write to a pasteboard of
+their own and look at its change count, and ask for the permission state and
+the window list.
 A failure of `the_names_written_out_match_the_ones_appkit_exports`
 prints the pairs that differ: send those, they are system constants.
 
@@ -304,12 +320,16 @@ read the right one (`see title:<its title>`), then
 
 Expect the right document to come forward and receive the text. If the text
 lands in the left document, or the step is refused with "the system did not
-let the window come to the front", say which.
+let the window come to the front" or "another window of the app has the
+keyboard", say which.
 
 Then open File > Save on the right document (a sheet) and read the window
 again: the sheet's controls are part of the window's tree, and
-`typeinto <the name field> test` types into the sheet. Cancel the sheet by
-hand.
+`typeinto <the name field> test` types into the sheet. Then press New Folder in
+that sheet by hand, which opens a sheet on the sheet, read the window once
+more, and type into its field the same way: that has to work too. If it is
+refused with "another window of the app has the keyboard", say so. Cancel both
+by hand.
 
 ### 15. An app that does not answer
 
@@ -359,6 +379,69 @@ not private first: that is the old content below.
 Say at which of these steps macOS itself asked you about the pasteboard, if
 at any, and what the reply was then.
 
+### 18. Monitors, windows and menus
+
+These are commands of the `deskhawk` program, not of the probe: run
+`cargo build -p deskhawk` in the root of the repository and use
+`target/debug/deskhawk`. They need Accessibility and Input Monitoring, and
+`look screen 2` needs Screen Recording. Have TextEdit in English open with one
+new, empty document, called `Untitled` here.
+
+- `displays` prints one line for each display, the main one first, in points.
+  A Retina display has `scale 2`; a display to the left has a negative X.
+- `look screen 2` gives the second display alone.
+- `act move Untitled 200,150`, then `act resize Untitled 700x500`: both
+  `confirmed`, and `windows` shows the same rectangle.
+- `act resize Untitled 130x40`: `unverified`, with the smallest size
+  TextEdit gives the window.
+- `act move Untitled 90000,150`: `refused`, and the position it names is
+  accepted when you send it.
+- `act maximize Untitled` fills the display apart from the menu bar and the
+  Dock, with the Dock at the bottom, at a side and hidden. `act restore
+  Untitled` puts the window back where it was. When you moved it by hand in
+  between, `restore` answers `no_change`; when you maximised it yourself, it is
+  `refused`.
+- `act maximize Untitled`, hide TextEdit with Cmd+H, click it in the Dock, then
+  `act restore Untitled`: the window is back where it was. The same with a look
+  at another Space in place of Cmd+H.
+- On a MacBook with a camera in its display, while the Dock and the app in
+  front are on a second display: `act maximize` of a window on the built-in one
+  is `confirmed`. If it is `unverified`, send the rectangle that it gives.
+- `act minimize Untitled` is `confirmed` and says that this was the last
+  window of TextEdit; `act restore Untitled` brings it back.
+- `act menu Untitled Format "Make Plain Text"`: `confirmed`, and what
+  changed. The menu may flash by. `act menu Untitled Format "Make Rich Text"`
+  takes it back.
+- `act menu Untitled TextEdit "Quit TextEdit"` and `act menu Untitled File
+  Close`: `refused`, the menu closed again, TextEdit still there.
+- `act menu Untitled File nosuchitem`: `not_found` with the items that are
+  there, and the menu closed again.
+- Open Format > Font > Show Fonts and click into the search field of that panel,
+  then `act menu Untitled Edit "Select All"`: the document comes to the front
+  and its text is selected, or the step is `refused` and says that another
+  window of the app has the keyboard. It must not select anything in the panel.
+  The same while an alert of TextEdit is open: `refused`.
+- Click into that search field again, then `act type hello --into <text area>`:
+  the document gets the text, or the step is `refused` in the same way. Nothing
+  may go into the panel. Then the same with the document alone and nothing else
+  of TextEdit open: it must not be refused.
+- Two files with one name, from two folders, open in two windows of the same
+  size, both moved to the same place: the window steps and `menu` are
+  `refused`. Move one of them by hand, and they run.
+- Any of these steps while you keep moving the mouse: `refused` with
+  `paused` after three seconds, and nothing has moved or opened.
+- `act menu Untitled File nosuchitem`, and move the mouse as soon as the menu
+  opens: the step ends, and the menu stays open.
+- Move the window past the right edge of the display, then `act click` on a
+  point beyond that edge: `refused`, and the pointer stays where it was.
+
+Five tests do a part of this by themselves. They move the window, so they are
+marked `#[ignore]`:
+
+```
+DESKHAWK_TEST_WINDOW="Untitled" cargo test --test desktop -- --test-threads=1 --ignored
+```
+
 ## Where corrections are most likely
 
 None of these could be checked without a Mac.
@@ -379,7 +462,7 @@ None of these could be checked without a Mac.
 7. **Matching a Quartz window to its accessibility window** is done by
    rectangle and title, because the public API has no id that links them.
    Two windows of one app with the same title, size and place are told apart
-   by order only.
+   by order only. The window steps and `menu` (step 18) refuse those.
 8. **The app and the window in front**: the app is taken from the
    system-wide accessibility element, then from the workspace, which can be
    out of date in a program without a main run loop. Whether a window takes
@@ -402,11 +485,59 @@ None of these could be checked without a Mac.
     then takes, and what it returns after a no.
 13. **The name of an app under a limit** (step 17): the window list is
     expected to use the name that the app's bundle gives.
+14. **Whether a menu shows** (step 18) is taken from the item's `AXSelected`
+    and from the rectangle of the menu below it. Whether an item in the menu
+    bar has `AXSelected`, and whether that rectangle is empty while the menu is
+    closed, is not known.
+15. **Opening and closing a menu** (step 18): an app is thought not to answer
+    the press before its menu closes, so the engine waits 0.3 seconds for the
+    answer and then reads. Whether an app answers at all while its menu is
+    open, whether `AXPress` opens a menu inside a menu, and whether a menu takes
+    `AXCancel` or needs the Escape key that is sent otherwise, is not known.
+16. **The Apple menu** is thought to be the first item of the menu bar. It is
+    left out by that place and by the name `Apple`.
+17. **What a maximised window fills** (step 18): the Dock's place is the
+    rectangle of the list in the Dock's own accessibility tree, and the menu
+    bar's height is that of the `AXMenuBar` of the app in front, else of the
+    window's own app. What the first gives while the Dock is hidden, and the
+    second while the menu bar hides itself, is not known. That height is used
+    for every display: one with a camera in it has a higher menu bar, and a
+    window there may end below the display and not count as maximised.
+18. **The window in front while a menu is open** (step 18): it is asked for
+    before each item is opened or pressed. If the system names no window then,
+    or the menu itself, every `menu` step ends with a refusal. If the app does
+    not answer then, every one ends with `timeout` once its 5 seconds are over.
+19. **A window in full screen** (step 18): what `AXPosition` and `AXSize` do to
+    it is not known.
+20. **Dialogs and panels over the window** (step 18): `menu` runs when the
+    app's `AXFocusedWindow` is its window or a sheet of it. When the app says
+    that it has no such window, it runs when its window is the first in the
+    window list, which holds no floating panel. When the app does not answer, it
+    is asked again until the time of the step is up, and that ends the step.
+    `type --into` is refused when the attribute names another window that is no
+    sheet of its own. Whether that attribute names a sheet, a panel or an alert
+    at all, whether the sheet's `AXParent` is the window (for a sheet on a
+    sheet: the sheet below it), and which subroles alerts and panels have, is
+    not known.
+21. **The app's list of its windows** (step 18): in which order `AXWindows`
+    has them, and whether those of another Space are in it, is not known.
+22. **How long reading takes** (step 18): each item of a menu is asked on its
+    own, and a `menu` step has 5 seconds to press the last one.
+23. **"Hide Others"** (step 18) is told by the id `hideOtherApplications:` or by
+    the shortcut Cmd+Option+H. Which id a program gives it that has an action
+    of its own for it is not known.
+24. **A window that is out of sight** (step 18): the list of all windows is
+    expected to hold those of another Space and of a hidden app, and no window
+    that has closed. An app can also keep one that it closed, to show it again.
+25. **How long one element is waited for** (step 17): `paste` sets this on the
+    element of the field while another command may be asking the same one. That
+    this does no more than shorten the other's wait is assumed.
 
 ## Known gaps
 
-- The menu bar is not part of any window's tree and is not read. Menus that
-  a control opens are read as children of that control.
+- The menu bar is not part of any window's tree, so `see` and `find` do not
+  show it; only `menu` reads it. Menus that a control opens are read as
+  children of that control.
 - A sheet is listed by the system as a window of its own; read through its
   own id it gives a frame only. Read the window it belongs to.
 - Chromium and Electron apps build their accessibility tree only when asked
@@ -416,4 +547,17 @@ None of these could be checked without a Mac.
 - Reading costs up to three calls to the app per element. Nothing was
   measured.
 - Typing into an element inside a popover that hangs outside its window may
-  be refused as "not in front".
+  be refused as "not in front". So may typing into any popover, should the app
+  name that as the window with the keys.
+- `type --into` is refused when the app says that a dialog, a floating panel or
+  an alert of its own has the keys. When the app does not answer, or names no
+  window, the window list decides, and it does not hold the last two. So the
+  text can go there still. `paste --into` asks whether the field has the focus.
+- `key`, `hold`, `type` and `paste` without a ref go to a floating panel or an
+  alert of the app in front that has the keys, also when it came up while the
+  step waited: they are only refused when another window of the list came to
+  the front, `paste` also when the app names another ordinary window.
+- Under an app limit a step at `X,Y` is checked against the window list, which
+  holds the windows of layer 0 only. A floating panel or an open menu of
+  another program is in a higher layer, so a click there can land in it. To
+  close this the system would have to be asked which window is at the point.

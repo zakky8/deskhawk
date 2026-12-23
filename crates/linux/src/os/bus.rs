@@ -1,7 +1,10 @@
 //! The D-Bus side of AT-SPI: the connections, one way to make a call, and
 //! a way to send many calls together and wait for all of them.
 //!
-//! Not run on Linux. Interface, method and property names are from the
+//! Run on 2026-12-22 and 2026-12-23 on a virtual display: see TESTING.md,
+//! section 12.
+//!
+//! Interface, method and property names are from the
 //! AT-SPI interface descriptions shipped in `atspi-common` 0.14 (`xml/`),
 //! read 2026-12-18. The calls are written by hand with plain tuples, so
 //! nothing here depends on the `atspi` crate's proxies or on an async
@@ -31,6 +34,7 @@ use crate::system::Handle;
 
 pub const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 pub const ACTION: &str = "org.a11y.atspi.Action";
+pub const APPLICATION: &str = "org.a11y.atspi.Application";
 pub const COMPONENT: &str = "org.a11y.atspi.Component";
 pub const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 pub const TEXT: &str = "org.a11y.atspi.Text";
@@ -70,6 +74,8 @@ pub enum Args {
     U32(u32),
     I32(i32),
     Pair(i32, i32),
+    /// A point and the type of its coordinates.
+    Point(i32, i32, u32),
     Text(String),
     /// `Properties.Get(interface, property)`.
     Get(&'static str, &'static str),
@@ -424,6 +430,10 @@ async fn send(conn: &zbus::Connection, call: &Call<'_>) -> zbus::Result<Message>
         Args::U32(a) => conn.call_method(to, path, iface, member, a).await,
         Args::I32(a) => conn.call_method(to, path, iface, member, a).await,
         Args::Pair(a, b) => conn.call_method(to, path, iface, member, &(*a, *b)).await,
+        Args::Point(x, y, coord) => {
+            conn.call_method(to, path, iface, member, &(*x, *y, *coord))
+                .await
+        }
         Args::Text(text) => {
             conn.call_method(to, path, iface, member, &text.as_str())
                 .await

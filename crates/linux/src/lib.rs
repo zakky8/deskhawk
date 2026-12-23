@@ -1,10 +1,11 @@
 //! DeskHawk for Linux: the [`Desktop`] backed by AT-SPI over D-Bus, with
 //! real input, the guard and `look` on X11.
 //!
-//! **Not run on Linux.** It compiles for `x86_64-unknown-linux-gnu` and
-//! its pure modules are tested; nothing in `os/` has ever talked to a real
-//! accessibility bus or X server. `TESTING.md` is the list of what a tester
-//! has to try.
+//! **Written without a Linux desktop.** It compiles for
+//! `x86_64-unknown-linux-gnu` and its pure modules are tested. Of `os/`, the
+//! parts that `docs/status.md` and section 12 of `TESTING.md` name have talked
+//! to a real accessibility bus and X server, on a virtual display. The rest of
+//! `TESTING.md` is the list of what a tester has to try.
 //!
 //! How it fits together:
 //!
@@ -24,6 +25,10 @@
 //!   input events; `session` tells X11 from Wayland.
 //! - `selection` lends the clipboard to `paste` and reads it for
 //!   `clipboard`; `entries` reads the desktop entries of installed programs.
+//! - `pairs` finds the window manager's window for one that AT-SPI lists,
+//!   and `under` the one that a click at a point goes to. `places` works out
+//!   where on the screen a control is whose program tells its place inside
+//!   its window only.
 //! - `os` (Linux only) implements `System`: `bus` and `reader` speak AT-SPI
 //!   through `zbus`, `x11` and `xwatch` speak X11 through `x11rb`.
 //!
@@ -36,12 +41,15 @@
 
 pub mod guard;
 pub mod keysyms;
+pub mod pairs;
+pub mod places;
 pub mod plan;
 pub mod roles;
 pub mod session;
 pub mod signals;
 pub mod system;
 pub mod tree;
+pub mod under;
 pub mod winlog;
 
 mod actions;
@@ -62,6 +70,7 @@ mod fake;
 use std::sync::Arc;
 use std::time::Duration;
 
+use deskhawk_core::place::Display;
 use deskhawk_core::{
     Bounds, Change, Desktop, FindHit, Look, LookTarget, Program, Query, SeeOptions, Snapshot,
     Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
@@ -185,6 +194,14 @@ impl Desktop for LinuxDesktop {
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
         self.engine.windows(engine::LIST_FRESH)
+    }
+
+    fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        Ok(self.engine.under(x, y)?.listed())
+    }
+
+    fn displays(&self) -> Result<Vec<Display>> {
+        self.engine.displays()
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {

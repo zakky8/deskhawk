@@ -8,6 +8,7 @@
 //! pixel layouts a `CGImage` can have to plain RGB.
 
 use deskhawk_capture::pixels;
+use deskhawk_core::place::numbered;
 use deskhawk_core::{Error, ErrorCode, Look, LookTarget, Rect, Result, WindowSel};
 
 use crate::engine::{Engine, NO_SCREEN_RECORDING};
@@ -150,6 +151,7 @@ impl Engine {
             }
             LookTarget::Region(rect) => *rect,
             LookTarget::Screen => screens.first().copied().unwrap_or(everything),
+            LookTarget::Display(number) => numbered(&self.displays()?, *number)?.rect,
         };
         let rect = intersect(wanted, everything);
         if rect.is_empty() {

@@ -1,12 +1,19 @@
 //! X11: the window manager's list of windows, real input through XTEST,
 //! and the pixels of the root window.
 //!
-//! Not run on Linux. Sources, read 2026-12-18: the X Window System
+//! Run on 2026-12-22 and 2026-12-23 on a virtual display: see TESTING.md,
+//! section 12. No run is noted there for a hover, a drag, a hold or a click
+//! with modifiers.
+//!
+//! Sources, read 2026-12-18: the X Window System
 //! Protocol (requests, `GetImage`, client messages), the XTEST extension
 //! protocol (`FakeInput`), the Extended Window Manager Hints 1.5
 //! (`_NET_CLIENT_LIST_STACKING`, `_NET_ACTIVE_WINDOW`, `_NET_WM_STATE`,
 //! `_NET_WM_PID`, `_NET_WM_NAME`), and the request signatures of `x11rb`
 //! 0.14.
+
+mod desk;
+mod point;
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -23,8 +30,9 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::engine::lock;
 use crate::guard::GuardState;
-use crate::plan::{self, ChordKey, Ev, KeyState, Keymap};
+use crate::plan::{self, ChordKey, Ev, KeyState, Keymap, Unit};
 use crate::session::{self, PixelFormat};
+use crate::system::{Sent, Unsent};
 use crate::winlog::XWin;
 use crate::Key;
 
@@ -100,6 +108,7 @@ pub struct X {
     conn: RustConnection,
     root: u32,
     atoms: Atoms,
+    desk: desk::Atoms,
     format: Option<PixelFormat>,
     xtest: bool,
     /// One sequence of input events goes out at a time.
@@ -137,6 +146,7 @@ impl X {
             _ => None,
         };
         let atoms = Atoms::intern(&conn)?;
+        let desk = desk::Atoms::intern(&conn)?;
         // The XTEST extension is what real input goes through.
         let xtest = conn
             .xtest_get_version(2, 2)
@@ -147,6 +157,7 @@ impl X {
             conn,
             root,
             atoms,
+            desk,
             format,
             xtest,
             sending: Mutex::new(()),
@@ -185,15 +196,21 @@ impl X {
             .unwrap_or(0)
     }
 
-    /// The window manager's windows, front first, with what its properties
-    /// say about each. The requests for all windows go out before the first
-    /// reply is read. A window that closed meanwhile is left out.
-    pub fn list(&self) -> Result<XList> {
+    /// The window manager's windows, the last one in front.
+    fn managed(&self) -> Vec<u32> {
         // `_NET_CLIENT_LIST_STACKING` is in bottom-to-top order.
         let mut stack = self.window_list(self.atoms.client_list_stacking);
         if stack.is_empty() {
             stack = self.window_list(self.atoms.client_list);
         }
+        stack
+    }
+
+    /// The window manager's windows, front first, with what its properties
+    /// say about each. The requests for all windows go out before the first
+    /// reply is read. A window that closed meanwhile is left out.
+    pub fn list(&self) -> Result<XList> {
+        let mut stack = self.managed();
         stack.reverse();
         let a = &self.atoms;
         let mut asked = Vec::with_capacity(stack.len());
@@ -260,9 +277,13 @@ impl X {
                 pid,
                 title,
                 rect,
+                frame: rect,
                 hidden,
+                at_home: false,
             });
         }
+        self.add_frames(&mut wins);
+        self.add_home(&mut wins);
         Ok(XList {
             wins,
             active: self.active(),
@@ -385,13 +406,17 @@ impl X {
     /// these events pressed is let go.
     fn sure(&self, events: &[Ev]) -> Result<()> {
         for (sent, ev) in events.iter().enumerate() {
-            let taken = self.one(ev).and_then(|asked| match asked {
-                Some(asked) => asked.check().map_err(x_error),
-                None => Ok(()),
-            });
+            let there = self.is_there(events, sent);
+            let out = sent + usize::from(there.is_ok());
+            let taken = there
+                .and_then(|()| self.one(ev))
+                .and_then(|asked| match asked {
+                    Some(asked) => asked.check().map_err(x_error),
+                    None => Ok(()),
+                });
             if let Err(e) = taken {
                 // The one that failed may have gone out all the same.
-                for up in plan::still_down(events, sent + 1) {
+                for up in plan::still_down(events, out) {
                     let _ = self.one(&up);
                 }
                 let _ = self.conn.flush();
@@ -432,46 +457,32 @@ impl X {
     /// Send a plan of input events. `go_on` is asked before every event;
     /// when it says no, or the server fails, what is still held down is
     /// released and the error returned.
-    fn send(&self, events: &[Ev], go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    fn send(&self, events: &[Ev], unit: Unit, go_on: &dyn Fn() -> Result<()>) -> Sent {
         if !self.xtest {
             return Err(Error::unsupported(
                 "the X server has no XTEST extension, so real input cannot be sent",
-            ));
+            )
+            .into());
         }
         let _turn = lock(&self.sending);
-        self.send_in_turn(events, go_on)
+        self.send_in_turn(events, unit, go_on)
     }
 
-    fn send_in_turn(&self, events: &[Ev], go_on: &dyn Fn() -> Result<()>) -> Result<()> {
-        for (sent, ev) in events.iter().enumerate() {
-            if let Err(e) = go_on().and_then(|()| self.one(ev)) {
-                for up in plan::still_down(events, sent) {
-                    let _ = self.one(&up);
-                }
-                let _ = self.conn.flush();
-                if sent == 0 {
-                    return Err(e);
-                }
-                // Part of it went out: the caller must not read this as "nothing happened".
-                return Err(Error::new(
-                    e.code,
-                    format!(
-                        "{}; {sent} of {} input events had already been sent",
-                        e.message,
-                        events.len()
-                    ),
-                ));
-            }
-        }
-        self.conn.flush().map_err(x_error)?;
+    fn send_in_turn(&self, events: &[Ev], unit: Unit, go_on: &dyn Fn() -> Result<()>) -> Sent {
+        let now = |n: usize| {
+            let there = self.is_there(events, n);
+            go_on().and(there)
+        };
+        let sent = plan::send(events, unit, &now, &|ev| self.one(ev).map(|_| ()));
+        let flushed = self.conn.flush().map_err(x_error);
+        sent?;
         // One round trip, so the server has taken every event before the
         // caller starts to watch for the effect.
-        self.conn
-            .get_input_focus()
-            .map_err(x_error)?
-            .reply()
-            .map_err(x_error)?;
-        Ok(())
+        let taken = flushed.and_then(|()| {
+            let asked = self.conn.get_input_focus().map_err(x_error)?;
+            asked.reply().map(|_| ()).map_err(x_error)
+        });
+        taken.map_err(|why| Unsent { why, partly: true })
     }
 
     pub fn click(
@@ -482,21 +493,21 @@ impl X {
         with: &[Key],
         guard: &GuardState,
         go_on: &dyn Fn() -> Result<()>,
-    ) -> Result<()> {
+    ) -> Sent {
         let clicks = plan::click_plan(x, y, button, count)?;
         if with.is_empty() {
-            return self.send(&clicks, go_on);
+            return self.send(&clicks, Unit::Clicks, go_on);
         }
         let keys = self.keys(with)?;
         let _turn = lock(&self.sending);
         let board = Board { x: self, guard };
-        held::with_modifiers(&board, &keys, &RealTime::new(), || {
-            self.send_in_turn(&clicks, go_on)
+        plan::click_with(&board, &keys, || {
+            self.send_in_turn(&clicks, Unit::Clicks, go_on)
         })
     }
 
-    pub fn hover(&self, at: Point, beside: Point, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
-        self.send(&plan::hover_plan(at, beside)?, go_on)
+    pub fn hover(&self, at: Point, beside: Point, go_on: &dyn Fn() -> Result<()>) -> Sent {
+        self.send(&plan::hover_plan(at, beside)?, Unit::Moves, go_on)
     }
 
     /// See [`held::drag`].
@@ -541,25 +552,19 @@ impl X {
         plan::chord_keys(chord, &map, state)
     }
 
-    pub fn scroll(
-        &self,
-        x: i32,
-        y: i32,
-        dx: i32,
-        dy: i32,
-        go_on: &dyn Fn() -> Result<()>,
-    ) -> Result<()> {
-        self.send(&plan::scroll_plan(x, y, dx, dy)?, go_on)
+    pub fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, go_on: &dyn Fn() -> Result<()>) -> Sent {
+        self.send(&plan::scroll_plan(x, y, dx, dy)?, Unit::Notches, go_on)
     }
 
-    pub fn type_text(&self, text: &str, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    pub fn type_text(&self, text: &str, go_on: &dyn Fn() -> Result<()>) -> Sent {
         let (map, state) = self.keyboard()?;
-        self.send(&plan::text_plan(text, &map, state)?, go_on)
+        let plan = plan::text_plan(text, &map, state)?;
+        self.send(&plan, Unit::Characters, go_on)
     }
 
-    pub fn press(&self, keys: &[Key], go_on: &dyn Fn() -> Result<()>) -> Result<()> {
+    pub fn press(&self, keys: &[Key], go_on: &dyn Fn() -> Result<()>) -> Sent {
         let (map, state) = self.keyboard()?;
-        self.send(&plan::chord_plan(keys, &map, state)?, go_on)
+        self.send(&plan::chord_plan(keys, &map, state)?, Unit::Keys, go_on)
     }
 
     /// The whole screen: the root window's rectangle.

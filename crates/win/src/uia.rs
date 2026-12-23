@@ -7,8 +7,10 @@ use std::time::Instant;
 
 use deskhawk_core::{Error, ErrorCode, Rect, Result};
 use deskhawk_scene::scene::{self, RawNode};
-use windows::core::{Interface, BSTR};
-use windows::Win32::Foundation::{E_ACCESSDENIED, HWND, LPARAM, WPARAM};
+use windows::core::{Interface, BSTR, HRESULT};
+use windows::Win32::Foundation::{
+    DISP_E_MEMBERNOTFOUND, E_ACCESSDENIED, E_NOTIMPL, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, SAFEARRAY};
 use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
@@ -614,6 +616,90 @@ pub(crate) fn current_rect(element: &IUIAutomationElement) -> Result<Rect> {
     Ok(Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top))
 }
 
+/// The shortcuts an app tells for a menu item, such as "Ctrl+S", with ";"
+/// between them. Empty when it tells none. Some tell the shortcut as the key
+/// that is marked in the name, so that one is asked for too.
+pub(crate) fn shortcuts(element: &IUIAutomationElement) -> Result<String> {
+    // SAFETY: a live element.
+    told_shortcuts(unsafe { [element.CurrentAcceleratorKey(), element.CurrentAccessKey()] })
+}
+
+/// Both answers together. Only the codes that say that the app has no such
+/// property mean that there is no shortcut. After any other error, such as
+/// that the element is gone, it is not known whether there is one.
+fn told_shortcuts(told: [windows::core::Result<BSTR>; 2]) -> Result<String> {
+    let lacks = |e: &windows::core::Error| {
+        let not_supported = HRESULT(UIA_E_NOTSUPPORTED as i32);
+        [not_supported, E_NOTIMPL, DISP_E_MEMBERNOTFOUND].contains(&e.code())
+    };
+    let mut out = Vec::new();
+    for one in told {
+        match one {
+            // An app that does not have the one can have the other.
+            Err(e) if lacks(&e) => {}
+            Err(e) => return Err(map_err("shortcut", &e)),
+            one => out.push(text(one, MAX_NAME)),
+        }
+    }
+    out.retain(|one| !one.is_empty());
+    Ok(out.join(";"))
+}
+
+/// What `menu` asks of an item, each an action the item itself offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuOp {
+    Expand,
+    Collapse,
+    Invoke,
+    Toggle,
+    Select,
+}
+
+/// Run one of a menu item's own actions. The app is asked for the action
+/// first, which can take it some time, so `now` has the last word: it is
+/// asked right before the action goes out.
+pub(crate) fn menu_op(
+    element: &IUIAutomationElement,
+    op: MenuOp,
+    now: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    match op {
+        MenuOp::Expand => {
+            let p: IUIAutomationExpandCollapsePattern =
+                pattern(element, UIA_ExpandCollapsePatternId, "expand")?;
+            now()?;
+            // SAFETY: a live pattern object.
+            unsafe { p.Expand() }.map_err(|e| map_err("expand", &e))
+        }
+        MenuOp::Collapse => {
+            let p: IUIAutomationExpandCollapsePattern =
+                pattern(element, UIA_ExpandCollapsePatternId, "collapse")?;
+            now()?;
+            // SAFETY: a live pattern object.
+            unsafe { p.Collapse() }.map_err(|e| map_err("collapse", &e))
+        }
+        MenuOp::Invoke => {
+            let p: IUIAutomationInvokePattern = pattern(element, UIA_InvokePatternId, "invoke")?;
+            now()?;
+            // SAFETY: a live pattern object.
+            unsafe { p.Invoke() }.map_err(|e| map_err("invoke", &e))
+        }
+        MenuOp::Toggle => {
+            let p: IUIAutomationTogglePattern = pattern(element, UIA_TogglePatternId, "toggle")?;
+            now()?;
+            // SAFETY: a live pattern object.
+            unsafe { p.Toggle() }.map_err(|e| map_err("toggle", &e))
+        }
+        MenuOp::Select => {
+            let p: IUIAutomationSelectionItemPattern =
+                pattern(element, UIA_SelectionItemPatternId, "select")?;
+            now()?;
+            // SAFETY: a live pattern object.
+            unsafe { p.Select() }.map_err(|e| map_err("select", &e))
+        }
+    }
+}
+
 /// Is the element that has keyboard focus a password field?
 pub(crate) fn focused_is_password(uia: &Uia) -> Result<bool> {
     // SAFETY: valid interface pointers.
@@ -697,6 +783,40 @@ mod tests {
     use super::*;
     use windows::core::BOOL;
     use windows::Win32::Foundation::E_FAIL;
+
+    #[test]
+    fn only_an_app_that_does_not_have_the_property_counts_as_one_without_a_shortcut() {
+        let has = |key: &str| Ok(BSTR::from(key));
+        let fails = |code: HRESULT| Err(windows::core::Error::from(code));
+        assert_eq!(told_shortcuts([has(""), has("")]).unwrap(), "");
+        let both = told_shortcuts([has("Ctrl+Q"), has("x")]);
+        assert_eq!(both.unwrap(), "Ctrl+Q;x");
+        for code in [
+            HRESULT(UIA_E_NOTSUPPORTED as i32),
+            E_NOTIMPL,
+            DISP_E_MEMBERNOTFOUND,
+        ] {
+            // An app that does not have the one can have the other.
+            let one = told_shortcuts([fails(code), has("Alt+F4")]);
+            assert_eq!(one.unwrap(), "Alt+F4", "{code:?}");
+            assert_eq!(told_shortcuts([fails(code), fails(code)]).unwrap(), "");
+        }
+        for (code, means) in [
+            (UIA_E_ELEMENTNOTAVAILABLE as i32, ErrorCode::StaleRef),
+            (UIA_E_TIMEOUT as i32, ErrorCode::Timeout),
+            (E_ACCESSDENIED.0, ErrorCode::NoAccess),
+            (E_FAIL.0, ErrorCode::Os),
+            // RPC_E_DISCONNECTED, and that the server threw an exception.
+            (0x8001_0108_u32 as i32, ErrorCode::Os),
+            (0x8001_0105_u32 as i32, ErrorCode::Os),
+        ] {
+            let code = HRESULT(code);
+            for told in [[fails(code), has("")], [has("Ctrl+S"), fails(code)]] {
+                let error = told_shortcuts(told).expect_err("it says nothing");
+                assert_eq!(error.code, means, "{code:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_failed_password_read_counts_as_a_password() {

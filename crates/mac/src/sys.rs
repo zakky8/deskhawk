@@ -14,6 +14,8 @@ use deskhawk_core::{Program, Rect, Result, WindowInfo};
 use deskhawk_scene::paste::Clipboard;
 use deskhawk_scene::scene::RawNode;
 
+use crate::axnames::S_STANDARD_WINDOW;
+use crate::desk::KeptFree;
 use crate::guard::{Guard, Watch};
 use crate::keycodes::MacKey;
 use crate::open::OpenTarget;
@@ -30,6 +32,9 @@ pub(crate) struct ReadOut {
     pub handles: Vec<Handle>,
     /// The read stopped at the element cap or at its deadline.
     pub truncated: bool,
+    /// The app did not say in time what is in one of the elements, or
+    /// something about it.
+    pub late: bool,
     /// How long the read took, in milliseconds.
     pub ms: f64,
 }
@@ -47,6 +52,72 @@ pub(crate) enum PatternOp {
     Select,
     /// Open or close a disclosure, an outline row or a pop-up.
     Expand(bool),
+}
+
+/// A change of one window as a whole, in screen points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Put {
+    /// Its top left corner goes here. Its size stays.
+    At(i32, i32),
+    /// It gets this size. Its corner stays.
+    Size(i32, i32),
+    /// It gets this place and this size.
+    Over(Rect),
+    /// Into the Dock, or back out of it.
+    Minimized(bool),
+}
+
+/// What a menu step asks of an item, through the item's own actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuOp {
+    /// Open the menu of the item.
+    Open,
+    /// Run its command.
+    Press,
+    /// Close the menu that the item opened.
+    Close,
+}
+
+/// One item of a menu bar or of a menu.
+pub(crate) struct MenuNode {
+    pub node: RawNode,
+    pub handle: Handle,
+    /// Does it open a menu of its own?
+    pub opens: bool,
+    /// The chord shown beside it, such as "cmd+q", or nothing. `None` when
+    /// the app did not say in time.
+    pub shortcut: Option<String>,
+}
+
+/// What an app says of where its key presses go, seen from one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// To this window.
+    Here,
+    /// To another ordinary window of the app.
+    Elsewhere,
+    /// To a sheet, a dialog, a panel or an alert, which can belong to this
+    /// window or not. Also to another window of which the app did not say
+    /// what it is.
+    Other,
+    /// The app did not answer, or what it names cannot be compared with this
+    /// window: then nobody knows.
+    Unsure,
+    /// The app names no window at all.
+    Untold,
+}
+
+impl Keys {
+    /// From the window that the app names: `is_this` tells whether it is the
+    /// one asked about, where that can be told.
+    pub fn to_named(is_this: Option<bool>, subrole: impl FnOnce() -> Option<String>) -> Keys {
+        match is_this {
+            Some(true) => Keys::Here,
+            Some(false) if subrole().as_deref() == Some(S_STANDARD_WINDOW) => Keys::Elsewhere,
+            Some(false) => Keys::Other,
+            None => Keys::Unsure,
+        }
+    }
 }
 
 /// What the person has allowed this process to do.
@@ -78,6 +149,33 @@ pub(crate) trait EventSink: Send + Sync {
     fn windows_changed(&self);
 }
 
+/// The live elements of the windows that steps hold on to, once for each
+/// step: two can hold the same window at a time.
+#[derive(Default)]
+pub(crate) struct HeldWindows(Vec<(u64, Handle)>);
+
+impl HeldWindows {
+    /// One more step holds the window, or with `None` one less.
+    pub fn set(&mut self, window: u64, element: Option<Handle>) {
+        if let Some(element) = element {
+            self.0.push((window, element));
+        } else if let Some(at) = self.0.iter().position(|(id, _)| *id == window) {
+            self.0.remove(at);
+        }
+    }
+
+    pub fn get(&self, window: u64) -> Option<Handle> {
+        let mut newest = self.0.iter().rev();
+        let held = newest.find(|(id, _)| *id == window);
+        held.map(|(_, element)| Arc::clone(element))
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// The operating system as the engine needs it. Every method may be called
 /// from any thread and returns within the read deadline.
 pub(crate) trait Sys: Send + Sync {
@@ -85,6 +183,21 @@ pub(crate) trait Sys: Send + Sync {
 
     /// Visible windows front to back, then minimized ones.
     fn windows(&self) -> Result<Vec<WindowInfo>>;
+
+    /// The same for what became of the windows of this app. `None` also
+    /// when the app did not answer for them: without its word a title is
+    /// empty, and a window in the Dock can be missing.
+    fn windows_told_by(&self, pid: u32) -> Option<Vec<WindowInfo>>;
+
+    /// Is there still such a window, though it is in no list: on another
+    /// Space, or with its app hidden? `false` once it has closed.
+    fn still_there(&self, window: u64) -> bool;
+
+    /// Until this is called with `None`, the listed window with this id is
+    /// this live element, whatever else is like it. For a step that made
+    /// sure which one it is, and changes what it could be told by. When two
+    /// steps hold it, it stays held until both have let go (see [`HeldWindows`]).
+    fn hold_window(&self, window: u64, element: Option<Handle>);
 
     /// Read the whole accessibility tree of a window.
     fn read_window(&self, info: &WindowInfo, deadline: Duration) -> Result<ReadOut>;
@@ -102,11 +215,12 @@ pub(crate) trait Sys: Send + Sync {
     /// when the system cannot say.
     fn covered(&self, handle: &Handle, x: i32, y: i32) -> Option<bool>;
 
-    /// Does the app say this window takes its key presses? `Some(false)`
-    /// only when the app names another ordinary window. `None` when it
-    /// cannot say: a sheet or a dialog holds the keys, or the app does not
-    /// answer.
-    fn key_window(&self, info: &WindowInfo) -> Option<bool>;
+    /// Does the app say this window takes its key presses?
+    fn key_window(&self, info: &WindowInfo) -> Keys;
+
+    /// Does the app say that a sheet of this window takes its key presses, or
+    /// a sheet of such a sheet? `None` when it did not say in time.
+    fn keys_to_a_sheet(&self, info: &WindowInfo) -> Option<bool>;
 
     /// Where the element is right now, as the app says. `StaleRef` when the
     /// element is gone, `Timeout` when the app did not answer in time.
@@ -119,8 +233,9 @@ pub(crate) trait Sys: Send + Sync {
     /// that cannot be told.
     fn focused_is_password(&self) -> Option<bool>;
 
-    /// Restore a window if it is minimized and bring it and its app to the front.
-    fn bring_to_front(&self, info: &WindowInfo) -> Result<()>;
+    /// Restore a window if it is minimized and bring it and its app to the
+    /// front. `now` is asked before each request goes out.
+    fn bring_to_front(&self, info: &WindowInfo, now: &dyn Fn() -> Result<()>) -> Result<()>;
 
     /// Post real input, tagged as the engine's own.
     fn send(&self, events: &[InputEvent]) -> Result<()>;
@@ -136,6 +251,49 @@ pub(crate) trait Sys: Send + Sync {
 
     /// The rectangle of every display; the main display is first.
     fn screens(&self) -> Vec<Rect>;
+
+    /// Every display: its rectangle, how many pixels a point has on it, and
+    /// whether it is the main one.
+    fn displays(&self) -> Vec<(Rect, f64, bool)>;
+
+    /// The live element of a window out of this list. It stays the window's
+    /// own when the window moves, which a rectangle does not. `Refused` when
+    /// the app has two windows that this could be.
+    fn window_handle(&self, info: &WindowInfo, list: &[WindowInfo]) -> Result<Handle>;
+
+    /// Where the app says its window is, and whether it is in the Dock.
+    fn window_place(&self, window: &Handle) -> Result<(Rect, bool)>;
+
+    /// Ask the app of a window for a change. `now` is asked before each
+    /// request goes out, once the app has said that it allows it. An error
+    /// means that nothing was changed; what came of it otherwise is for
+    /// `window_place` to tell. `Ok(true)` means the app had not answered
+    /// when the call gave up, and may still do it.
+    fn put(&self, window: &Handle, to: &Put, now: &dyn Fn() -> Result<()>) -> Result<bool>;
+
+    /// The menu bar and the Dock, which a maximized window leaves free.
+    fn kept_free(&self, window: &Handle) -> KeptFree;
+
+    /// The items of the menu bar of a window's app, the Apple menu first.
+    /// Empty when the app has none, `Timeout` when they could not be read
+    /// by the deadline.
+    fn menu_bar(&self, info: &WindowInfo, deadline: Duration) -> Result<Vec<MenuNode>>;
+
+    /// Does the menu that an item opened show?
+    fn menu_shows(&self, item: &Handle) -> Result<bool>;
+
+    /// The items of the menu that an item opened. `None` while it does not
+    /// show, `Timeout` when they could not be read by the deadline.
+    fn menu_below(&self, item: &Handle, deadline: Duration) -> Result<Option<Vec<MenuNode>>>;
+
+    /// One menu item as it is now, open menu or not.
+    fn menu_item(&self, item: &Handle) -> Result<RawNode>;
+
+    /// Run one of an item's own actions. `now` is asked right before, once
+    /// the app has said what the item offers. `Refused` when it offers no
+    /// such action. `Ok(true)` means the app had not answered when the call
+    /// gave up, which one that shows a menu does not do before that closes.
+    fn menu_op(&self, item: &Handle, op: MenuOp, now: &dyn Fn() -> Result<()>) -> Result<bool>;
 
     /// Capture a screen rectangle, or as much of it as one capture can hold.
     fn capture(&self, rect: Rect) -> Result<Shot>;
