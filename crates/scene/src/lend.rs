@@ -258,7 +258,7 @@ mod tests {
     impl Drop for Alone {
         fn drop(&mut self) {
             let begun = Instant::now();
-            while anything_down() && begun.elapsed() < Duration::from_secs(5) {
+            while anything_down() && begun.elapsed() < AMPLE {
                 std::thread::sleep(Duration::from_millis(1));
             }
             if !std::thread::panicking() {
@@ -267,20 +267,21 @@ mod tests {
         }
     }
 
-    /// Short waits, so that no test takes long.
-    const QUICK: Waits = Waits {
-        read: Duration::from_millis(60),
-        write: Duration::from_millis(60),
-        back: Duration::from_millis(60),
-    };
-    /// Short ones too, but giving back has all the time it takes.
+    /// More than the slowest machine needs for a step. Nothing waits for this
+    /// long unless something is wrong.
+    const AMPLE: Duration = Duration::from_secs(10);
     const PATIENT: Waits = Waits {
-        read: Duration::from_millis(120),
-        back: Duration::from_secs(5),
-        ..QUICK
+        read: AMPLE,
+        write: AMPLE,
+        back: AMPLE,
     };
-    /// Too long for either of them.
-    const LONG: Duration = Duration::from_millis(400);
+    /// A wait that a test wants to see end.
+    const SHORT: Duration = Duration::from_millis(60);
+    /// Time enough for the thread to get to its first change, and short enough
+    /// to wait for.
+    const READS: Duration = Duration::from_millis(1000);
+    /// Longer than `READS` and `SHORT` together.
+    const LONG: Duration = Duration::from_millis(2500);
 
     const TOO_LATE: &str = "the clipboard did not take the text in time; nothing was pasted";
     const NOT_BACK: &str = "; the old clipboard content is not back: ";
@@ -291,6 +292,8 @@ mod tests {
         /// Before it may change something, after that, before it gives back,
         /// and once the caller has been told.
         slow: [Duration; 4],
+        /// At which of these it stands still until the test lets it go on.
+        stands_at: Option<usize>,
         /// Which of the first three of these fails.
         fails_at: Option<usize>,
         /// Which of them panics.
@@ -316,6 +319,10 @@ mod tests {
         fn wait(&self, at: usize) -> Result<()> {
             let slow = self.state().slow[at];
             std::thread::sleep(slow);
+            let begun = Instant::now();
+            while self.state().stands_at == Some(at) && begun.elapsed() < AMPLE {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             assert!(self.state().panics_at != Some(at), "on purpose");
             if self.state().fails_at == Some(at) {
                 return Err(Error::refused("no"));
@@ -324,7 +331,11 @@ mod tests {
         }
 
         fn lend(&self) -> Result<Loan<'_>> {
-            self.lend_with(QUICK)
+            self.lend_with(PATIENT)
+        }
+
+        fn go_on(&self) {
+            self.state().stands_at = None;
         }
 
         fn lend_with(&self, waits: Waits) -> Result<Loan<'_>> {
@@ -340,7 +351,7 @@ mod tests {
         fn after(&self) -> String {
             let begun = Instant::now();
             while !self.state().done {
-                assert!(begun.elapsed() < Duration::from_secs(5), "it never ends");
+                assert!(begun.elapsed() < AMPLE, "it never ends");
                 std::thread::sleep(Duration::from_millis(2));
             }
             self.state().now.clone()
@@ -395,16 +406,36 @@ mod tests {
     fn a_program_that_ends_waits_until_the_old_content_is_back() {
         let _alone = Alone::new();
         let fake = Fake::default();
-        fake.state().slow[2] = QUICK.back * 2;
-        fake.state().slow[3] = QUICK.back * 4;
-        let mut loan = fake.lend().unwrap();
+        fake.state().stands_at = Some(2);
+        let waits = Waits {
+            back: SHORT,
+            ..PATIENT
+        };
+        let mut loan = fake.lend_with(waits).unwrap();
         assert!(anything_down());
         // The caller does not wait for it any longer.
         assert_eq!(loan.give_back().unwrap_err(), late());
         assert_eq!(fake.state().now, "new");
-        Turn::default().end(Duration::from_secs(5));
-        assert_eq!(fake.state().now, "old");
+        let turn = Turn::default();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // The program ends first: from then on nobody gets the turn.
+                // Then the thread goes on, and stands still again once the old
+                // content is back.
+                let begun = Instant::now();
+                while turn.take(Duration::ZERO, &|| Ok(())).is_ok() {
+                    assert!(begun.elapsed() < AMPLE, "the turn is never over");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(SHORT);
+                fake.state().stands_at = Some(3);
+            });
+            turn.end(AMPLE);
+            assert_eq!(fake.state().now, "old");
+            assert!(!anything_down(), "it does not wait for what comes after");
+        });
         assert!(!fake.state().done, "what the thread does then can wait");
+        fake.go_on();
         assert_eq!(fake.after(), "old");
     }
 
@@ -429,11 +460,16 @@ mod tests {
     fn a_thread_that_reads_for_too_long_changes_nothing() {
         let _alone = Alone::new();
         let fake = Fake::default();
-        fake.state().slow[0] = QUICK.read * 2;
-        let e = fake.lend().err().unwrap();
+        fake.state().stands_at = Some(0);
+        let waits = Waits {
+            read: SHORT,
+            ..PATIENT
+        };
+        let e = fake.lend_with(waits).err().unwrap();
         // Nothing was changed, so there is nothing to say about the old one.
         assert_eq!(e, Error::timeout(TOO_LATE));
         assert!(!anything_down(), "a program may end while it still reads");
+        fake.go_on();
         assert_eq!(fake.after(), "old");
         assert_eq!(fake.state().changes, 0);
     }
@@ -444,18 +480,28 @@ mod tests {
     fn a_thread_that_writes_for_too_long_gives_back_by_itself() {
         let _alone = Alone::new();
         let still_tried = format!("{NOT_BACK}{}", late().message);
-        for (waits, fails_at, says, then, after) in [
-            (PATIENT, None, String::new(), "old", "old"),
-            (PATIENT, Some(2), format!("{NOT_BACK}no"), "new", "new"),
+        for (back, fails_at, says, then, after) in [
+            (AMPLE, None, String::new(), "old", "old"),
+            (AMPLE, Some(2), format!("{NOT_BACK}no"), "new", "new"),
             // It takes longer than the caller stays, and goes on.
-            (QUICK, None, still_tried, "new", "old"),
+            (SHORT, None, still_tried, "new", "old"),
         ] {
             let fake = Fake::default();
-            fake.state().slow[1] = LONG;
+            if back == SHORT {
+                fake.state().stands_at = Some(1);
+            } else {
+                fake.state().slow[1] = LONG;
+            }
             fake.state().fails_at = fails_at;
+            let waits = Waits {
+                read: READS,
+                write: SHORT,
+                back,
+            };
             let e = fake.lend_with(waits).err().unwrap();
             assert_eq!(e, Error::timeout(format!("{TOO_LATE}{says}")));
             assert_eq!(fake.state().now, then);
+            fake.go_on();
             assert_eq!(fake.after(), after);
         }
     }
@@ -467,15 +513,25 @@ mod tests {
         let fake = Fake::default();
         fake.state().slow[1] = LONG;
         fake.state().fails_at = Some(1);
-        assert_eq!(fake.lend_with(PATIENT).err().unwrap(), Error::refused("no"));
+        let waits = Waits {
+            read: READS,
+            write: SHORT,
+            ..PATIENT
+        };
+        assert_eq!(fake.lend_with(waits).err().unwrap(), Error::refused("no"));
     }
 
     #[test]
     fn a_thread_that_is_only_a_little_late_with_writing_is_waited_for() {
         let _alone = Alone::new();
         let fake = Fake::default();
-        fake.state().slow[1] = QUICK.read + QUICK.write / 4;
-        assert!(fake.lend().is_ok());
+        // Well past the end of the first wait.
+        fake.state().slow[1] = LONG;
+        let waits = Waits {
+            read: READS,
+            ..PATIENT
+        };
+        assert!(fake.lend_with(waits).is_ok());
         assert_eq!(fake.after(), "old");
     }
 
@@ -493,10 +549,15 @@ mod tests {
     fn a_thread_that_is_slow_to_give_back_goes_on_after_the_caller_was_told() {
         let _alone = Alone::new();
         let fake = Fake::default();
-        fake.state().slow[2] = QUICK.back * 2;
-        let mut loan = fake.lend().unwrap();
+        fake.state().stands_at = Some(2);
+        let waits = Waits {
+            back: SHORT,
+            ..PATIENT
+        };
+        let mut loan = fake.lend_with(waits).unwrap();
         assert_eq!(loan.give_back().unwrap_err().code, ErrorCode::Timeout);
         assert_eq!(fake.state().now, "new");
+        fake.go_on();
         assert_eq!(fake.after(), "old");
     }
 
@@ -511,7 +572,7 @@ mod tests {
             old: String::new(),
         };
         // On X11 a look at the clipboard still says so: our window owns it.
-        let mut loan = lend(move || Ok(keeper), |_| true, QUICK).unwrap();
+        let mut loan = lend(move || Ok(keeper), |_| true, PATIENT).unwrap();
         assert_eq!(fake.after(), "old");
         assert!(!loan.ours());
         assert_eq!(fake.state().tended, 1);
@@ -530,7 +591,7 @@ mod tests {
             let fake = Fake::default();
             fake.state().panics_at = Some(1);
             fake.state().fails_at = fails_at;
-            let e = fake.lend_with(PATIENT).err().unwrap();
+            let e = fake.lend().err().unwrap();
             assert_eq!(e.message, ended_early().message + &says);
             assert_eq!(fake.after(), after);
             assert!(fake.state().stayed);
@@ -560,14 +621,19 @@ mod tests {
     #[test]
     fn a_read_ends_in_time() {
         assert_eq!(read(|| Ok("text".into())).unwrap(), "text");
-        let begun = Instant::now();
-        let slow = || {
-            std::thread::sleep(QUICK.read * 2);
+        // It hands nothing over until the test lets it or a long time has
+        // passed, so that a read with no end fails here and does not hang.
+        let (let_go, held) = mpsc::channel::<()>();
+        let slow = move || {
+            let _ = held.recv_timeout(AMPLE);
             Ok(String::new())
         };
-        let e = read_within(slow, QUICK.read).unwrap_err();
+        let begun = Instant::now();
+        let e = read_within(slow, SHORT).unwrap_err();
+        // It did not wait for as long as a real read may take.
+        assert!(begun.elapsed() < Duration::from_millis(MAX_CLIPBOARD_MS));
+        drop(let_go);
         assert_eq!(e.code, ErrorCode::Timeout);
-        assert!(begun.elapsed() < QUICK.read * 2);
         assert_eq!(read(|| panic!("on purpose")).unwrap_err(), ended_early());
     }
 

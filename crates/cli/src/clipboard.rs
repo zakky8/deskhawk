@@ -333,7 +333,7 @@ mod tests {
     fn a_yes_sooner_than_anyone_can_read_counts_as_a_no() {
         let desktop = desktop(Copied::Text(SECRET.into()));
         let waits = Waits {
-            reading: Duration::from_millis(200),
+            reading: Duration::from_secs(2),
             ..QUICK
         };
         let v = answer(&unlimited(), &desktop, &yes, &waits, None);

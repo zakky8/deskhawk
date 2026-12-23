@@ -475,13 +475,14 @@ mod tests {
 
     const OLD: &str = "what the person copied";
 
-    /// Short waits, so that no test takes long.
+    /// Short waits, so that no test takes long. `focus` and `most` leave time
+    /// for a slow machine.
     const QUICK: Pace = Pace {
-        focus: Duration::from_millis(30),
+        focus: Duration::from_secs(1),
         look: Duration::from_millis(1),
         settled: Duration::from_millis(15),
         blind: Duration::from_millis(30),
-        most: Duration::from_millis(90),
+        most: Duration::from_secs(2),
     };
 
     /// An app whose field takes what is on the clipboard `after` that many

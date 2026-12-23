@@ -248,11 +248,12 @@ mod tests {
 
     use super::*;
 
-    /// Short waits, so that no test takes long.
-    const QUICK: Waits = Waits {
-        read: Duration::from_millis(120),
-        write: Duration::from_millis(120),
-        back: Duration::from_millis(500),
+    /// More than the slowest machine needs. Nothing waits for this long unless
+    /// something is wrong.
+    const PATIENT: Waits = Waits {
+        read: Duration::from_secs(10),
+        write: Duration::from_secs(10),
+        back: Duration::from_secs(10),
     };
 
     #[derive(Default)]
@@ -394,7 +395,7 @@ mod tests {
         let fake = copied();
         fake.state().on.push(vec![(UTF8.into(), b"two".to_vec())]);
         let before = fake.on();
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         assert!(loan.ours());
         assert_ne!(fake.on(), before);
         assert_eq!(loan.give_back().unwrap(), Back::Old);
@@ -405,7 +406,7 @@ mod tests {
     #[test]
     fn an_empty_pasteboard_is_empty_again() {
         let fake = Fake::with(&[]);
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         assert!(!fake.on().is_empty());
         assert_eq!(loan.give_back().unwrap(), Back::Old);
         assert!(fake.on().is_empty());
@@ -414,7 +415,7 @@ mod tests {
     #[test]
     fn our_text_has_the_marks_that_keep_it_out_of_history() {
         let fake = copied();
-        let _loan = lend(&fake, "a\nb \u{4F60}", QUICK).unwrap();
+        let _loan = lend(&fake, "a\nb \u{4F60}", PATIENT).unwrap();
         let on = fake.on();
         assert_eq!(on.len(), 1);
         assert_eq!(on[0][0], (UTF8.into(), "a\nb \u{4F60}".into()));
@@ -442,7 +443,7 @@ mod tests {
         ] {
             let fake = Fake::with(&[(UTF8, b"old"), (name, b"x")]);
             let before = fake.on();
-            let e = error(lend(&fake, "new", QUICK));
+            let e = error(lend(&fake, "new", PATIENT));
             assert_eq!(
                 (e.code, e.message.as_str()),
                 (ErrorCode::Refused, NOT_WHOLE)
@@ -465,7 +466,7 @@ mod tests {
                 } else {
                     Fake::with(&[(UTF8, b"s3cret"), (name, b"")])
                 };
-                let e = error(lend(&fake, "new", QUICK));
+                let e = error(lend(&fake, "new", PATIENT));
                 assert_eq!(e.message, NOT_WHOLE, "{name}");
                 let e = error(text(&fake, mark(&fake).unwrap()));
                 assert_eq!((e.code, e.message.as_str()), (ErrorCode::Refused, MARKED));
@@ -479,7 +480,7 @@ mod tests {
     fn a_type_that_is_not_handed_over_cannot_be_kept() {
         let fake = copied();
         fake.state().missing.push("public.html".into());
-        assert_eq!(error(lend(&fake, "new", QUICK)).message, NOT_WHOLE);
+        assert_eq!(error(lend(&fake, "new", PATIENT)).message, NOT_WHOLE);
         assert_eq!(fake.state().clears, 0);
     }
 
@@ -497,11 +498,11 @@ mod tests {
         let fake = copied();
         let before = fake.on();
         fake.state().broken = 1;
-        assert_eq!(error(lend(&fake, "new", QUICK)).message, "not taken");
+        assert_eq!(error(lend(&fake, "new", PATIENT)).message, "not taken");
         assert_eq!(fake.on(), before);
         // Both fail: that is told.
         fake.state().broken = 2;
-        let e = error(lend(&fake, "new", QUICK));
+        let e = error(lend(&fake, "new", PATIENT));
         assert!(e.message.contains("is not back"), "{}", e.message);
     }
 
@@ -510,7 +511,7 @@ mod tests {
         let fake = copied();
         let before = fake.on();
         fake.state().panics = true;
-        assert!(lend(&fake, "new", QUICK).is_err());
+        assert!(lend(&fake, "new", PATIENT).is_err());
         assert_eq!(fake.on(), before);
         assert_eq!(fake.state().clears, 2);
     }
@@ -536,7 +537,7 @@ mod tests {
         for at in 1..=3 {
             let fake = copied();
             fake.state().copies_at = Some(("data", at));
-            let e = error(lend(&fake, "new", QUICK));
+            let e = error(lend(&fake, "new", PATIENT));
             assert_eq!(e.code, ErrorCode::Refused, "{at}");
             assert_eq!(fake.state().clears, 0, "{at}");
             assert_eq!(fake.on()[0][0].1, b"newer", "{at}");
@@ -546,20 +547,20 @@ mod tests {
     #[test]
     fn what_another_program_copied_since_is_left_alone() {
         let fake = copied();
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         fake.copy(&[(UTF8, b"newer")]);
         assert!(!loan.ours());
         assert_eq!(loan.give_back().unwrap(), Back::Newer);
         assert_eq!(fake.on()[0][0].1, b"newer");
 
         // Also when that happens in the middle of giving back, or of lending.
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         fake.state().copies_at = Some(("write", 1));
         assert_eq!(loan.give_back().unwrap(), Back::Newer);
         assert_eq!(fake.on()[0][0].1, b"newer");
         fake.copy(&[(UTF8, b"old")]);
         fake.state().copies_at = Some(("write", 1));
-        let e = error(lend(&fake, "new", QUICK));
+        let e = error(lend(&fake, "new", PATIENT));
         assert!(e.message.ends_with("left alone"), "{}", e.message);
         assert_eq!(fake.on()[0][0].1, b"newer");
     }

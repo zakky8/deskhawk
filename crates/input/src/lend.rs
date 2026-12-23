@@ -528,12 +528,16 @@ mod tests {
     use super::*;
     use crate::ErrorCode;
 
-    /// Short waits, so that no test takes long.
-    const QUICK: Waits = Waits {
-        read: Duration::from_millis(120),
-        write: Duration::from_millis(120),
-        back: Duration::from_millis(80),
+    /// More than the slowest machine needs for a step. Nothing waits for this
+    /// long unless something is wrong.
+    const AMPLE: Duration = Duration::from_secs(10);
+    const PATIENT: Waits = Waits {
+        read: AMPLE,
+        write: AMPLE,
+        back: AMPLE,
     };
+    /// A wait that a test wants to see end.
+    const SHORT: Duration = Duration::from_millis(60);
     const OPEN: Duration = Duration::from_millis(40);
 
     fn lend<'a>(fake: &'a Fake, text: &str, waits: Waits) -> Result<Loan<'a>> {
@@ -561,8 +565,8 @@ mod tests {
         asked: Vec<u32>,
         emptied: usize,
         pumped: usize,
-        /// How long the owner takes to hand something over.
-        slow: Duration,
+        /// The owner hands nothing over until the test lets it.
+        stuck: bool,
         /// So many writes work, then `broken` of them do not.
         writes: usize,
         broken: usize,
@@ -615,7 +619,7 @@ mod tests {
         fn done(&self) {
             let begun = Instant::now();
             while !self.state().windows.is_empty() {
-                assert!(begun.elapsed() < Duration::from_secs(5), "it never ends");
+                assert!(begun.elapsed() < AMPLE, "it never ends");
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
@@ -655,13 +659,15 @@ mod tests {
             Ok(state.on.iter().map(|item| item.format.clone()).collect())
         }
         fn get(&self, format: u32) -> Option<Vec<u8>> {
-            let slow = {
+            {
                 let mut state = self.state();
                 assert!(state.opened.is_some());
                 state.asked.push(format);
-                state.slow
-            };
-            std::thread::sleep(slow);
+            }
+            let begun = Instant::now();
+            while self.state().stuck && begun.elapsed() < AMPLE {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let state = self.state();
             state
                 .on
@@ -733,7 +739,7 @@ mod tests {
     fn the_old_content_comes_back_byte_for_byte_and_in_its_order() {
         let fake = copied();
         let before = fake.on();
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         assert!(loan.ours());
         assert_ne!(fake.on(), before);
         assert_eq!(loan.give_back().unwrap(), Back::Old);
@@ -745,7 +751,7 @@ mod tests {
     #[test]
     fn an_empty_clipboard_is_empty_again() {
         let fake = Fake::with(&[]);
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         assert!(!fake.on().is_empty());
         assert_eq!(loan.give_back().unwrap(), Back::Old);
         assert!(fake.on().is_empty());
@@ -754,7 +760,7 @@ mod tests {
     #[test]
     fn the_text_has_every_mark_before_it_is_there() {
         let fake = copied();
-        let _loan = lend(&fake, "a\nb", QUICK).unwrap();
+        let _loan = lend(&fake, "a\nb", PATIENT).unwrap();
         let on: Vec<(String, Vec<u8>)> = fake
             .on()
             .into_iter()
@@ -782,7 +788,7 @@ mod tests {
                 (number, "", Some(b"x")),
             ]);
             let before = fake.on();
-            let e = error(lend(&fake, "new", QUICK));
+            let e = error(lend(&fake, "new", PATIENT));
             assert_eq!(
                 (e.code, e.message.as_str()),
                 (ErrorCode::Refused, NOT_WHOLE)
@@ -794,7 +800,7 @@ mod tests {
         }
         for name in ["DataObject", "Ole Private Data", "Embed Source", "x"] {
             let fake = Fake::with(&[(0, name, Some(b"x"))]);
-            assert_eq!(error(lend(&fake, "new", QUICK)).message, NOT_WHOLE);
+            assert_eq!(error(lend(&fake, "new", PATIENT)).message, NOT_WHOLE);
             fake.done();
             assert_eq!(fake.state().emptied, 0, "{name}");
         }
@@ -816,7 +822,7 @@ mod tests {
             ("canincludeinclipboardhistory", Some(&[0, 0, 0, 0][..])),
         ] {
             let fake = Fake::with(&[(CF_UNICODETEXT, "", Some(b"o\0\0\0")), (0, name, data)]);
-            let e = error(lend(&fake, "new", QUICK));
+            let e = error(lend(&fake, "new", PATIENT));
             assert_eq!(
                 (e.code, e.message.as_str()),
                 (ErrorCode::Refused, NOT_WHOLE)
@@ -837,7 +843,7 @@ mod tests {
             (CF_UNICODETEXT, "", Some(b"o\0\0\0")),
             (0, "HTML Format", None),
         ]);
-        assert_eq!(error(lend(&fake, "new", QUICK)).message, NOT_WHOLE);
+        assert_eq!(error(lend(&fake, "new", PATIENT)).message, NOT_WHOLE);
         fake.done();
         assert_eq!(fake.state().emptied, 0);
 
@@ -846,7 +852,7 @@ mod tests {
             (CF_UNICODETEXT, "", Some(b"o\0\0\0")),
             (0, SMART_PASTE, None),
         ]);
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         assert_eq!(loan.give_back().unwrap(), Back::Old);
         let on = fake.on();
         assert_eq!(on.len(), 2);
@@ -860,7 +866,7 @@ mod tests {
             (CF_TEXT, "", Some(&most)),
             (CF_LOCALE, "", Some(&[9, 4, 0, 0])),
         ]);
-        let refused = lend(&fake, "new", Waits::DEFAULT);
+        let refused = lend(&fake, "new", PATIENT);
         assert_eq!(error(refused).message, NOT_WHOLE);
         fake.done();
         assert_eq!(fake.state().emptied, 0);
@@ -875,7 +881,7 @@ mod tests {
                 let mut state = fake.state();
                 (state.writes, state.broken) = (works, 1);
             }
-            assert_eq!(error(lend(&fake, "new", QUICK)).message, "no room");
+            assert_eq!(error(lend(&fake, "new", PATIENT)).message, "no room");
             fake.done();
             assert_eq!(fake.on(), before, "{works}");
         }
@@ -885,7 +891,7 @@ mod tests {
             let mut state = fake.state();
             (state.writes, state.broken) = (1, 2);
         }
-        let e = error(lend(&fake, "new", QUICK));
+        let e = error(lend(&fake, "new", PATIENT));
         assert!(e.message.contains("is not back"), "{}", e.message);
     }
 
@@ -894,7 +900,7 @@ mod tests {
         let fake = copied();
         let before = fake.on();
         fake.state().panics = true;
-        assert!(lend(&fake, "new", QUICK).is_err());
+        assert!(lend(&fake, "new", PATIENT).is_err());
         fake.done();
         assert_eq!(fake.on(), before);
         assert_eq!(fake.state().emptied, 2);
@@ -904,7 +910,7 @@ mod tests {
     #[test]
     fn what_another_program_copied_since_is_left_alone() {
         let fake = copied();
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let mut loan = lend(&fake, "new", PATIENT).unwrap();
         fake.copy(&[(CF_UNICODETEXT, "", Some(b"n\0\0\0"))]);
         let newer = fake.on();
         assert!(!loan.ours());
@@ -916,7 +922,7 @@ mod tests {
     fn a_loan_that_is_dropped_gives_the_old_content_back() {
         let fake = copied();
         let before = fake.on();
-        drop(lend(&fake, "new", QUICK).unwrap());
+        drop(lend(&fake, "new", PATIENT).unwrap());
         fake.done();
         assert_eq!(fake.on(), before);
     }
@@ -925,7 +931,10 @@ mod tests {
     fn a_clipboard_that_is_in_use_is_not_waited_for_for_long() {
         let fake = copied();
         fake.state().held = true;
-        assert_eq!(error(lend(&fake, "new", QUICK)).message, "in use");
+        let begun = Instant::now();
+        assert_eq!(error(lend(&fake, "new", PATIENT)).message, "in use");
+        // Giving back may wait for longer than this, lending may not.
+        assert!(begun.elapsed() < PATIENCE / 2);
         fake.done();
         assert_eq!(fake.state().emptied, 0);
     }
@@ -934,11 +943,21 @@ mod tests {
     fn after_the_caller_has_left_nothing_is_written() {
         let fake = copied();
         let before = fake.on();
-        fake.state().slow = QUICK.read;
+        fake.state().stuck = true;
+        let waits = Waits {
+            read: SHORT,
+            ..PATIENT
+        };
         let begun = Instant::now();
-        let e = error(lend(&fake, "new", QUICK));
+        let e = error(lend(&fake, "new", waits));
         assert_eq!(e.code, ErrorCode::Timeout);
-        assert!(begun.elapsed() < QUICK.read + QUICK.write);
+        assert!(begun.elapsed() < PATIENT.write, "nothing is being written");
+        // The thread may be slower than the caller, but it does start to read.
+        while fake.state().asked.is_empty() {
+            assert!(begun.elapsed() < AMPLE, "it never reads");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        fake.state().stuck = false;
         fake.done();
         assert_eq!(fake.state().emptied, 0);
         assert_eq!(fake.on(), before);
@@ -948,7 +967,11 @@ mod tests {
     fn old_content_that_finds_no_way_back_is_tried_again_after_the_caller_was_told() {
         let fake = copied();
         let before = fake.on();
-        let mut loan = lend(&fake, "new", QUICK).unwrap();
+        let waits = Waits {
+            back: SHORT,
+            ..PATIENT
+        };
+        let mut loan = lend(&fake, "new", waits).unwrap();
         fake.state().held = true;
         assert_eq!(error(loan.give_back()).code, ErrorCode::Timeout);
         assert_ne!(fake.on(), before);
@@ -960,10 +983,10 @@ mod tests {
     #[test]
     fn the_window_answers_messages_while_the_text_is_lent() {
         let fake = copied();
-        let _loan = lend(&fake, "new", QUICK).unwrap();
+        let _loan = lend(&fake, "new", PATIENT).unwrap();
         let begun = Instant::now();
         while fake.state().pumped < 2 {
-            assert!(begun.elapsed() < Duration::from_secs(5), "never");
+            assert!(begun.elapsed() < AMPLE, "never");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -983,7 +1006,7 @@ mod tests {
             assert_eq!(data[data.len() - 2..], [0, 0]);
         }
         let fake = copied();
-        assert_eq!(error(lend(&fake, "a\0b", QUICK)).code, ErrorCode::Invalid);
+        assert_eq!(error(lend(&fake, "a\0b", PATIENT)).code, ErrorCode::Invalid);
     }
 
     #[test]
