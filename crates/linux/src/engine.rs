@@ -480,6 +480,16 @@ impl Engine {
     /// tracked window the differences from the previous read enter the
     /// timeline.
     pub fn refresh(&self, info: &WindowInfo) -> Result<ReadSummary> {
+        self.read(info, |id| self.still_listed(id).map(|_| ()))
+    }
+
+    /// Read a window, and right after that let `is_open` say whether it
+    /// closed meanwhile.
+    fn read(
+        &self,
+        info: &WindowInfo,
+        is_open: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<ReadSummary> {
         if !info.accessible {
             return Err(Error::new(ErrorCode::NoAccess, "the window cannot be read"));
         }
@@ -493,7 +503,7 @@ impl Engine {
             .read_window(id, deadline)
             .map_err(|e| self.window_error(id, e))?;
         // The window can have closed while it was being read; its model must not come back.
-        self.still_listed(id)?;
+        is_open(id)?;
         let summary = self.commit(info, out);
         drop(turn);
         Ok(summary)
@@ -660,6 +670,19 @@ impl Engine {
     /// Read a window by id right now, whatever the model says.
     pub fn force_read(&self, id: u64) -> Result<ReadSummary> {
         self.refresh(&self.still_listed(id)?)
+    }
+
+    /// Read a window by id for the last time before a key goes out. To list
+    /// the windows can take its time, and what was read would be old by then.
+    /// So no list is made after the read, also not when an event came: the
+    /// one there is tells whether the window closed meanwhile.
+    pub fn last_look(&self, id: u64) -> Result<ReadSummary> {
+        self.read(&self.still_listed(id)?, |id| {
+            if lock(&self.hub.wins).list.iter().any(|w| w.id == id) {
+                return Ok(());
+            }
+            Err(Error::not_found("the window closed"))
+        })
     }
 
     /// A window that was there before. It closed only when a list was made

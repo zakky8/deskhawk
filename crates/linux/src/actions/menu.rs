@@ -59,6 +59,16 @@ impl Bar<'_> {
         self.bounds.program(&self.window.app)
     }
 
+    /// The items of the menu that the last of these opened, or of the bar, as
+    /// the window was read last. `None` when it does not show.
+    fn items_read(&self, opened: &[Element]) -> Result<Option<Vec<Element>>> {
+        let all = self.engine.elements_of(self.window.id).unwrap_or_default();
+        match opened.last() {
+            Some(item) => Ok(menu::shown_items(&all, &item.r)),
+            None => menu::bar_items(&all, false),
+        }
+    }
+
     /// Run one of the item's own actions. Says first whether the request
     /// went out to the app, then what came of it: `Ok(true)` when the app
     /// was still busy with it when the engine stopped waiting.
@@ -141,7 +151,8 @@ impl Bar<'_> {
         let out = Cell::new(false);
         let now = || {
             // This look takes the app some time, so the rest comes after it.
-            if_shown(self.shows(opened))?;
+            self.engine.last_look(self.window.id)?;
+            if_shown(self.items_read(opened).map(|items| items.is_some()))?;
             if self.engine.sys.in_front() != front {
                 return Err(another_in_front());
             }
@@ -183,11 +194,7 @@ impl Menus for Bar<'_> {
     fn items(&self, opened: &[Element]) -> Result<Option<Vec<Element>>> {
         *self.read.borrow_mut() = opened.to_vec();
         self.engine.force_read(self.window.id)?;
-        let all = self.engine.elements_of(self.window.id).unwrap_or_default();
-        match opened.last() {
-            Some(item) => Ok(menu::shown_items(&all, &item.r)),
-            None => menu::bar_items(&all, false),
-        }
+        self.items_read(opened)
     }
 
     fn rank(&self, item: &Element, name: &str) -> Option<u8> {

@@ -1318,6 +1318,63 @@ fn a_key_for_a_menu_goes_to_one_that_is_open_and_nowhere_else() {
     });
 }
 
+/// A window event makes the list of windows old, and to make it again takes
+/// its time. When one comes while the app answers the last look before a key,
+/// the list has to wait until the key is out.
+#[test]
+fn no_list_of_windows_is_made_between_the_last_look_at_a_menu_and_its_key() {
+    fn closes(fake: &Fake) {
+        let mut s = fake.state();
+        s.desk.chosen = None;
+        s.show_menu("/w1/File", false);
+    }
+    fn overtakes(fake: &Fake) {
+        fake.state().overtake(2);
+    }
+    let event_then_closes: Happens = |fake| {
+        fake.hub.windows_dirty();
+        fake.state().desk.at_question = Some((1, closes));
+    };
+    let event_then_overtakes: Happens = |fake| {
+        fake.hub.windows_dirty();
+        fake.state().desk.at_question = Some((1, overtakes));
+    };
+    std::thread::scope(|scope| {
+        for path in [["File", "New"], ["File", "Print"]] {
+            let asked = no_key_goes_astray(path, usize::MAX, |_| ());
+            for happens in [event_then_closes, event_then_overtakes] {
+                for n in 1..=asked {
+                    scope.spawn(move || no_key_goes_astray(path, n, happens));
+                }
+            }
+        }
+    });
+}
+
+/// The app still tells what was in the window, but a list made meanwhile has
+/// it no more.
+#[test]
+fn a_window_that_closes_during_the_last_look_is_not_seen_open() {
+    let fake = notes(true);
+    let d = fake.desktop();
+    assert!(d.engine.last_look(1).is_ok());
+    let closes: Happens = |fake| {
+        let seq = fake.hub.timeline.seq();
+        fake.state().windows.clear();
+        fake.hub.windows_dirty();
+        let began = Instant::now();
+        let changes = || fake.hub.timeline.changes_since(seq).0;
+        let gone = |kind: &ChangeKind| matches!(kind, ChangeKind::WindowClosed { .. });
+        while !changes().iter().any(|c| gone(&c.kind)) {
+            assert!(began.elapsed() < TIME, "nobody made a list");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    fake.state().desk.at_question = Some((1, closes));
+    let e = d.engine.last_look(1).err().expect("the window closed");
+    assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+}
+
 /// The engine lists the windows and reads them again when something changed.
 /// What a test planned for a question of a step does not happen then.
 #[test]
