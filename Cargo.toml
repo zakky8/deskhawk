@@ -20,17 +20,21 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zakky8/deskhawk"
 rust-version = "1.95"
+# The crates that `cargo install deskhawk` needs say otherwise themselves.
 publish = false
 
 [workspace.dependencies]
-deskhawk-core = { path = "crates/core" }
-deskhawk-capture = { path = "crates/capture" }
-deskhawk-input = { path = "crates/input" }
-deskhawk-scene = { path = "crates/scene" }
-deskhawk-win = { path = "crates/win" }
-deskhawk-mac = { path = "crates/mac" }
-deskhawk-linux = { path = "crates/linux" }
-deskhawk-overlay = { path = "crates/overlay" }
+# These crates are published together and only fit each other in the same
+# version, so each one is asked for exactly. Change these numbers together with
+# `version` above: cargo stops with an error until they agree.
+deskhawk-core = { path = "crates/core", version = "=0.1.6" }
+deskhawk-capture = { path = "crates/capture", version = "=0.1.6" }
+deskhawk-input = { path = "crates/input", version = "=0.1.6" }
+deskhawk-scene = { path = "crates/scene", version = "=0.1.6" }
+deskhawk-win = { path = "crates/win", version = "=0.1.6" }
+deskhawk-mac = { path = "crates/mac", version = "=0.1.6" }
+deskhawk-linux = { path = "crates/linux", version = "=0.1.6" }
+deskhawk-overlay = { path = "crates/overlay", version = "=0.1.6" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 png = "0.18"

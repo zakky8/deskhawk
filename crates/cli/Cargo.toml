@@ -6,7 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+readme = "README.md"
+keywords = ["automation", "accessibility", "desktop", "agent", "mcp"]
+categories = ["command-line-utilities", "accessibility"]
+include = ["/src/**", "/assets/**", "/build.rs", "/README.md", "/LICENSE-*"]
+publish = ["crates-io"]
 
 [lib]
 name = "deskhawk"

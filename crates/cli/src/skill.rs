@@ -4,8 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// `skills/deskhawk/SKILL.md`, built into the program.
-pub const TEXT: &str = include_str!("../../../skills/deskhawk/SKILL.md");
+/// `skills/deskhawk/SKILL.md`, built into the program. It is read from a copy
+/// in this crate's own folder, because a published package holds only files of
+/// that folder. A test below keeps the two the same.
+pub const TEXT: &str = include_str!("../assets/SKILL.md");
 
 /// The `description:` line of the frontmatter. An agent reads it in every
 /// session to decide whether to load the skill, so it is kept short.
@@ -331,6 +333,20 @@ mod tests {
         // to a door the program may not have.
         let lower = TEXT.to_lowercase();
         assert!(!lower.contains("mcp") && !lower.contains("model context"));
+    }
+
+    /// The skill is written in `skills/`, and the program is built from the
+    /// copy. A published package has no `skills/` folder beside it.
+    #[test]
+    fn the_copy_in_this_crate_is_the_skill() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/deskhawk/SKILL.md");
+        let Ok(text) = fs::read_to_string(source) else {
+            return;
+        };
+        assert!(
+            text.replace("\r\n", "\n") == TEXT.replace("\r\n", "\n"),
+            "copy skills/deskhawk/SKILL.md over crates/cli/assets/SKILL.md"
+        );
     }
 
     fn scratch(name: &str) -> PathBuf {
