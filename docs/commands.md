@@ -366,9 +366,9 @@ Not in the 0.1.6 download. When it is on, a step that would press a control whos
 | `deskhawk confirm on` | Turns it on at once |
 | `deskhawk confirm off` | Turns it off, after the person at the PC answers Yes in a box |
 
-**It goes by the name alone and cannot catch everything.** A button with a picture and no name, a click at `X,Y` or on a picture item, typed text, Enter in a text field, a name in a language without a list, and a button that is called something else are not asked about. [safety.md](safety.md#the-question-before-a-risky-press) has the whole list, the languages, and how the box works.
+**It goes by the name alone and cannot catch everything.** A button with a picture and no name, a click on a picture item, a `drag`, Enter in a text field, a name in a language without a list, and a button that is called something else are not asked about. [safety.md](safety.md#the-question-before-a-risky-press) has the whole list, the languages, and how the box works.
 
-**Which steps wait.** `invoke`, `toggle`, `select`, `click` on a ref, the last item of `menu`, and `key` or `hold` with Enter or Space when the control that has the keyboard is such a one. Each such press asks again.
+**Which steps wait.** `invoke`, `toggle`, `select`, `click` on a ref or at `X,Y`, and the last item of `menu`. Also `key` or `hold` with Enter or Space, and `type` with a space or a line break in the text, when the control that has the keyboard, or the one that `--into` names, is such a one. Each such press asks again.
 
 **What a refusal looks like.** The step is `refused` and says why, with the kind and the word of DeskHawk's own list that fits:
 
@@ -380,6 +380,7 @@ refused: not pressed: the person at the PC did not say Yes (by its name this con
 - When no box can be shown, the reply says `the person at the PC could not be asked:` and the reason. With the fake desktop that is always so.
 - While the person uses the mouse or keyboard, or while a step of another call runs, the step waits up to three seconds for each and is then refused; the code is `paused` when it was the person. While the engine is stopped nobody is asked, and the code is `stopped`.
 - When the control or its window changed while the box was open, the code is `stale_ref` and nothing is pressed, also after a Yes. Look again before another try.
+- A text with a space or a line break after a Tab is refused at once in a window that has such a control, and nobody is asked. End the text with the Tab and type the rest in a step of its own.
 - The rest of the `act` is skipped, unless `--keep-going` was given.
 
 The time that the person takes counts toward the 45 seconds of a call that has a window step or a `menu` in it, so put what comes after a risky press in a call of its own.

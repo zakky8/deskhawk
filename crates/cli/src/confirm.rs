@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::risk::{risk_of, Risk, RiskKind};
-use deskhawk_core::{Desktop, Error, Result, Step, Target, WindowInfo};
+use deskhawk_core::{Desktop, Element, Error, Result, Step, WindowInfo};
 use deskhawk_scene::keys::{parse_chord, VK_RETURN, VK_SPACE};
 use serde_json::{json, Map, Value};
 
@@ -46,6 +46,9 @@ pub const OFF_TITLE: &str = "DeskHawk: stop asking before a risky press?";
 /// What an engine is told when a menu step has come to a risky item. The host
 /// asks the person then and runs the step again after a Yes.
 pub const ASKS_FIRST: &str = "the person at the PC is asked before this item is pressed";
+/// Why a text is not typed that moves on with a Tab and presses then. Which
+/// control has the keyboard by that time cannot be looked at before.
+pub const AFTER_A_TAB: &str = "a Tab in this text can move to a control that needs the person's Yes, and a space or a line break after it can press that; type what follows the Tab in a step of its own";
 /// The line in `status` while it is on.
 pub const LINE: &str =
     "asks first: a press that by its name sends, deletes, pays or publishes needs the person's Yes";
@@ -239,15 +242,27 @@ fn caller_left() -> bool {
 
 // ------------------------------------------------------------------- the press
 
-/// Could this step press a control? A click on a point, typed text and every
-/// key but Enter and Space are not looked at.
+/// Could this step press a control? A drag, a paste and every key but Enter
+/// and Space are not looked at.
 pub fn presses(step: &Step) -> bool {
     match step {
-        Step::Invoke { .. } | Step::Toggle { .. } | Step::Select { .. } | Step::Menu { .. } => true,
-        Step::Click { target, .. } => matches!(target, Target::Ref(_)),
+        Step::Invoke { .. }
+        | Step::Toggle { .. }
+        | Step::Select { .. }
+        | Step::Menu { .. }
+        | Step::Click { .. } => true,
         Step::Key { chord } | Step::Hold { chord, .. } => key_presses(chord),
+        Step::Type { text, .. } => text_presses(text),
         _ => false,
     }
+}
+
+/// Can this text, typed, press the control that has the keyboard? An engine
+/// types a line break as Enter. A Tab moves on and presses nothing. The other
+/// signs that are not seen are counted too, as some system could take one of
+/// them for Enter; where they do no harm nothing is lost.
+pub fn text_presses(text: &str) -> bool {
+    text.contains(|c: char| c != '\t' && (c.is_whitespace() || c.is_control()))
 }
 
 /// Is this Enter or Space, alone or with modifiers? The control that has the
@@ -285,6 +300,16 @@ impl Pressing {
             title: window.title.clone(),
             risk,
         })
+    }
+
+    /// The first of these controls of a window that is risky.
+    pub fn first<'a>(
+        window: &WindowInfo,
+        controls: impl IntoIterator<Item = &'a Element>,
+    ) -> Option<Self> {
+        controls
+            .into_iter()
+            .find_map(|e| Self::of(window, Some(&e.r), &e.role, &e.name))
     }
 
     /// Why it was not pressed. It names nothing that an app wrote.

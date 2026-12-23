@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use deskhawk_core::{
     Bounds, Change, Effect, Element, ElementColors, ErrorCode, FindHit, Look, LookTarget,
-    MouseButton, Query, Rect, SeeOptions, Snapshot, Status, StepResult, WaitResult, WaitUntil,
-    WindowSel,
+    MouseButton, Query, Rect, SeeOptions, Snapshot, Status, StepResult, Target, WaitResult,
+    WaitUntil, WindowSel,
 };
 
 use super::*;
@@ -21,16 +21,18 @@ const QUICK: Waits = Waits {
     answer: Duration::from_millis(80),
 };
 
-/// A folder of this test's own under `target`.
+/// A folder under `target` that no other test has, also one with this name.
 fn scratch(name: &str) -> PathBuf {
+    static MADE: AtomicUsize = AtomicUsize::new(0);
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("target")
         .join("tmp")
         .join(format!(
-            "deskhawk-unit-confirm-{name}-{}",
-            std::process::id()
+            "deskhawk-unit-confirm-{name}-{}-{}",
+            std::process::id(),
+            MADE.fetch_add(1, Ordering::SeqCst)
         ));
     let _ = fs::remove_dir_all(&dir);
     dir
@@ -168,6 +170,16 @@ fn typed(text: &str) -> Step {
     }
 }
 
+fn typed_into(r: &str, text: &str) -> Step {
+    Step::Type {
+        text: text.into(),
+        into: Some(r.into()),
+    }
+}
+
+/// A point on the button "Send" of the trial.
+const SEND: Target = Target::Point { x: 970, y: 560 };
+
 fn menu(path: &[&str]) -> Step {
     Step::Menu {
         window: WindowSel::Id(EDITOR_ID),
@@ -205,6 +217,20 @@ fn sends() -> Vec<Step> {
             chord: "space".into(),
             ms: 60,
         },
+        click(SEND),
+        Step::Click {
+            target: SEND,
+            button: MouseButton::Middle,
+            count: 2,
+            with: "shift".into(),
+        },
+        typed("\n"),
+        typed(" "),
+        typed("Dear Ada,\r\nyours"),
+        // What comes before a Tab goes to the button too.
+        typed("\n\thello"),
+        typed_into("e12", "\n"),
+        typed_into("e12", "a b"),
     ]
 }
 
@@ -509,7 +535,7 @@ fn a_control_that_changed_while_the_box_was_open_is_not_pressed() {
             change(desktop);
             Ok(true)
         });
-        for step in [invoke("e12"), key("enter")] {
+        for step in [invoke("e12"), key("enter"), click(SEND), typed("\n")] {
             trial.desktop.alter("e12", |e| {
                 e.name = "Send".into();
                 e.role = "button".into();
@@ -567,6 +593,54 @@ fn a_key_waits_until_the_control_has_the_keyboard_back() {
     assert_eq!(trial.desktop.take_done(), [""; 0]);
 }
 
+/// The box can have been over the point. Until it is gone no click goes out,
+/// also when the limit counts it as a window outside.
+#[test]
+fn a_click_at_a_point_waits_until_the_box_is_gone_from_there() {
+    for limited in [false, true] {
+        let trial = Trial::new("point-free", |desktop| {
+            desktop.place(EDITOR_ID, Rect::new(900, 500, 300, 200));
+            Ok(true)
+        });
+        if limited {
+            let apps = BTreeSet::from(["fakenotes".to_string()]);
+            trial.store.save(Some(&apps)).unwrap();
+        }
+        let desktop = trial.desktop.clone();
+        let goes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            desktop.place(EDITOR_ID, Rect::new(100, 100, 300, 200));
+        });
+        let result = trial.act(click(SEND));
+        goes.join().unwrap();
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), ["click 970,560"]);
+        // While something stays there, nothing is clicked.
+        trial.store.pace.forget();
+        let result = trial.act(click(SEND));
+        assert!(result.error.is_some(), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), [""; 0]);
+    }
+}
+
+/// The same for a text that goes to whatever has the keyboard.
+#[test]
+fn a_text_waits_until_the_control_has_the_keyboard_back() {
+    let trial = Trial::new("text-back", |desktop| {
+        desktop.give_keyboard("e3");
+        Ok(true)
+    });
+    let desktop = trial.desktop.clone();
+    let back = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        desktop.give_keyboard("e12");
+    });
+    let result = trial.act(typed("\n"));
+    back.join().unwrap();
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done().len(), 1);
+}
+
 // ------------------------------------------------------- what is asked about
 
 #[test]
@@ -584,15 +658,23 @@ fn what_is_not_risky_or_not_looked_at_is_not_asked_about() {
         invoke("e1"),
         click(on("e2")),
         click(on("e3")),
-        // A point, whatever is there.
-        click(Target::Point { x: 970, y: 560 }),
         Step::Hover { target: on("e12") },
-        // Other keys, and text, whatever has the keyboard.
+        Step::Hover { target: SEND },
+        // A drag, also one that ends where it began.
+        Step::Drag {
+            from: SEND,
+            to: SEND,
+            via: Vec::new(),
+            button: MouseButton::Left,
+        },
+        // Other keys, and text without a space or a line break, whatever has
+        // the keyboard.
         key("tab"),
         key("a"),
         key("ctrl+s"),
-        typed(" "),
-        typed("\n"),
+        typed("hello"),
+        typed("hello\tthere"),
+        typed_into("e12", "hello"),
         menu(&["File", "New"]),
     ];
     for step in steps {
@@ -601,21 +683,41 @@ fn what_is_not_risky_or_not_looked_at_is_not_asked_about() {
         assert!(result.error.is_none(), "{result:?}");
         assert_eq!(desktop.take_done().len(), 1, "{result:?}");
     }
-    // Enter where a control that is not risky has the keyboard.
-    desktop.give_keyboard("e3");
-    assert!(trial.act(key("enter")).error.is_none());
+    // Enter, and a text, where a control that is not risky has the keyboard.
+    // For a step that names its control it does not matter which one has it.
+    for (has_it, step) in [
+        ("e3", key("enter")),
+        ("e3", typed("Dear Ada,\nyours")),
+        ("e12", typed_into("e3", "Dear Ada,\nyours")),
+        ("e12", typed_into("e11", "Dear Ada,\nyours")),
+    ] {
+        desktop.give_keyboard(has_it);
+        let result = trial.act(step);
+        assert!(result.error.is_none(), "{result:?}");
+    }
 }
 
-/// A press on the label of a button is a press on the button.
+/// `type --into` gives the keyboard to its control first, so that one counts.
 #[test]
-fn a_text_inside_a_button_counts_as_the_button() {
-    let trial = Trial::new("inside", |_| Ok(false));
-    let part = |r: &str, role: &str, name: &str, depth: u16| Element {
+fn a_text_for_a_risky_control_is_asked_about_wherever_the_keyboard_is() {
+    let trial = Trial::new("into", |_| Ok(false));
+    for has_it in ["e11", "e3"] {
+        trial.store.pace.forget();
+        trial.desktop.give_keyboard(has_it);
+        let result = trial.act(typed_into("e12", "\n"));
+        assert_eq!(trial.asked().len(), 1);
+        assert_not_pressed(&trial, &result, ErrorCode::Refused, "did not say Yes");
+    }
+}
+
+/// A control of the Notes window, around or on the point [`SEND`].
+fn control(r: &str, role: &str, name: &str, depth: u16, rect: Rect) -> Element {
+    Element {
         r: r.into(),
         role: role.into(),
         name: name.into(),
         value: None,
-        rect: Rect::new(960, 550, 40, 20),
+        rect,
         depth,
         enabled: true,
         focused: false,
@@ -624,6 +726,124 @@ fn a_text_inside_a_button_counts_as_the_button() {
         states: Vec::new(),
         actions: vec!["invoke".into()],
         aid: String::new(),
+    }
+}
+
+/// What counts at a point is the control that a click there goes to.
+#[test]
+fn at_a_point_the_innermost_control_counts() {
+    let trial = Trial::new("point", |_| Ok(false));
+    let (row, on_it) = (Rect::new(1000, 200, 300, 60), Rect::new(1020, 210, 100, 30));
+    // A link around a button, with a text in each.
+    for added in [
+        control("e50", "link", "Send to Ada", 1, row),
+        control("e51", "button", "Like", 2, on_it),
+        control("e52", "text", "Like", 3, on_it),
+        control("e53", "text", "Ada", 2, Rect::new(1200, 210, 50, 30)),
+        // Scrolled out of sight, and with no place at all.
+        Element {
+            offscreen: true,
+            ..control("e54", "button", "Send", 1, Rect::new(1000, 300, 90, 30))
+        },
+        control("e55", "button", "Send", 1, Rect::new(1000, 400, 0, 0)),
+        // A text and a field are no buttons.
+        control("e56", "text", "Send", 1, Rect::new(1000, 450, 90, 30)),
+        control("e57", "edit", "Send", 1, Rect::new(1100, 450, 90, 30)),
+        // Two that lie over each other, and nothing says which is on top.
+        control("e58", "button", "Send", 1, Rect::new(1300, 300, 90, 30)),
+        control("e59", "button", "Cancel", 1, Rect::new(1300, 300, 90, 30)),
+        control("e60", "button", "Cancel", 1, Rect::new(1300, 350, 90, 30)),
+        control("e61", "button", "Send", 1, Rect::new(1300, 350, 90, 30)),
+        // A text that reaches out of its button.
+        control("e62", "button", "Send", 1, Rect::new(1000, 500, 50, 30)),
+        control("e63", "text", "to all", 2, Rect::new(1050, 500, 60, 30)),
+    ] {
+        trial.desktop.add(NOTES_ID, added);
+    }
+    for (what, x, y, asks) in [
+        ("the button in the link", 1030, 220, false),
+        ("the link beside the button", 1150, 220, true),
+        ("the text in the link", 1210, 220, true),
+        ("out of sight", 1010, 310, false),
+        ("no place", 1000, 400, false),
+        ("a text", 1010, 460, false),
+        ("a field", 1110, 460, false),
+        ("under another", 1310, 310, true),
+        ("over another", 1310, 360, true),
+        ("the text beyond its button", 1070, 510, true),
+        ("nothing in the window", 1500, 500, false),
+        ("no window", 5000, 5000, false),
+    ] {
+        trial.store.pace.forget();
+        let result = trial.act(click(Target::Point { x, y }));
+        assert_eq!(trial.asked().len(), usize::from(asks), "{what}: {result:?}");
+        if asks {
+            assert_not_pressed(&trial, &result, ErrorCode::Refused, "did not say Yes");
+        } else {
+            assert!(result.error.is_none(), "{what}: {result:?}");
+            assert_eq!(trial.desktop.take_done().len(), 1, "{what}");
+        }
+    }
+}
+
+/// Which control has the keyboard after a Tab cannot be looked at before the
+/// text is typed. So such a text is not typed where it could press a risky one.
+#[test]
+fn a_text_that_presses_after_a_tab_is_not_typed_beside_a_risky_control() {
+    let trial = Trial::new("tab", never);
+    // Wherever the keyboard is at first, and also when the step gives it away.
+    for step in [
+        typed("ada@example.org\tHello\t\n"),
+        typed("\t "),
+        typed(" \t\n"),
+        typed_into("e11", "one\ttwo three"),
+    ] {
+        for has_it in ["e12", "e11"] {
+            trial.desktop.give_keyboard(has_it);
+            let result = trial.act(step.clone());
+            let says = "type what follows the Tab in a step of its own";
+            assert_not_pressed(&trial, &result, ErrorCode::Refused, says);
+        }
+    }
+    // With the Tab at the end the next step is looked at by itself.
+    trial.desktop.give_keyboard("e11");
+    for step in [typed("one two\t"), typed_into("e11", "one two\t")] {
+        assert!(trial.act(step).error.is_none());
+        assert_eq!(trial.desktop.take_done().len(), 1);
+    }
+    // Where nothing risky can be reached, the text is typed as it is. An item
+    // of a closed menu cannot, and one that is to be seen can.
+    trial.desktop.alter("e12", |e| e.name = "Save".into());
+    let gone = Rect::new(0, 0, 0, 0);
+    let mut item = control("e50", "menuitem", "Send", 1, gone);
+    trial.desktop.add(NOTES_ID, item.clone());
+    item.r = "e51".into();
+    item.rect = Rect::new(1000, 200, 90, 30);
+    item.offscreen = true;
+    trial.desktop.add(NOTES_ID, item);
+    let step = typed_into("e11", "one\ttwo three\n");
+    assert!(trial.act(step.clone()).error.is_none());
+    assert_eq!(trial.desktop.take_done().len(), 1);
+    trial.desktop.alter("e51", |e| e.offscreen = false);
+    assert_not_pressed(&trial, &trial.act(step), ErrorCode::Refused, "a Tab");
+}
+
+/// The longest reason still fits the reply.
+#[test]
+fn the_reason_about_a_tab_fits_the_reply() {
+    for (name, word) in [("Place order", "place order"), ("Publish", "publish")] {
+        let said = pressing(name, "").not_pressed(AFTER_A_TAB);
+        assert!(said.contains(word), "{said}");
+        assert!(said.chars().count() <= crate::format::DETAIL_MAX - 20);
+    }
+}
+
+/// A press on the label of a button is a press on the button.
+#[test]
+fn a_text_inside_a_button_counts_as_the_button() {
+    let trial = Trial::new("inside", |_| Ok(false));
+    let part = |r: &str, role: &str, name: &str, depth: u16| {
+        control(r, role, name, depth, Rect::new(960, 550, 40, 20))
     };
     trial.desktop.add(NOTES_ID, part("e50", "group", "", 2));
     trial.desktop.add(NOTES_ID, part("e51", "image", "", 3));
@@ -656,7 +876,7 @@ fn outside_the_app_limit_nobody_is_asked() {
     let trial = Trial::new("limit", never);
     let apps = BTreeSet::from(["fakeedit".to_string()]);
     trial.store.save(Some(&apps)).unwrap();
-    for step in [invoke("e12"), key("enter")] {
+    for step in [invoke("e12"), key("enter"), click(SEND), typed("\n")] {
         let result = trial.act(step);
         assert_eq!(result.error, Some(ErrorCode::OutOfScope), "{result:?}");
         assert_eq!(trial.desktop.take_done(), [""; 0]);
@@ -690,6 +910,8 @@ fn inside_the_app_limit_the_person_is_asked_and_the_limit_still_holds_after_a_ye
 struct Odd {
     inner: Arc<FakeDesktop>,
     unread: AtomicBool,
+    /// It cannot say which window is at a point.
+    unplaced: AtomicBool,
     alone: bool,
 }
 
@@ -702,6 +924,12 @@ impl Desktop for Odd {
     }
     fn front(&self) -> Option<u64> {
         self.inner.front()
+    }
+    fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        if self.unplaced.load(Ordering::SeqCst) {
+            return Err(Error::timeout("the system does not answer"));
+        }
+        self.inner.window_at_point(x, y)
     }
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         if self.unread.load(Ordering::SeqCst) {
@@ -744,18 +972,32 @@ fn what_cannot_be_read_is_not_pressed() {
     let odd = Arc::new(Odd {
         inner: trial.desktop.clone(),
         unread: AtomicBool::new(false),
+        unplaced: AtomicBool::new(false),
         alone: false,
     });
     let limited = Limited::new(odd.clone(), trial.store.clone(), false);
     limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
     odd.unread.store(true, Ordering::SeqCst);
-    for step in [invoke("e12"), key("enter")] {
+    for step in [
+        invoke("e12"),
+        key("enter"),
+        click(SEND),
+        typed("\n"),
+        typed_into("e12", "\n"),
+    ] {
         let result = limited.act_raw(&[step], true).remove(0);
         assert_eq!(result.effect, Effect::Refused, "{result:?}");
         assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
         assert!(result.detail.contains("could not be read"), "{result:?}");
         assert_eq!(trial.desktop.take_done(), [""; 0]);
     }
+    // Every window can be read, but nothing says which one the point is on.
+    odd.unread.store(false, Ordering::SeqCst);
+    odd.unplaced.store(true, Ordering::SeqCst);
+    let result = limited.act_raw(&[click(SEND)], true).remove(0);
+    assert_eq!(result.effect, Effect::Refused, "{result:?}");
+    assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
 }
 
 /// What a menu step presses is known only on the way.
@@ -767,6 +1009,7 @@ fn an_engine_that_cannot_ask_on_the_way_presses_no_item_of_a_menu() {
         let odd = Odd {
             inner,
             unread: AtomicBool::new(false),
+            unplaced: AtomicBool::new(false),
             alone: true,
         };
         Limited::new(Arc::new(odd), store.clone(), false)
@@ -1359,6 +1602,22 @@ fn enter_and_space_press_and_no_other_key_does() {
     ] {
         assert!(!presses(&key(chord)), "{chord}");
     }
-    assert!(!presses(&typed("\n")));
-    assert!(!presses(&click(Target::Point { x: 1, y: 1 })));
+}
+
+/// Which texts are looked at. A line break is typed as Enter; the others are
+/// signs that some system could take for Enter or Space.
+#[test]
+fn a_space_and_a_line_break_in_a_text_press_and_a_tab_does_not() {
+    for text in ["\n", " ", "a b", "ab\n", "\r\n", "\u{3}", "\u{a0}", "\t\n"] {
+        assert!(presses(&typed(text)), "{text:?}");
+        assert!(presses(&typed_into("e1", text)), "{text:?}");
+    }
+    for text in ["", "ab", "\t", "a\tb", "Grüße", "日本語"] {
+        assert!(!presses(&typed(text)), "{text:?}");
+    }
+    let paste = Step::Paste {
+        text: "\n".into(),
+        into: None,
+    };
+    assert!(!presses(&paste));
 }

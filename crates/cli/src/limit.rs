@@ -40,7 +40,7 @@ use serde_json::{json, Map, Value};
 
 use crate::audit::{Audit, Utc};
 use crate::clipboard::Waits;
-use crate::confirm::{self, Confirm, Pressing, ASKS_FIRST};
+use crate::confirm::{self, Confirm, Pressing, AFTER_A_TAB, ASKS_FIRST};
 use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
 use crate::marks::is_mark;
 use crate::presence::{open_goes_on, unseen};
@@ -1867,29 +1867,10 @@ impl Limited {
     ) -> (StepResult, bool) {
         let mut agreed: Option<Pressing> = None;
         loop {
-            // The question can have been open for a while.
-            let allowed = self.allowed();
-            let checked = match (step, allowed.is_limited()) {
-                // The engine must act on the window that was asked about. One
-                // that is not there is for the engine to report.
-                (Step::Menu { window, path }, false) => {
-                    let window = match self.pick(&allowed, window) {
-                        Ok(w) => WindowSel::Id(w.id),
-                        Err(_) => window.clone(),
-                    };
-                    let path = path.clone();
-                    Ok(Step::Menu { window, path })
-                }
-                (_, false) => Ok(step.clone()),
-                (_, true) => self.check_step(&allowed, step),
+            let looked = match &agreed {
+                Some(agreed) => self.looked_again(step, agreed),
+                None => self.looked_at(step),
             };
-            let looked = checked.and_then(|checked| {
-                let risky = match &agreed {
-                    Some(agreed) => self.pressed_again(&checked, agreed),
-                    None => self.pressed_by(&checked),
-                };
-                risky.map(|risky| (checked, risky))
-            });
             let (checked, risky) = match looked {
                 Ok(looked) => looked,
                 Err(e) => return (not_started(step, e), false),
@@ -1934,45 +1915,135 @@ impl Limited {
         }
     }
 
+    /// The step to run when it is inside the limit, and the risky control that
+    /// it would press.
+    fn looked_at(&self, step: &Step) -> Result<(Step, Option<Pressing>)> {
+        // The question can have been open for a while.
+        let allowed = self.allowed();
+        let checked = match (step, allowed.is_limited()) {
+            // The engine must act on the window that was asked about. One
+            // that is not there is for the engine to report.
+            (Step::Menu { window, path }, false) => {
+                let window = match self.pick(&allowed, window) {
+                    Ok(w) => WindowSel::Id(w.id),
+                    Err(_) => window.clone(),
+                };
+                let path = path.clone();
+                Step::Menu { window, path }
+            }
+            (_, false) => step.clone(),
+            (_, true) => self.check_step(&allowed, step)?,
+        };
+        let risky = self.pressed_by(&checked)?;
+        Ok((checked, risky))
+    }
+
+    /// The same after a Yes to `agreed`. The box had the keyboard until now and
+    /// can have been over a point. So a step that goes to whatever is there
+    /// gives it a moment to be gone.
+    fn looked_again(&self, step: &Step, agreed: &Pressing) -> Result<(Step, Option<Pressing>)> {
+        let begun = Instant::now();
+        let goes_there = matches!(
+            step,
+            Step::Key { .. }
+                | Step::Hold { .. }
+                | Step::Type { into: None, .. }
+                | Step::Click {
+                    target: Target::Point { .. },
+                    ..
+                }
+        );
+        loop {
+            let looked = self.looked_at(step);
+            let same = matches!(&looked, Ok((_, Some(now))) if now == agreed);
+            if same || !goes_there || begun.elapsed() >= FOCUS_BACK {
+                return looked;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
     /// The risky control that this step would press, as it is now. `None` when
     /// nothing says that it is one. For an item of a menu the engine asks on
     /// the way, see [`Pass`]. What cannot be read is not pressed.
     fn pressed_by(&self, step: &Step) -> Result<Option<Pressing>> {
+        match step {
+            Step::Invoke { target: r }
+            | Step::Toggle { target: r, .. }
+            | Step::Select { target: r }
+            | Step::Click {
+                target: Target::Ref(r),
+                ..
+            } => Ok(self.holding(r)?.and_then(|(snap, at)| {
+                Pressing::first(&snap.window, pressed_at(&snap.elements, at))
+            })),
+            Step::Click {
+                target: Target::Point { x, y },
+                ..
+            } => self.pressed_at_point(*x, *y),
+            Step::Key { .. } | Step::Hold { .. } => Ok(self
+                .in_front()?
+                .and_then(|snap| Pressing::first(&snap.window, with_keyboard(&snap.elements)))),
+            Step::Type { text, into } => {
+                let (snap, at) = match into {
+                    // Typing gives this one the keyboard first.
+                    Some(r) => match self.holding(r)? {
+                        Some((snap, at)) => (snap, Some(at)),
+                        None => return Ok(None),
+                    },
+                    None => match self.in_front()? {
+                        Some(snap) => (snap, None),
+                        None => return Ok(None),
+                    },
+                };
+                let (before, after) = text.split_once('\t').unwrap_or((text, ""));
+                if confirm::text_presses(after) {
+                    let reached = snap.elements.iter().filter(|e| tab_reaches(e));
+                    if let Some(risky) = Pressing::first(&snap.window, reached) {
+                        return Err(Error::refused(risky.not_pressed(AFTER_A_TAB)));
+                    }
+                }
+                if !confirm::text_presses(before) {
+                    return Ok(None);
+                }
+                Ok(match at {
+                    Some(at) => Pressing::first(&snap.window, pressed_at(&snap.elements, at)),
+                    None => Pressing::first(&snap.window, with_keyboard(&snap.elements)),
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// A window with every element of it, read now. `None` when it is gone.
+    fn read_whole(&self, window: &WindowSel) -> Result<Option<Snapshot>> {
         let opts = SeeOptions {
             scope: Scope::All,
             max: usize::MAX,
             offscreen: true,
         };
-        let r = match step {
-            Step::Invoke { target } | Step::Toggle { target, .. } | Step::Select { target } => {
-                target
+        match self.inner.see(window, &opts) {
+            Ok(snap) => Ok(Some(snap)),
+            Err(e) if e.code == ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(unread(&e)),
+        }
+    }
+
+    /// The window that has the keyboard, read now.
+    fn in_front(&self) -> Result<Option<Snapshot>> {
+        if let Some(front) = self.inner.front() {
+            let snap = self.read_whole(&WindowSel::Id(front))?;
+            if snap.is_some() {
+                return Ok(snap);
             }
-            Step::Click {
-                target: Target::Ref(r),
-                ..
-            } => r,
-            Step::Key { .. } | Step::Hold { .. } => {
-                let front = self.inner.front().map(WindowSel::Id);
-                let read = |sel: &WindowSel| match self.inner.see(sel, &opts) {
-                    Ok(snap) => Ok(Some(snap)),
-                    Err(e) if e.code == ErrorCode::NotFound => Ok(None),
-                    Err(e) => Err(unread(&e)),
-                };
-                let mut snap = match &front {
-                    Some(front) => read(front)?,
-                    None => None,
-                };
-                if snap.is_none() {
-                    snap = read(&WindowSel::Focused)?;
-                }
-                return Ok(snap.and_then(|snap| {
-                    let mut focused = snap.elements.iter().filter(|e| e.focused);
-                    focused.find_map(|e| Pressing::of(&snap.window, Some(&e.r), &e.role, &e.name))
-                }));
-            }
-            _ => return Ok(None),
-        };
-        // A part of a picture is a text or an image, never a button.
+        }
+        self.read_whole(&WindowSel::Focused)
+    }
+
+    /// The window that holds the element of this ref, read now, and where in it
+    /// the element is. `None` for a part of a picture: that is a text or an
+    /// image, never a button.
+    fn holding(&self, r: &str) -> Result<Option<(Snapshot, usize)>> {
         if r.starts_with('p') {
             return Ok(None);
         }
@@ -1983,17 +2054,16 @@ impl Limited {
             None => self.list()?.iter().map(|w| w.id).collect(),
         };
         for window in windows {
-            let snap = match self.inner.see(&WindowSel::Id(window), &opts) {
-                Ok(snap) => snap,
-                Err(_) if known.is_none() => continue,
-                Err(e) if e.code == ErrorCode::NotFound => {
+            let snap = match self.read_whole(&WindowSel::Id(window)) {
+                Ok(Some(snap)) => snap,
+                Ok(None) if known.is_some() => {
                     return Err(Error::stale(format!("{r} is gone: its window closed")))
                 }
-                Err(e) => return Err(unread(&e)),
+                Err(e) if known.is_some() => return Err(e),
+                _ => continue,
             };
             if let Some(at) = snap.elements.iter().position(|e| e.r == *r) {
-                let e = pressed_at(&snap.elements, at);
-                return Ok(Pressing::of(&snap.window, Some(&e.r), &e.role, &e.name));
+                return Ok(Some((snap, at)));
             }
         }
         Err(match known {
@@ -2002,17 +2072,35 @@ impl Limited {
         })
     }
 
-    /// The same after a Yes to `agreed`. The box had the keyboard until now, so
-    /// for a key the window behind it gets a moment to have it back.
-    fn pressed_again(&self, step: &Step, agreed: &Pressing) -> Result<Option<Pressing>> {
-        let begun = Instant::now();
-        loop {
-            let now = self.pressed_by(step)?;
-            let key = matches!(step, Step::Key { .. } | Step::Hold { .. });
-            if !key || now.as_ref() == Some(agreed) || begun.elapsed() >= FOCUS_BACK {
-                return Ok(now);
+    /// The risky control that a click at this point of the screen would press.
+    fn pressed_at_point(&self, x: i32, y: i32) -> Result<Option<Pressing>> {
+        for window in self.windows_there(x, y)? {
+            let Some(snap) = self.read_whole(&WindowSel::Id(window))? else {
+                continue;
+            };
+            if snap.elements.iter().any(|e| shows_at(e, x, y)) {
+                let there = controls_at(&snap.elements, x, y);
+                return Ok(Pressing::first(&snap.window, there));
             }
-            std::thread::sleep(POLL);
+        }
+        Ok(None)
+    }
+
+    /// The window that a click at this point goes to, and behind it the one
+    /// that it belongs to. On Windows an open menu is a window of its own that
+    /// is in no list, and it can be read as one.
+    fn windows_there(&self, x: i32, y: i32) -> Result<Vec<u64>> {
+        #[cfg(all(windows, feature = "engine"))]
+        if self.system_points {
+            let (window, owner) = deskhawk_win::limited_window_at(x, y);
+            let mut there = vec![window, owner];
+            there.retain(|id| *id != 0);
+            there.dedup();
+            return Ok(there);
+        }
+        match self.inner.window_at_point(x, y) {
+            Ok(window) => Ok(window.into_iter().collect()),
+            Err(e) => Err(unread(&e)),
         }
     }
 
@@ -2290,22 +2378,60 @@ impl Limited {
     }
 }
 
-/// Which control a press on this element presses. A text or a picture inside a
-/// button passes the press on to it. The elements are in the order of the tree,
-/// so those around one come before it and are less deep.
-fn pressed_at(elements: &[Element], at: usize) -> &Element {
+/// The elements around the one at this place, from the inside out. The elements
+/// are in the order of the tree, so those around one come before it and are
+/// less deep.
+fn around(elements: &[Element], at: usize) -> impl Iterator<Item = usize> + '_ {
     let mut depth = elements[at].depth;
-    let around = elements[..at].iter().rev().filter(|e| {
-        let around = e.depth < depth;
+    (0..at).rev().filter(move |i| {
+        let around = elements[*i].depth < depth;
         if around {
-            depth = e.depth;
+            depth = elements[*i].depth;
         }
         around
-    });
-    std::iter::once(&elements[at])
-        .chain(around)
-        .find(|e| can_be_pressed(&e.role))
-        .unwrap_or(&elements[at])
+    })
+}
+
+/// Where the control is that a press on this element presses. A text or a
+/// picture inside a button passes the press on to it.
+fn presses_at(elements: &[Element], at: usize) -> Option<usize> {
+    std::iter::once(at)
+        .chain(around(elements, at))
+        .find(|i| can_be_pressed(&elements[*i].role))
+}
+
+/// The same control itself.
+fn pressed_at(elements: &[Element], at: usize) -> Option<&Element> {
+    presses_at(elements, at).map(|i| &elements[i])
+}
+
+/// Is this element to be seen at this point of the screen?
+fn shows_at(e: &Element, x: i32, y: i32) -> bool {
+    !e.offscreen && e.rect.contains(x, y)
+}
+
+/// The controls that a click at this point could press. One around another that
+/// is there too is left out, as the inner one gets the click. Of two that lie
+/// over each other nothing says which is on top, so both count.
+fn controls_at(elements: &[Element], x: i32, y: i32) -> Vec<&Element> {
+    let there: BTreeSet<usize> = (0..elements.len())
+        .filter(|at| shows_at(&elements[*at], x, y))
+        .filter_map(|at| presses_at(elements, at))
+        .collect();
+    let outer: BTreeSet<usize> = there.iter().flat_map(|at| around(elements, *at)).collect();
+    there.difference(&outer).map(|at| &elements[*at]).collect()
+}
+
+/// The elements that have the keyboard: most often one, in some apps also those
+/// around it.
+fn with_keyboard(elements: &[Element]) -> impl Iterator<Item = &Element> {
+    elements.iter().filter(|e| e.focused)
+}
+
+/// Can a Tab get to this control? Some apps tell of the items of their closed
+/// menus too, and it gets to none of those.
+fn tab_reaches(e: &Element) -> bool {
+    e.role != "menuitem" || !(e.offscreen || e.rect.is_empty())
 }
 
 /// The error for a press on something that could not be read.

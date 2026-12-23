@@ -42,7 +42,7 @@ Records, measurements and pages:
 
 Before a risky press:
 
-- `deskhawk confirm on`: a step that would press a control whose name says that it sends, deletes, pays or publishes something runs only after a Yes from the person at the PC in a box that shows the name and the window. It is off until it is turned on, and turning it off needs a Yes too. It goes by names in ten languages and cannot catch everything: not a button without a name, a click at a point, typed text, or Enter in a text field. See [docs/safety.md](docs/safety.md#the-question-before-a-risky-press). It has been tested with the fake desktop only, not on a real one.
+- `deskhawk confirm on`: a step that would press a control whose name says that it sends, deletes, pays or publishes something runs only after a Yes from the person at the PC in a box that shows the name and the window. It is off until it is turned on, and turning it off needs a Yes too. It goes by names in ten languages and cannot catch everything: not a button without a name, a drag, a click on a picture item, or Enter in a text field. See [docs/safety.md](docs/safety.md#the-question-before-a-risky-press). It has been tested with the fake desktop only, not on a real one.
 
 ### Changed
 
