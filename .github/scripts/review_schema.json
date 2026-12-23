@@ -1,0 +1,36 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "findings"],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "Two to four plain sentences: what the change does and how it looks."
+    },
+    "findings": {
+      "type": "array",
+      "description": "Real problems that this change adds, the worst first. Empty when there are none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "severity", "title", "detail"],
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Path from the root of the repository, as the diff writes it after b/."
+          },
+          "line": {
+            "type": "integer",
+            "description": "Line number in the new version of the file, on a line the diff shows. 1 for a file the diff only calls binary."
+          },
+          "severity": { "type": "string", "enum": ["high", "medium", "low"] },
+          "title": { "type": "string", "description": "One short sentence." },
+          "detail": {
+            "type": "string",
+            "description": "One paragraph: when it goes wrong, what happens then, and how to fix it."
+          }
+        }
+      }
+    }
+  }
+}

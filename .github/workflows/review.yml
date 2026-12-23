@@ -1,0 +1,358 @@
+name: Review
+
+# Automated review of pull requests.
+#
+# What it does, one job after the other:
+# 1. "Claude review" gives the diff of the pull request to Claude (Sonnet 5.6,
+#    through a Claude subscription: the secret CLAUDE_CODE_OAUTH_TOKEN) and takes
+#    the findings back as data. The model can read the diff and the files of the
+#    repository as they are in the newest commit of the pull request (without
+#    links and ignore files), and nothing else: it has no tool that runs a
+#    command, writes a file or reaches the network, no GitHub token is in its
+#    step, and the job may only read.
+# 2. "Post the review" sends the findings to the pull request. No model runs in
+#    it. A script has cleaned the text and marked it with the full commit id.
+# 3. "Automated review present" passes only when GitHub shows a finished review
+#    of the newest commit: the one from job 2, or one by a review app installed
+#    on the repository (CodeAnt, or CodeRabbit). An app usually reviews by itself,
+#    but it can leave out a later push. A maintainer then has to ask it for the
+#    newest commit, with the comment "@codeant-ai: review", and re-run job 3. What
+#    counts as finished is written in .github/scripts/review_evidence.py.
+# Jobs 1 and 2 do not fail a pull request. Only job 3 does. It always runs, also
+# after a cancelled run, because GitHub counts a skipped required check as passed.
+# When the pull request has a newer commit, job 3 stops looking and fails, which
+# decides nothing, because the newer commit has its own check.
+#
+# On a draft, jobs 1 and 2 are skipped, and job 3 reports as "Automated review
+# (starts when ready)" and passes without looking. Marking the draft ready starts
+# a new run, which reports under the real name. Turning a ready pull request back
+# into a draft starts no run: the last result stays until the next run (a push,
+# reopening, or marking it ready again).
+#
+# What it cannot see:
+# - A pull request with a merge conflict starts no run. Nor does a fork of a
+#   first-time contributor until a maintainer approves the run. Job 3 then says
+#   nothing at all. So, after the first good run, make "Automated review present"
+#   a required check on main: a check that is missing then blocks the merge.
+# - A pull request from a fork gets no secret, so job 1 stops and an app has to
+#   review it. Such a pull request also runs its own copy of this file and of the
+#   scripts, so it can make job 3 pass. Its token can only read. Before approving
+#   or merging one, look at its changes under .github/ by hand and, if there are
+#   any, look for the app's review yourself.
+# - Claude is not asked when the diff is larger than MAX_DIFF_BYTES. It then
+#   would not fit into one reading, and an app has to review the pull request.
+# - Files that git takes for binary are only named in the diff. The attributes
+#   that decide this come from the base branch, not from the pull request, but a
+#   NUL byte in a source file has the same effect. The posted review names the
+#   files that were not shown as text, up to 20, other files before pictures. Look
+#   at those that should be text, and at the list of changed files when it says
+#   that there are more.
+# - Every push, reopening and "Re-run all jobs" asks Claude again, uses the
+#   subscription again and posts another review, also for a commit that has one.
+#   Re-running only job 3 just looks again.
+# - Re-running an older run cancels the Claude job of the newest commit, because
+#   both are in one group. Re-run only the newest run of a pull request.
+# - GitHub keeps check results per commit, not per pull request. When two pull
+#   requests have the same newest commit, the result of a run for one can show,
+#   and count, on the other, although their diffs differ. For a required check
+#   only the newest run on the commit counts, so a later run of a draft with that
+#   commit can leave the check missing on the other.
+# - "[skip ci]" in the message of the newest commit starts no run, so this check
+#   says nothing about it until it is a required one.
+# - Of CodeAnt's status comments the oldest counts. Before the app has written
+#   one, its first comment of that shape would count.
+# - A fork's own copy of this file can use the group name of another pull request
+#   and cancel the Claude job there. Job 3 of that pull request still looks for a
+#   review and fails without one.
+# - The workflow's token has 1,000 requests an hour for the whole repository, and
+#   a full wait takes about 100. About ten checks that wait at the same time use
+#   them up. The check then fails; it does not pass.
+# - Changing the base branch of a pull request changes its diff but starts no run.
+#   The review of the old diff still counts.
+# - CodeRabbit's "Finished" also covers a review that left files out by its path
+#   filters or size limits, and a pull request from a branch of this repository
+#   can change those in its own .coderabbit.yaml. With its check runs turned off
+#   there, job 3 finds nothing and fails although a review exists.
+# - Someone who can push a branch to this repository can change this file and
+#   reach the secret. Give write access only to people who may have it.
+#
+# To look at in the first real runs, in the log of the step "Result":
+# - The token counts of a large pull request, and that the conversation was
+#   summarised 0 times. If it was summarised, MAX_DIFF_BYTES is too high.
+#
+# Moving on to a newer Claude Code: change CLAUDE_VERSION and CLAUDE_SHA256
+# together. The checksum is platforms.linux-x64.checksum in
+# https://downloads.claude.ai/claude-code-releases/VERSION/manifest.json; check
+# the signature of that file first, as https://code.claude.com/docs/en/setup
+# says under "Binary integrity and code signing". Sonnet 5.6 needs 2.1.354 or
+# later. Also check that `claude -p` still reads CLAUDE_CODE_OAUTH_TOKEN: `--bare`
+# does not, and it is to become the default for `-p`, as
+# https://code.claude.com/docs/en/headless says.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+permissions: {}
+
+jobs:
+  claude:
+    name: Claude review
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # A new push ends the Claude job of the commit before. This is not set for the
+    # whole workflow: job 3 has always(), so cancelling a run does not stop it at
+    # once, and a new run would wait for it.
+    concurrency:
+      group: review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    outputs:
+      why: ${{ steps.result.outputs.why }}
+      review: ${{ steps.result.outputs.review }}
+      plain: ${{ steps.result.outputs.plain }}
+    steps:
+      - name: Can Claude be asked
+        id: gate
+        env:
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$SAME_REPO" != "true" ]; then why=fork
+          elif [ "$HAS_TOKEN" != "true" ]; then why=no-token
+          else why=ok
+          fi
+          echo "why=$why" >> "$GITHUB_OUTPUT"
+
+      # From here to the last step, a failure must not end the job: the last step
+      # records it, and the third job looks for a review by an app.
+      - name: Check out the merge commit
+        id: checkout
+        if: steps.gate.outputs.why == 'ok'
+        continue-on-error: true
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The first parent of the merge commit is the base branch, the second the
+      # newest commit of the pull request. The model gets that commit's files
+      # without git data and without links, which could lead out of the folder.
+      # --attr-source (git 2.41 or later) makes git take .gitattributes from the
+      # base branch. Otherwise the pull request could declare its own source files
+      # binary, or have them written out in an encoding that cannot be searched.
+      # --ignore-submodules=none overrides .gitmodules, which could hide a changed
+      # submodule. The ignore files go because a search skips what they name.
+      - name: Make the change ready
+        id: prepare
+        if: steps.checkout.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          MAX_DIFF_BYTES: "900000"
+        run: |
+          set -euo pipefail
+          cd src
+          if [ "$(git rev-parse 'HEAD^2')" != "$HEAD_SHA" ]; then
+            echo "The merge commit is not one of the expected commit."
+            exit 1
+          fi
+          git --version
+          base="$(git rev-parse 'HEAD^1')"
+          git --attr-source="$base" -c core.quotePath=false diff \
+            --no-color --no-ext-diff --no-textconv --ignore-submodules=none \
+            --src-prefix=a/ --dst-prefix=b/ 'HEAD^1...HEAD^2' > "$RUNNER_TEMP/change.diff"
+          size="$(stat -c %s "$RUNNER_TEMP/change.diff")"
+          echo "Diff: $size bytes, limit $MAX_DIFF_BYTES"
+          if [ "$size" -eq 0 ]; then echo "why=empty" >> "$GITHUB_OUTPUT"; exit 1; fi
+          if [ "$size" -gt "$MAX_DIFF_BYTES" ]; then echo "why=too-large" >> "$GITHUB_OUTPUT"; exit 1; fi
+          mkdir "$RUNNER_TEMP/tools"
+          cp .github/scripts/review_findings.py .github/scripts/review_prompt.md \
+            .github/scripts/review_schema.json "$RUNNER_TEMP/tools/"
+          mkdir "$RUNNER_TEMP/work"
+          git --attr-source="$base" worktree add --quiet --detach "$RUNNER_TEMP/work/repo" "$HEAD_SHA"
+          rm "$RUNNER_TEMP/work/repo/.git"
+          find "$RUNNER_TEMP/work" -type l -delete
+          find "$RUNNER_TEMP/work" -type f \
+            \( -name .gitignore -o -name .ignore -o -name .rgignore \) -delete
+
+      - name: Get Claude Code
+        id: install
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CLAUDE_VERSION: 2.1.357
+          CLAUDE_SHA256: 13a0a73b1ffac5dd027d6ae91715fe2d23f5c64d6a48ddf70b7012f9ece5dc62
+        run: |
+          set -euo pipefail
+          curl -fsSL --proto '=https' --retry 3 -o "$RUNNER_TEMP/claude" \
+            "https://downloads.claude.ai/claude-code-releases/$CLAUDE_VERSION/linux-x64/claude"
+          echo "$CLAUDE_SHA256  $RUNNER_TEMP/claude" | sha256sum --check --strict -
+          chmod +x "$RUNNER_TEMP/claude"
+
+      # The only step that sees the subscription token. The options, in order:
+      # one model, for helpers and background calls too, and no switch to another
+      # one; only the three tools that read, so also none that starts a helper;
+      # every call that would need an approval is refused; reads stay inside the
+      # working directory, with a second lock on /proc, where the token could be
+      # read; no settings, hooks, skills, instructions or servers from the reviewed
+      # files, and an @path in the diff attaches nothing; the answer has to follow
+      # the schema. The session itself goes to a file and not to the public log.
+      # AUTO_COMPACT_WINDOW: without it the program sums up the conversation near
+      # 400,000 tokens, and a large diff could be shortened before it is reviewed.
+      - name: Review
+        id: review
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 25
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_SUBAGENT_MODEL: claude-sonnet-5-6
+          CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1"
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: claude-sonnet-5-6
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+          CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1"
+          CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-config"
+          mkdir -p "$CLAUDE_CONFIG_DIR"
+          cd "$RUNNER_TEMP/work"
+          code=0
+          timeout --kill-after=30s 22m "$RUNNER_TEMP/claude" \
+            -p "$(cat "$RUNNER_TEMP/tools/review_prompt.md")" \
+            --model claude-sonnet-5-6 \
+            --effort high \
+            --settings '{"switchModelsOnFlag": false, "permissions": {"deny": ["Read(//proc/**)"]}}' \
+            --tools "Read,Grep,Glob" \
+            --disallowedTools "mcp__*" \
+            --permission-mode dontAsk \
+            --restricted \
+            --safe-mode \
+            --strict-mcp-config \
+            --max-turns 60 \
+            --no-session-persistence \
+            --output-format stream-json --verbose \
+            --json-schema "$(cat "$RUNNER_TEMP/tools/review_schema.json")" \
+            < "$RUNNER_TEMP/change.diff" \
+            > "$RUNNER_TEMP/events.jsonl" 2> "$RUNNER_TEMP/errors.txt" || code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Claude Code ended with exit code $code"
+          exit "$code"
+
+      - name: Result
+        id: result
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GATE: ${{ steps.gate.outputs.why }}
+          PREPARE: ${{ steps.prepare.outcome }}
+          PREPARE_WHY: ${{ steps.prepare.outputs.why }}
+          INSTALL: ${{ steps.install.outcome }}
+          CODE: ${{ steps.review.outputs.code }}
+        run: |
+          if [ "$GATE" != "ok" ]; then why="${GATE:-setup}"
+          elif [ "$PREPARE" != "success" ]; then why="${PREPARE_WHY:-setup}"
+          elif [ "$INSTALL" != "success" ]; then why=install
+          else
+            exec python3 -I "$RUNNER_TEMP/tools/review_findings.py" \
+              --events "$RUNNER_TEMP/events.jsonl" --errors "$RUNNER_TEMP/errors.txt" \
+              --diff "$RUNNER_TEMP/change.diff" --head "$HEAD_SHA" --exit-code "${CODE:-124}"
+          fi
+          echo "why=$why" >> "$GITHUB_OUTPUT"
+          line="Claude did not review this commit (reason: $why). The job 'Automated review present' looks for a review by an app."
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          case "$why" in
+            no-token | setup | install) echo "::warning::$line" ;;
+            *) echo "$line" ;;
+          esac
+
+  post:
+    name: Post the review
+    needs: claude
+    if: ${{ !cancelled() && needs.claude.outputs.review != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    outputs:
+      posted: ${{ steps.post.outputs.posted }}
+    steps:
+      # No checkout and no model here. Both texts are JSON made and cleaned by
+      # review_findings.py. GitHub answers 422 when it refuses a comment on a
+      # line; the second form has every finding in the text instead.
+      - name: Post
+        id: post
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          REVIEW: ${{ needs.claude.outputs.review }}
+          PLAIN: ${{ needs.claude.outputs.plain }}
+        run: |
+          send() {
+            printf '%s' "$1" | gh api --method POST "repos/$REPO/pulls/$PR/reviews" \
+              --input - --silent 2> "$RUNNER_TEMP/error.txt"
+          }
+          if send "$REVIEW"; then
+            echo "posted=true" >> "$GITHUB_OUTPUT"
+          elif grep -q 'HTTP 422' "$RUNNER_TEMP/error.txt" && send "$PLAIN"; then
+            echo "posted=true" >> "$GITHUB_OUTPUT"
+            echo "GitHub refused the comments on lines, so all findings are in the text."
+          else
+            echo "::warning::The review could not be posted."
+            head -c 300 "$RUNNER_TEMP/error.txt" | tr -c 'A-Za-z0-9 .,()/_-' '?'
+            exit 1
+          fi
+
+  present:
+    # Another name on a draft: a skipped or passing job under the real name would
+    # count as a passed required check. Only a run on a pull request that is not a
+    # draft uses the real name, so the real check is missing until such a run
+    # reports it. GitHub sends true or false here; a missing value gives the real
+    # name, and the conditions of the steps below are cut the same way.
+    name: ${{ github.event.pull_request.draft == true && 'Automated review (starts when ready)' || 'Automated review present' }}
+    needs: [claude, post]
+    # always(): also when the run was cancelled. The steps need it too, because a
+    # cancelled run skips a step that has no condition of its own.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - name: "Draft: nothing to look for yet"
+        if: ${{ always() && github.event.pull_request.draft == true }}
+        run: echo "::notice::This is a draft and no review was looked for. Marking it ready for review starts the check Automated review present."
+      - name: Get the scripts
+        if: ${{ always() && github.event.pull_request.draft != true }}
+        timeout-minutes: 5
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      # Up to 25 minutes, because an app may still be at work. When GitHub answers
+      # slowly, the script ends by itself after 28 minutes and says what it knows.
+      - name: Look for a finished review of the newest commit
+        if: ${{ always() && github.event.pull_request.draft != true }}
+        timeout-minutes: 32
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          STARS: ${{ github.event.repository.stargazers_count }}
+          CLAUDE_WHY: ${{ needs.claude.outputs.why }}
+          CLAUDE_POSTED: ${{ needs.post.outputs.posted }}
+        run: |
+          python3 -I .github/scripts/review_evidence.py \
+            --repo "$REPO" --pr "$PR" --head "$HEAD_SHA" --tries 26 --pause 60
