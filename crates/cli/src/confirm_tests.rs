@@ -177,6 +177,15 @@ fn typed_into(r: &str, text: &str) -> Step {
     }
 }
 
+fn drag(from: Target, to: Target) -> Step {
+    Step::Drag {
+        from,
+        to,
+        via: Vec::new(),
+        button: MouseButton::Left,
+    }
+}
+
 /// A point on the button "Send" of the trial.
 const SEND: Target = Target::Point { x: 970, y: 560 };
 
@@ -223,6 +232,16 @@ fn sends() -> Vec<Step> {
             button: MouseButton::Middle,
             count: 2,
             with: "shift".into(),
+        },
+        // A drag that ends on the button it began on is a click.
+        drag(SEND, SEND),
+        drag(on("e12"), on("e12")),
+        drag(SEND, on("e12")),
+        Step::Drag {
+            from: on("e12"),
+            to: Target::Point { x: 1030, y: 570 },
+            via: vec![(1400, 300)],
+            button: MouseButton::Right,
         },
         typed("\n"),
         typed(" "),
@@ -535,7 +554,13 @@ fn a_control_that_changed_while_the_box_was_open_is_not_pressed() {
             change(desktop);
             Ok(true)
         });
-        for step in [invoke("e12"), key("enter"), click(SEND), typed("\n")] {
+        for step in [
+            invoke("e12"),
+            key("enter"),
+            click(SEND),
+            drag(SEND, SEND),
+            typed("\n"),
+        ] {
             trial.desktop.alter("e12", |e| {
                 e.name = "Send".into();
                 e.role = "button".into();
@@ -597,7 +622,9 @@ fn a_key_waits_until_the_control_has_the_keyboard_back() {
 /// also when the limit counts it as a window outside.
 #[test]
 fn a_click_at_a_point_waits_until_the_box_is_gone_from_there() {
-    for limited in [false, true] {
+    let clicks = [click(SEND), drag(SEND, SEND)];
+    let trials = clicks.iter().flat_map(|c| [(c, false), (c, true)]);
+    for (step, limited) in trials {
         let trial = Trial::new("point-free", |desktop| {
             desktop.place(EDITOR_ID, Rect::new(900, 500, 300, 200));
             Ok(true)
@@ -611,13 +638,13 @@ fn a_click_at_a_point_waits_until_the_box_is_gone_from_there() {
             std::thread::sleep(Duration::from_millis(200));
             desktop.place(EDITOR_ID, Rect::new(100, 100, 300, 200));
         });
-        let result = trial.act(click(SEND));
+        let result = trial.act(step.clone());
         goes.join().unwrap();
         assert!(result.error.is_none(), "{result:?}");
-        assert_eq!(trial.desktop.take_done(), ["click 970,560"]);
+        assert_eq!(trial.desktop.take_done(), [result.step]);
         // While something stays there, nothing is clicked.
         trial.store.pace.forget();
-        let result = trial.act(click(SEND));
+        let result = trial.act(step.clone());
         assert!(result.error.is_some(), "{result:?}");
         assert_eq!(trial.desktop.take_done(), [""; 0]);
     }
@@ -660,13 +687,13 @@ fn what_is_not_risky_or_not_looked_at_is_not_asked_about() {
         click(on("e3")),
         Step::Hover { target: on("e12") },
         Step::Hover { target: SEND },
-        // A drag, also one that ends where it began.
-        Step::Drag {
-            from: SEND,
-            to: SEND,
-            via: Vec::new(),
-            button: MouseButton::Left,
-        },
+        // A drag away from the button, and one onto it.
+        drag(SEND, Target::Point { x: 1400, y: 300 }),
+        drag(on("e12"), on("e11")),
+        drag(on("e11"), on("e12")),
+        drag(Target::Point { x: 1400, y: 300 }, SEND),
+        drag(Target::Point { x: 5000, y: 5000 }, SEND),
+        drag(SEND, Target::Point { x: 5000, y: 5000 }),
         // Other keys, and text without a space or a line break, whatever has
         // the keyboard.
         key("tab"),
@@ -786,6 +813,119 @@ fn at_a_point_the_innermost_control_counts() {
     }
 }
 
+/// Real input on a ref goes to its middle, and another control can be there.
+#[test]
+fn what_is_in_the_middle_of_a_ref_counts_too() {
+    let trial = Trial::new("middle", |_| Ok(false));
+    let (bar, mid) = (Rect::new(1000, 200, 300, 40), Rect::new(1120, 205, 60, 30));
+    let hidden = |e: Element| Element {
+        offscreen: true,
+        ..e
+    };
+    for added in [
+        control("e50", "group", "", 1, bar),
+        control("e51", "button", "Send", 2, mid),
+        control("e52", "group", "", 1, bar),
+        control("e53", "button", "Like", 2, mid),
+        // The button is in it, and not in the middle.
+        control("e54", "group", "", 1, bar),
+        control("e55", "button", "Send", 2, Rect::new(1000, 205, 60, 30)),
+        // It has an action of its own as well.
+        control("e56", "link", "Send to Ada", 1, bar),
+        control("e57", "button", "Like", 2, mid),
+        // Scrolled away, it comes into view with what is in it.
+        hidden(control("e58", "group", "", 1, bar)),
+        hidden(control("e59", "button", "Send", 2, mid)),
+        // It is to be seen, and what is in its middle is not.
+        control("e60", "group", "", 1, bar),
+        hidden(control("e61", "button", "Send", 2, mid)),
+        // The next one is beside it and not in it.
+        control("e62", "group", "", 1, bar),
+        control("e63", "button", "Send", 1, mid),
+    ] {
+        trial.desktop.add(NOTES_ID, added);
+    }
+    trial
+        .limited
+        .see(&WindowSel::Id(NOTES_ID), &whole())
+        .unwrap();
+    let on = |r: &str| Target::Ref(r.into());
+    for (r, click_asks, drag_asks) in [
+        ("e50", true, true),
+        ("e52", false, false),
+        ("e54", false, false),
+        // A drag has no action of the control in its place.
+        ("e56", true, false),
+        ("e58", true, true),
+        ("e60", false, false),
+        ("e62", false, false),
+    ] {
+        for (step, asks) in [(click(on(r)), click_asks), (drag(on(r), on(r)), drag_asks)] {
+            trial.store.pace.forget();
+            let result = trial.act(step);
+            assert_eq!(trial.asked().len(), usize::from(asks), "{result:?}");
+            assert_eq!(trial.desktop.take_done().len(), usize::from(!asks));
+        }
+    }
+}
+
+/// A click goes to the innermost control that holds both ends of a drag. In a
+/// menu it is the item on which the button is let go.
+#[test]
+fn a_drag_presses_what_holds_both_its_ends() {
+    let trial = Trial::new("drag", |_| Ok(false));
+    let at = |x: i32, y: i32| Rect::new(x, y, 90, 30);
+    for added in [
+        control(
+            "e50",
+            "link",
+            "Send to Ada",
+            1,
+            Rect::new(1000, 200, 300, 60),
+        ),
+        control("e51", "button", "Like", 2, at(1010, 210)),
+        control("e52", "button", "Share", 2, at(1110, 210)),
+        control("e53", "button", "Send", 1, at(1000, 300)),
+        control("e54", "menuitem", "Cut", 1, at(1400, 200)),
+        control("e55", "menuitem", "Delete", 1, at(1400, 230)),
+    ] {
+        trial.desktop.add(NOTES_ID, added);
+    }
+    trial
+        .limited
+        .see(&WindowSel::Id(NOTES_ID), &whole())
+        .unwrap();
+    let on = |r: &str| Target::Ref(r.into());
+    let point = |x: i32, y: i32| Target::Point { x, y };
+    let link = || point(1280, 220);
+    for (what, step, asks) in [
+        ("one button in the link", drag(on("e51"), on("e51")), false),
+        ("two buttons in the link", drag(on("e51"), on("e52")), true),
+        ("from a button to the link", drag(on("e51"), link()), true),
+        ("on the link", drag(link(), point(1290, 250)), true),
+        ("two risky controls", drag(link(), on("e53")), false),
+        ("two of one name", drag(on("e53"), on("e12")), false),
+        ("onto an item", drag(on("e54"), on("e55")), true),
+        (
+            "into the menu",
+            drag(point(1500, 500), point(1410, 240)),
+            true,
+        ),
+        ("away from the item", drag(on("e55"), on("e54")), false),
+        ("out of the menu", drag(on("e55"), point(1500, 500)), false),
+    ] {
+        trial.store.pace.forget();
+        let result = trial.act(step);
+        assert_eq!(trial.asked().len(), usize::from(asks), "{what}: {result:?}");
+        assert_eq!(result.error.is_some(), asks, "{what}: {result:?}");
+        assert_eq!(
+            trial.desktop.take_done().len(),
+            usize::from(!asks),
+            "{what}"
+        );
+    }
+}
+
 /// Which control has the keyboard after a Tab cannot be looked at before the
 /// text is typed. So such a text is not typed where it could press a risky one.
 #[test]
@@ -876,7 +1016,13 @@ fn outside_the_app_limit_nobody_is_asked() {
     let trial = Trial::new("limit", never);
     let apps = BTreeSet::from(["fakeedit".to_string()]);
     trial.store.save(Some(&apps)).unwrap();
-    for step in [invoke("e12"), key("enter"), click(SEND), typed("\n")] {
+    for step in [
+        invoke("e12"),
+        key("enter"),
+        click(SEND),
+        drag(SEND, SEND),
+        typed("\n"),
+    ] {
         let result = trial.act(step);
         assert_eq!(result.error, Some(ErrorCode::OutOfScope), "{result:?}");
         assert_eq!(trial.desktop.take_done(), [""; 0]);
@@ -982,6 +1128,8 @@ fn what_cannot_be_read_is_not_pressed() {
         invoke("e12"),
         key("enter"),
         click(SEND),
+        drag(SEND, SEND),
+        drag(Target::Ref("e12".into()), Target::Ref("e12".into())),
         typed("\n"),
         typed_into("e12", "\n"),
     ] {
@@ -994,10 +1142,13 @@ fn what_cannot_be_read_is_not_pressed() {
     // Every window can be read, but nothing says which one the point is on.
     odd.unread.store(false, Ordering::SeqCst);
     odd.unplaced.store(true, Ordering::SeqCst);
-    let result = limited.act_raw(&[click(SEND)], true).remove(0);
-    assert_eq!(result.effect, Effect::Refused, "{result:?}");
-    assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
-    assert_eq!(trial.desktop.take_done(), [""; 0]);
+    let on = Target::Ref("e12".into());
+    for step in [click(SEND), drag(SEND, on.clone()), drag(on, SEND)] {
+        let result = limited.act_raw(&[step], true).remove(0);
+        assert_eq!(result.effect, Effect::Refused, "{result:?}");
+        assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), [""; 0]);
+    }
 }
 
 /// What a menu step presses is known only on the way.
@@ -1620,4 +1771,5 @@ fn a_space_and_a_line_break_in_a_text_press_and_a_tab_does_not() {
         into: None,
     };
     assert!(!presses(&paste));
+    assert!(presses(&drag(SEND, SEND)));
 }

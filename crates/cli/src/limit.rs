@@ -1948,6 +1948,7 @@ impl Limited {
             Step::Key { .. }
                 | Step::Hold { .. }
                 | Step::Type { into: None, .. }
+                | Step::Drag { .. }
                 | Step::Click {
                     target: Target::Point { .. },
                     ..
@@ -1970,17 +1971,45 @@ impl Limited {
         match step {
             Step::Invoke { target: r }
             | Step::Toggle { target: r, .. }
-            | Step::Select { target: r }
-            | Step::Click {
-                target: Target::Ref(r),
-                ..
-            } => Ok(self.holding(r)?.and_then(|(snap, at)| {
+            | Step::Select { target: r } => Ok(self.holding(r)?.and_then(|(snap, at)| {
                 Pressing::first(&snap.window, pressed_at(&snap.elements, at))
             })),
-            Step::Click {
-                target: Target::Point { x, y },
-                ..
-            } => self.pressed_at_point(*x, *y),
+            Step::Click { target, .. } => Ok(self.hit(target)?.and_then(|(snap, hit)| {
+                // A click on a ref can run the control's own action, or go to
+                // whatever is in its middle.
+                let own = match target {
+                    Target::Ref(_) => pressed_at(&snap.elements, hit[0]),
+                    Target::Point { .. } => None,
+                };
+                let there = innermost(&snap.elements, &controls_of(&snap.elements, &hit));
+                Pressing::first(&snap.window, own.into_iter().chain(there))
+            })),
+            Step::Drag { from, to, .. } => {
+                let Some((snap, ends)) = self.hit(to)? else {
+                    return Ok(None);
+                };
+                let ends = controls_of(&snap.elements, &ends);
+                // One that holds both ends is clicked. In an open menu the item
+                // under the pointer is pressed when the button is let go,
+                // wherever it went down.
+                let began: BTreeSet<String> = match self.hit(from)? {
+                    Some((snap, began)) => controls_of(&snap.elements, &began)
+                        .into_iter()
+                        .map(|at| snap.elements[at].r.clone())
+                        .collect(),
+                    None => BTreeSet::new(),
+                };
+                let both = ends
+                    .iter()
+                    .copied()
+                    .filter(|at| began.contains(&snap.elements[*at].r))
+                    .collect();
+                let item = innermost(&snap.elements, &ends)
+                    .into_iter()
+                    .filter(|e| e.role == "menuitem");
+                let clicked = innermost(&snap.elements, &both).into_iter().chain(item);
+                Ok(Pressing::first(&snap.window, clicked))
+            }
             Step::Key { .. } | Step::Hold { .. } => Ok(self
                 .in_front()?
                 .and_then(|snap| Pressing::first(&snap.window, with_keyboard(&snap.elements)))),
@@ -2072,15 +2101,32 @@ impl Limited {
         })
     }
 
-    /// The risky control that a click at this point of the screen would press.
-    fn pressed_at_point(&self, x: i32, y: i32) -> Result<Option<Pressing>> {
+    /// The window that a click on this target goes to, read now, and the
+    /// elements that the click hits. For a ref its own element is the first,
+    /// and then come those inside it that are in its middle, as real input goes
+    /// there. `None` where there is nothing to look at.
+    fn hit(&self, target: &Target) -> Result<Option<(Snapshot, Vec<usize>)>> {
+        let (x, y) = match target {
+            Target::Ref(r) => {
+                return Ok(self.holding(r)?.map(|(snap, at)| {
+                    let hit = std::iter::once(at)
+                        .chain(in_the_middle(&snap.elements, at))
+                        .collect();
+                    (snap, hit)
+                }))
+            }
+            Target::Point { x, y } => (*x, *y),
+        };
         for window in self.windows_there(x, y)? {
             let Some(snap) = self.read_whole(&WindowSel::Id(window))? else {
                 continue;
             };
-            if snap.elements.iter().any(|e| shows_at(e, x, y)) {
-                let there = controls_at(&snap.elements, x, y);
-                return Ok(Pressing::first(&snap.window, there));
+            let hit: Vec<usize> = (0..snap.elements.len())
+                .filter(|at| !snap.elements[*at].offscreen)
+                .filter(|at| snap.elements[*at].rect.contains(x, y))
+                .collect();
+            if !hit.is_empty() {
+                return Ok(Some((snap, hit)));
             }
         }
         Ok(None)
@@ -2392,34 +2438,47 @@ fn around(elements: &[Element], at: usize) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// Where the control is that a press on this element presses. A text or a
-/// picture inside a button passes the press on to it.
-fn presses_at(elements: &[Element], at: usize) -> Option<usize> {
+/// The elements inside the one at this place that are in the middle of it. One
+/// that is out of sight is scrolled into view before it is clicked, and those
+/// inside it come with it.
+fn in_the_middle(elements: &[Element], at: usize) -> impl Iterator<Item = usize> + '_ {
+    let outer = &elements[at];
+    let (x, y) = outer.rect.center();
+    (at + 1..elements.len())
+        .take_while(move |i| elements[*i].depth > outer.depth)
+        .filter(move |i| outer.offscreen || !elements[*i].offscreen)
+        .filter(move |i| elements[*i].rect.contains(x, y))
+}
+
+/// The control that a press on this element presses. A text or a picture inside
+/// a button passes the press on to it.
+fn pressed_at(elements: &[Element], at: usize) -> Option<&Element> {
     std::iter::once(at)
         .chain(around(elements, at))
-        .find(|i| can_be_pressed(&elements[*i].role))
+        .map(|i| &elements[i])
+        .find(|e| can_be_pressed(&e.role))
 }
 
-/// The same control itself.
-fn pressed_at(elements: &[Element], at: usize) -> Option<&Element> {
-    presses_at(elements, at).map(|i| &elements[i])
+/// Every control that one of these elements is, or is in.
+fn controls_of(elements: &[Element], hit: &[usize]) -> BTreeSet<usize> {
+    hit.iter()
+        .flat_map(|at| std::iter::once(*at).chain(around(elements, *at)))
+        .filter(|at| can_be_pressed(&elements[*at].role))
+        .collect()
 }
 
-/// Is this element to be seen at this point of the screen?
-fn shows_at(e: &Element, x: i32, y: i32) -> bool {
-    !e.offscreen && e.rect.contains(x, y)
-}
-
-/// The controls that a click at this point could press. One around another that
-/// is there too is left out, as the inner one gets the click. Of two that lie
-/// over each other nothing says which is on top, so both count.
-fn controls_at(elements: &[Element], x: i32, y: i32) -> Vec<&Element> {
-    let there: BTreeSet<usize> = (0..elements.len())
-        .filter(|at| shows_at(&elements[*at], x, y))
-        .filter_map(|at| presses_at(elements, at))
+/// Those of these controls that a click there could press. One around another
+/// of them is left out, as the inner one gets the click. Of two that lie over
+/// each other nothing says which is on top, so both count.
+fn innermost<'a>(elements: &'a [Element], controls: &BTreeSet<usize>) -> Vec<&'a Element> {
+    let outer: BTreeSet<usize> = controls
+        .iter()
+        .flat_map(|at| around(elements, *at))
         .collect();
-    let outer: BTreeSet<usize> = there.iter().flat_map(|at| around(elements, *at)).collect();
-    there.difference(&outer).map(|at| &elements[*at]).collect()
+    controls
+        .difference(&outer)
+        .map(|at| &elements[*at])
+        .collect()
 }
 
 /// The elements that have the keyboard: most often one, in some apps also those

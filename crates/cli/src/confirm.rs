@@ -242,15 +242,16 @@ fn caller_left() -> bool {
 
 // ------------------------------------------------------------------- the press
 
-/// Could this step press a control? A drag, a paste and every key but Enter
-/// and Space are not looked at.
+/// Could this step press a control? A paste and every key but Enter and Space
+/// are not looked at.
 pub fn presses(step: &Step) -> bool {
     match step {
         Step::Invoke { .. }
         | Step::Toggle { .. }
         | Step::Select { .. }
         | Step::Menu { .. }
-        | Step::Click { .. } => true,
+        | Step::Click { .. }
+        | Step::Drag { .. } => true,
         Step::Key { chord } | Step::Hold { chord, .. } => key_presses(chord),
         Step::Type { text, .. } => text_presses(text),
         _ => false,
