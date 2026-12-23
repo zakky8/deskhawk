@@ -398,9 +398,15 @@ fn every_program_of_the_person_keeps_the_same_pace() {
     let next = Pace::new(Some(dir.clone()));
     assert!(next.ask("a", never).is_err());
     assert!(host.ask("a", never).is_err());
-    // A refused question is not one that was asked.
+    // A refused question is not one that was asked. Each box is open for a
+    // moment, as every real one is: two questions with one title that opened
+    // in the same millisecond would count as one.
+    let yes = || {
+        std::thread::sleep(Duration::from_millis(2));
+        Ok(true)
+    };
     for _ in 0..3 {
-        assert_eq!(next.ask("b", || Ok(true)), Ok(true));
+        assert_eq!(next.ask("b", yes), Ok(true));
     }
     let NotAsked::NotNow(why) = host.ask("c", never).unwrap_err() else {
         panic!("a box was tried");
