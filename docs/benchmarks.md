@@ -90,7 +90,7 @@ These are the replies of every command in a task, added up. The command lines th
 | Fill in a form on a web page in Edge and read the result | The same CI run | 5 | 1,516 bytes |
 | Open Calculator, press 127 × 46 =, read the result | Windows 11, the test machine above, 2026-12-20 | 4 | 4,863 bytes |
 
-The CI job prints the first two lines on every run ([windows-tasks.ps1](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/windows-tasks.ps1)). The third is the run shown in the README's recording. It ran with `deskhawk limit Calculator` set, its first command used `--changes off` and the others `--changes Calculator`, so changes in other windows are not in its replies. The CI tasks ran with no limit and the default `--changes`.
+The CI job prints the first two lines on every run ([windows-tasks.ps1](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/windows-tasks.ps1)). The third is a run on the test machine on 2026-12-20. It is not the run in the README's recording, which was made on 2026-12-23: its script sent one `act` command for each key, and its replies were not measured. The run of 2026-12-20 had `deskhawk limit Calculator` set, its first command used `--changes off` and the others `--changes Calculator`, so changes in other windows are not in its replies. The CI tasks ran with no limit and the default `--changes`.
 
 In tokens these are estimates, because no tokenizer was run: at four bytes a token the three tasks come to about 820, 380 and 1,220 tokens, and at three bytes a token to about 1,090, 510 and 1,620. Replies are full of numbers and punctuation, so the higher figure may be the closer one.
 

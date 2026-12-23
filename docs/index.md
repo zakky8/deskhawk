@@ -19,9 +19,9 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 > deskhawk act set e31 "report.txt" then invoke e32
 ```
 
-![On the left, deskhawk commands and their text replies: Calculator is opened, 127 × 46 = is pressed, and the reply reads Display is 5,842. On the right, a picture of the Calculator window showing 5,842](assets/demo.gif)
+![A screen recording. In Calculator the keys 1 2 7 × 4 6 = are pressed one after the other, each with an outline around the key and a pointer on it, and 5,842 appears. Then the file search of a GitHub page is clicked, the word safety is typed into it and the matching file shows. A badge at the top of the screen says what each step does and how it ended](assets/demo.gif)
 
-The recording is built from a real run on Windows 11 on 2026-12-20: the commands and their unedited replies on the left, and a picture of the Calculator window on the right. The commands were run from a script and return only the text. The whole task was 4 commands and 4,863 bytes of replies.
+A real screen recording on Windows 11 on 2026-12-23, not sped up, with one cut between the two scenes. A script ran the commands, with short pauses between them, and each click waited a moment for the pointer; no AI model chose the steps, and `by claude` on the screen is only the name the script gave as its caller. **Not in the 0.1.6 download and not on the main branch yet:** the outline, the pointer and the badge, which show the person at the PC what an agent does. They are planned for the next release, on Windows only. (The small pointer and the status pill of the separate voice pilot are something else.) The commands themselves reply with text; what a whole task costs an agent to read is [measured here](benchmarks.md#what-a-whole-task-costs-to-read).
 
 ## Get it
 
