@@ -366,7 +366,7 @@ class Ask(unittest.TestCase):
         printed = io.StringIO()
         with tempfile.TemporaryDirectory() as folder:
             summary = pathlib.Path(folder) / "summary"
-            names = {"GITHUB_STEP_SUMMARY": str(summary), "DRAFT": "false", "STARS": "1"}
+            names = {"GITHUB_STEP_SUMMARY": str(summary), "STARS": "1"}
             names |= {"CLAUDE_WHY": "ok", "CLAUDE_POSTED": "true", **environment}
             arguments = ["--repo", "o/r", "--pr", "7", "--head", HEAD]
             arguments += ["--tries", tries, "--pause", "30", *more]
@@ -406,12 +406,6 @@ class Ask(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertNotIn("::", printed)
         self.assertIn("has a newer commit", summary)
-
-    def test_main_fails_at_once_on_a_draft(self):
-        code, printed, summary = self.main(self.answers([own_review(HEAD)]), DRAFT="true")
-        self.assertEqual((code, self.asked), (1, []))
-        self.assertIn(f"::error::{evidence.DRAFT}\n", printed)
-        self.assertEqual(summary, evidence.DRAFT + "\n")
 
     def test_main_prints_the_star_notice(self):
         code, printed, _ = self.main(self.answers([own_review(HEAD)]), STARS="10")
@@ -656,14 +650,59 @@ class Workflow(unittest.TestCase):
             "\\( -name .gitignore -o -name .ignore -o -name .rgignore \\) -delete",
         )
 
+    def test_a_draft_reports_under_another_name(self):
+        # Under the real name, a result on a draft would count as a passed check.
+        self.assertEqual(
+            re.findall(r"(?m)^    name: (.*)$", self.present),
+            [
+                "${{ github.event.pull_request.draft == true"
+                " && 'Automated review (starts when ready)' || 'Automated review present' }}"
+            ],
+        )
+
+    def test_a_draft_is_not_looked_at(self):
+        steps = re.split(r"(?m)^      - ", self.present)[1:]
+        self.assertEqual(len(steps), 3)
+        draft, *real = steps
+        for step, compared in ((draft, "== true"), (real[0], "!= true"), (real[1], "!= true")):
+            self.assertEqual(
+                re.findall(r"(?m)^        if: (.*)$", step),
+                [f"${{{{ always() && github.event.pull_request.draft {compared} }}}}"],
+            )
+        # Fixed text only.
+        run = draft[draft.index("        run: ") :]
+        self.assertRegex(run, r'\A        run: echo "::notice::[A-Za-z .;]+"\n\Z')
+        self.assertIn("uses: actions/checkout@", real[0])
+        self.assertIn("review_evidence.py", real[1])
+
+    def test_marking_a_draft_ready_starts_the_review(self):
+        condition = re.search(r"(?m)^    if: (.*)$", self.claude)[1]
+        self.assertEqual(condition, "${{ !github.event.pull_request.draft }}")
+        types = re.search(r"(?m)^    types: \[(.*)\]$", self.top)[1].split(", ")
+        self.assertEqual(sorted(types), ["opened", "ready_for_review", "reopened", "synchronize"])
+
+    def test_no_script_is_told_about_drafts(self):
+        self.assertNotIn("DRAFT:", self.text)
+        script = (HERE / "review_evidence.py").read_text(encoding="utf-8")
+        self.assertNotIn("draft", script.lower())
+
+    def test_no_other_job_takes_the_real_name(self):
+        # A skipped job under that name would count as a passed check on a draft.
+        names = re.findall(r"(?m)^    name: (.*)$", self.text)
+        self.assertEqual(names[:-1], ["Claude review", "Post the review"])
+
+    def test_the_review_is_posted_only_when_there_is_one(self):
+        self.assertIn(
+            "\n    needs: claude\n"
+            "    if: ${{ !cancelled() && needs.claude.outputs.review != '' }}\n",
+            self.text,
+        )
+
     def test_the_last_job_is_never_skipped(self):
-        # The job itself and each of its two steps.
-        self.assertEqual(re.findall(r"(?m)^ *if: (.*)$", self.present), ["${{ always() }}"] * 3)
-        self.assertEqual(len(re.findall(r"(?m)^      - ", self.present)), 2)
+        self.assertEqual(re.findall(r"(?m)^    if: (.*)$", self.present), ["${{ always() }}"])
         self.assertIn("\n    needs: [claude, post]\n", self.present)
         self.assertNotIn("continue-on-error", self.present)
         for name, value in (
-            ("DRAFT", "github.event.pull_request.draft"),
             ("GH_TOKEN", "github.token"),
             ("HEAD_SHA", "github.event.pull_request.head.sha"),
             ("CLAUDE_WHY", "needs.claude.outputs.why"),
@@ -672,7 +711,8 @@ class Workflow(unittest.TestCase):
             self.assertIn(f"\n          {name}: ${{{{ {value} }}}}\n", self.present)
 
     def test_the_last_job_decides_with_the_script_alone(self):
-        self.assertEqual(self.present.count("run:"), 1)
+        # The other run line is the one for drafts.
+        self.assertEqual(self.present.count(" run: "), 2)
         self.assertEqual(
             self.present[self.present.index("        run: |\n") :],
             "        run: |\n"
@@ -1091,20 +1131,23 @@ class Run(unittest.TestCase):
 class Process(unittest.TestCase):
     """The exit status the workflow sees, not only what main() returns."""
 
-    def start(self, script, *arguments, **environment):
+    def start(self, script, *arguments):
         names = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
         return subprocess.run(
             [sys.executable, "-I", "-B", str(HERE / script), *arguments],
-            env={**names, **environment},
+            env=names,
             capture_output=True,
             timeout=60,
             check=False,
         )
 
     def test_evidence(self):
-        ended = self.start("review_evidence.py", "--repo", "o/r", "--pr", "7", "--head", HEAD, DRAFT="true")
+        # Without any time it ends before it asks GitHub.
+        arguments = ["--repo", "o/r", "--pr", "7", "--head", HEAD, "--deadline", "0"]
+        ended = self.start("review_evidence.py", *arguments)
         self.assertEqual(ended.returncode, 1, ended.stderr)
-        self.assertIn(f"::error::{evidence.DRAFT}".encode(), ended.stdout)
+        self.assertIn(b"time for looking was used up", ended.stdout)
+        self.assertIn(b"::error::No finished automated review", ended.stdout)
 
     def test_findings(self):
         # No answer is no failure, and wrong arguments are one.

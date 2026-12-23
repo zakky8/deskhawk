@@ -5,8 +5,7 @@ usage: review_evidence.py --repo OWNER/NAME --pr NUMBER --head COMMIT
 
 Reads GitHub's answers through `gh api` (only GET, so a read-only token is
 enough) and asks again until a review is there, the tries or the time are used
-up, or the commit is no longer the newest one of the pull request. With
-DRAFT=true in the environment it asks nothing and fails at once.
+up, or the commit is no longer the newest one of the pull request.
 
 What counts, always for the full id of the commit:
 - a review by github-actions[bot] on the commit that begins with this
@@ -20,9 +19,8 @@ What counts, always for the full id of the commit:
 What does not count: inline comments (GitHub moves their commit_id to newer
 commits), replies, reviews without text, and any other comment of an app.
 
-Exit code: 0 a review was found, 1 none was found or the pull request is a
-draft or the time was used up, 2 GitHub could not be asked or the arguments are
-wrong.
+Exit code: 0 a review was found, 1 none was found or the time was used up,
+2 GitHub could not be asked or the arguments are wrong.
 """
 
 import argparse
@@ -269,9 +267,6 @@ CLAUDE = {
 }
 
 
-DRAFT = "This is a draft and was not reviewed. The review starts when it is marked ready."
-
-
 def report(head, found, notes, error, ended, why, posted, stars):
     """(lines for the summary, notice, error line, exit code)"""
     claude = CLAUDE.get(
@@ -338,17 +333,14 @@ def main(argv):
     if not re.fullmatch(r"[0-9a-f]{40}", args.head):
         parser.error("--head is not a full commit id")
 
-    if os.environ.get("DRAFT") == "true":
-        lines, notice, problem, code = [DRAFT], "", DRAFT, 1
-    else:
-        stars = os.environ.get("STARS", "")
-        lines, notice, problem, code = report(
-            args.head,
-            *wait(args.repo, args.pr, args.head, max(args.tries, 1), args.pause, args.deadline),
-            os.environ.get("CLAUDE_WHY", ""),
-            os.environ.get("CLAUDE_POSTED", ""),
-            int(stars) if stars.isdigit() else 0,
-        )
+    stars = os.environ.get("STARS", "")
+    lines, notice, problem, code = report(
+        args.head,
+        *wait(args.repo, args.pr, args.head, max(args.tries, 1), args.pause, args.deadline),
+        os.environ.get("CLAUDE_WHY", ""),
+        os.environ.get("CLAUDE_POSTED", ""),
+        int(stars) if stars.isdigit() else 0,
+    )
     for line in lines:
         print(line)
     if notice:
