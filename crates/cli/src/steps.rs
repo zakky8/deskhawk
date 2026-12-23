@@ -78,8 +78,7 @@ pub fn check_type_lengths(steps: &[Step]) -> Result<(), String> {
 
 /// In a call that holds something down, its holds, its drags and its waits
 /// together stay within [`MAX_WAIT_MS`], each counted with the longest it may
-/// take.
-/// In a call without a `hold` or a `drag` every wait has that time for
+/// take. In a call without a `hold` or a `drag` every wait has that time for
 /// itself. The error is the message to return.
 pub fn check_time(steps: &[Step]) -> Result<(), String> {
     let mut held = false;

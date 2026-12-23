@@ -94,7 +94,7 @@ window <title> [--gone]
 
 By default `element` and `text` look only at the focused window (on Windows also its owners), `find` at every window.
 
-Use `wait` in place of calling `see` in a loop. One `wait`, or an `act` that holds something, lasts at most 45 seconds.
+Use `wait` in place of calling `see` in a loop. Max 45 s: a `wait`; total holds+drags+waits of an `act` with hold/drag.
 
 ## Rules
 
