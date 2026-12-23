@@ -53,8 +53,8 @@ pub(super) struct Desk {
     deaf: bool,
     /// Happens once, at that moment.
     pub(super) meanwhile: Option<(When, Meanwhile)>,
-    /// Happens while the nth question from now is answered, and how many
-    /// inputs were sent by then.
+    /// Happens while the nth question of a step from now is answered, and how
+    /// many inputs were sent by then.
     pub(super) at_question: Option<(usize, Happens)>,
     pub(super) sent_by_then: usize,
     /// How long an app takes to tell what is in its window.
@@ -179,7 +179,13 @@ impl Fake {
     }
 
     /// The system or an app answers a question, and takes its time for it.
+    /// What the engine asks on its own two threads is no question of a step:
+    /// it comes at any time, also between the last look of a step and its key.
     pub(super) fn answered(&self) {
+        let asks = std::thread::current();
+        if matches!(asks.name(), Some("deskhawk-refresh" | "deskhawk-windows")) {
+            return;
+        }
         let mut s = self.state();
         let due = match &mut s.desk.at_question {
             Some((left, _)) if *left > 1 => {
@@ -1310,6 +1316,31 @@ fn a_key_for_a_menu_goes_to_one_that_is_open_and_nowhere_else() {
             }
         }
     });
+}
+
+/// The engine lists the windows and reads them again when something changed.
+/// What a test planned for a question of a step does not happen then.
+#[test]
+fn what_the_engine_asks_by_itself_is_no_question_of_a_step() {
+    let fake = editor();
+    let d = fake.desktop();
+    let _ = d.see(&WindowSel::Focused, &see_all()).unwrap();
+    let seq = d.status().seq;
+    let finds = |change: fn(&ChangeKind) -> bool| {
+        let began = Instant::now();
+        while !d.changes_since(seq).0.iter().any(|c| change(&c.kind)) {
+            assert!(began.elapsed() < TIME, "nobody looked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    fake.state().desk.at_question = Some((1, |_| ()));
+    fake.add(window(2, "Letter", false), vec![]);
+    fake.hub.windows_dirty();
+    finds(|kind| matches!(kind, ChangeKind::WindowOpened { .. }));
+    fake.state().node_mut(1, "Ready").value = Some("working".into());
+    fake.hub.mark(1);
+    finds(|kind| matches!(kind, ChangeKind::ElementChanged { .. }));
+    assert!(fake.state().desk.at_question.is_some());
 }
 
 #[test]
