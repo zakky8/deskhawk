@@ -865,7 +865,7 @@ fn a_broken_line_is_minus_32700_and_the_server_carries_on() {
     c.write(b"{\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\n");
     let reply = c.reply_to(&Value::Null);
     assert_eq!(reply["error"]["code"], -32700);
-    assert_eq!(reply["id"], Value::Null);
+    assert_eq!(reply.get("id"), None);
     c.write(b"hello there\n");
     assert_eq!(c.reply_to(&Value::Null)["error"]["code"], -32700);
     // A batch is not a request (batches left the protocol in 2025-06-18).

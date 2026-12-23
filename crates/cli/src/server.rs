@@ -108,12 +108,19 @@ fn result(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
+/// An error reply. `id` is null when it could not be read, and the reply then
+/// has none: JSON-RPC itself writes null there, but the schemas of MCP allow
+/// only a string or an integer.
 fn error(id: &Value, code: i64, message: impl Into<String>, data: Option<Value>) -> Value {
     let mut e = json!({ "code": code, "message": message.into() });
     if let Some(d) = data {
         e["data"] = d;
     }
-    json!({ "jsonrpc": "2.0", "id": id, "error": e })
+    let mut reply = json!({ "jsonrpc": "2.0", "error": e });
+    if !id.is_null() {
+        reply["id"] = id.clone();
+    }
+    reply
 }
 
 /// The reply to a request for a method this side does not serve.
@@ -1412,7 +1419,7 @@ mod tests {
     // -------------------------------------------------------------- lines
 
     #[test]
-    fn a_broken_line_is_a_parse_error_with_a_null_id() {
+    fn a_broken_line_is_a_parse_error_without_an_id() {
         for line in [
             "{not json",
             "",
@@ -1422,7 +1429,9 @@ mod tests {
             match classify(line.as_bytes()) {
                 Incoming::Invalid(v) => {
                     assert_eq!(v["error"]["code"], PARSE_ERROR, "{line}");
-                    assert_eq!(v["id"], Value::Null);
+                    // Left out, not null: the schemas of MCP allow a string
+                    // or an integer, or no id at all.
+                    assert!(v.get("id").is_none(), "{v}");
                     assert_eq!(v["jsonrpc"], "2.0");
                 }
                 other => panic!("{line}: {other:?}"),
@@ -1443,8 +1452,8 @@ mod tests {
         // A batch, a bare value.
         assert_eq!(invalid("[]")["error"]["code"], INVALID_REQUEST);
         assert_eq!(
-            invalid("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]")["id"],
-            Value::Null
+            invalid("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").get("id"),
+            None
         );
         assert_eq!(invalid("7")["error"]["code"], INVALID_REQUEST);
         // Wrong or missing version, with the id echoed when it is usable.
@@ -1467,7 +1476,7 @@ mod tests {
         for id in ["null", "{}", "true", "[1]"] {
             let v = invalid(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#));
             assert_eq!(v["error"]["code"], INVALID_REQUEST, "{id}");
-            assert_eq!(v["id"], Value::Null);
+            assert_eq!(v.get("id"), None);
         }
         // Params that are not an object.
         let v = invalid(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":[1]}"#);
@@ -2571,7 +2580,7 @@ mod tests {
         let (out, _) = pipe_lines(&[long.as_str(), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["error"]["code"], PARSE_ERROR);
-        assert_eq!(out[0]["id"], Value::Null);
+        assert_eq!(out[0].get("id"), None);
         assert_eq!(out[1]["result"], json!({}));
     }
 
@@ -3086,7 +3095,7 @@ mod tests {
         let out = run_lines(&[long.as_str(), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["error"]["code"], PARSE_ERROR);
-        assert_eq!(out[0]["id"], Value::Null);
+        assert_eq!(out[0].get("id"), None);
         assert_eq!(out[1]["result"], json!({}));
     }
 }
