@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import re
+import string
 import sys
 import unicodedata
 
@@ -64,8 +65,23 @@ UNSEEN = re.compile(
 EM_DASH = chr(0x2014)
 
 SECRETS = re.compile(
-    r"sk-ant-[\w-]+|gh[a-z]_[A-Za-z0-9]{16,}\w*|github_pat_\w+", re.IGNORECASE
+    r"sk-ant-[\w-]+|gh[a-z]_[A-Za-z0-9]{16,}\w*|github_pat_\w+"
+    # A signed token in three parts, such as GitHub's identity token, or a long
+    # piece of one. It has to begin a word, so that `keyJson.data.value` stays.
+    # In JSON text the letter of a line break or tab can stand before it.
+    r"|(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))(?-i:eyJ)"
+    r"(?:[\w-]+\.[\w-]+\.[\w-]+|[\w-]{12,}(?:\.[\w-]*)?)"
+    # The same without a word start, for a token that stands right behind a letter
+    # or digit: its second part begins like the first, which ordinary code does not.
+    r"|(?-i:eyJ[\w-]+\.eyJ[\w-]+(?:\.[\w-]*)?)"
+    # The IDs of the sign-in: rule, service account, workspace, issuer, and the
+    # organization, which is a UUID. GitHub masks only a whole one in the log.
+    r"|(?:fdrl|svac|wrkspc|fdis)_[\w-]+"
+    r"|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
+    re.IGNORECASE,
 )
+# What a token or an ID is made of.
+WORD = string.ascii_letters + string.digits + "_-"
 HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -87,8 +103,12 @@ def clean(text, limit):
     """Make outside text safe to post: one paragraph, nothing active in it."""
     if not isinstance(text, str):
         return ""
-    # Far more than is kept, so that a huge text costs no time.
-    text = text[: limit * 4]
+    # Far more than is kept, so that a huge text costs no time. This cut can go
+    # through an ID, and its first part would not be known as one, so the last
+    # word goes too.
+    if len(text) > limit * 4:
+        text = text[: limit * 4]
+        text = text[:-100] + text[-100:].rstrip(WORD)
     text = "".join(
         " " if c.isspace() else c
         for c in text
@@ -358,8 +378,10 @@ def build(answer, diff, head):
 
 
 REASONS = {
-    "error": "The Claude run gave no finished review. Usual causes: an expired token,"
-    " a used up or ended subscription, a request the model declined, an error.",
+    "error": "The Claude run gave no finished review. Usual causes: a sign-in"
+    " that ran out or was refused, used up credits or a used up or ended subscription,"
+    " the spending limit for one review (MAX_REVIEW_USD in review.yml), a request the model"
+    " declined, an error.",
     "time": "The Claude run did not finish in time.",
     "model": f"The Claude run used a model other than {MODEL}, so its answer is not posted.",
 }
