@@ -1,10 +1,30 @@
-# DeskHawk
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/lockup-dark-2x.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/brand/lockup-light-2x.png">
+    <img alt="DeskHawk" src="docs/assets/brand/lockup-light-2x.png" width="400">
+  </picture>
+</h1>
 
-**DeskHawk lets AI coding agents see and use the apps on your desktop, through text, not screenshots.**
+<p align="center">
+  <strong>DeskHawk is an open-source computer use CLI for AI agents.</strong><br>
+  It lets AI coding agents such as Claude Code see Windows desktop apps as text, not screenshots, and control them.
+</p>
 
-[![CI](https://github.com/zakky8/deskhawk/actions/workflows/ci.yml/badge.svg)](https://github.com/zakky8/deskhawk/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/zakky8/deskhawk)](https://github.com/zakky8/deskhawk/releases/latest)
-[![Licence: MIT OR Apache-2.0](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue)](#licence)
+<p align="center">
+  <a href="https://github.com/zakky8/deskhawk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zakky8/deskhawk/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/zakky8/deskhawk/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/zakky8/deskhawk"></a>
+  <a href="#licence"><img alt="Licence: MIT OR Apache-2.0" src="https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0-blue"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/install.md">Install</a> ·
+  <a href="docs/commands.md">Commands</a> ·
+  <a href="docs/safety.md">Safety</a> ·
+  <a href="docs/platforms.md">Platforms</a> ·
+  <a href="#faq">FAQ</a>
+</p>
 
 Tested on Windows 11. macOS and Linux are tested in CI only. Built for Claude Code and Codex. Tested in the Claude desktop app; Claude Code in a terminal and Codex are untested.
 
