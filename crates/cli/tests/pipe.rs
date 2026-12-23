@@ -2064,6 +2064,66 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
     }
 }
 
+/// The pretend desktop has nobody to ask, so what is on stays on.
+#[test]
+fn the_question_before_a_risky_press_goes_on_at_once_and_off_only_after_a_yes() {
+    let mut bed = Bed::new("confirm");
+    bed.start_host(&[]);
+    let line = "asks first: a press that by its name sends, deletes, pays or publishes needs the person's Yes\n";
+    let (_, out, _) = bed.run(&["--fake", "status"]);
+    assert!(!out.contains("asks first"), "{out}");
+    let (_, out, _) = bed.run(&["--fake", "status", "--json"]);
+    assert_eq!(json_of(&out).get("confirm"), None);
+    let (code, out, _) = bed.run(&["--fake", "confirm"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("off: no press is asked about"), "{out}");
+    // Nothing to turn off, so nobody is asked.
+    assert_eq!(bed.run(&["--fake", "confirm", "off"]).0, 0);
+
+    let on = bed.run(&["--fake", "confirm", "on"]);
+    assert_eq!(on, (0, format!("on\n{line}"), String::new()));
+    assert!(bed.state().join("confirm").exists());
+    let shown = bed.run(&["--fake", "confirm"]);
+    assert_eq!(shown, (0, line.to_string(), String::new()));
+    let (_, out, _) = bed.run(&["--fake", "confirm", "--json"]);
+    assert_eq!(json_of(&out)["confirm"], true);
+    let (_, out, _) = bed.run(&["--fake", "status"]);
+    assert!(out.contains(line), "{out}");
+    let (_, out, _) = bed.run(&["--fake", "status", "--json"]);
+    assert_eq!(json_of(&out)["confirm"], true);
+    // A press that is not risky goes on as before.
+    let (code, out, _) = bed.run(&["--fake", "act", "invoke", "e1"]);
+    assert_eq!(code, 0, "{out}");
+
+    let (code, out, _) = bed.run(&["--fake", "confirm", "off"]);
+    assert_eq!(code, 1, "{out}");
+    let why = "error refused: confirm stays on: the person at the PC could not be asked: ";
+    assert!(out.starts_with(why), "{out}");
+    let (_, out, _) = bed.run(&["--fake", "confirm"]);
+    assert_eq!(out, line);
+
+    // Mistakes.
+    for args in [
+        &["--fake", "confirm", "maybe"][..],
+        &["--fake", "confirm", "on", "off"],
+        &["--fake", "confirm", "--off"],
+    ] {
+        let (code, _, err) = bed.run(args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    let mut said = Vec::new();
+    for entry in std::fs::read_dir(bed.audit()).expect("an audit log") {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        for line in text.lines().map(json_of) {
+            if let Some(what) = line["confirm"].as_str() {
+                said.push((what.to_string(), line["client"].clone()));
+            }
+        }
+    }
+    let cli = json!("cli");
+    assert_eq!(said, [("on".into(), cli.clone()), ("ask off".into(), cli)]);
+}
+
 /// The fake desktop has a pretend clipboard and pretend programs, and nobody
 /// to ask: nothing here reaches the person's own.
 #[test]

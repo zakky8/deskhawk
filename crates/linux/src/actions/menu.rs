@@ -229,6 +229,10 @@ impl Menus for Bar<'_> {
         self.bounds.window(self.window.id)
     }
 
+    fn may_press(&self, item: &Element) -> Result<()> {
+        self.bounds.item(self.window.id, item)
+    }
+
     fn open(&self, item: &Element) -> Result<()> {
         // Whether it opened is read from the window, whatever the app says.
         match self.run(&self.handle(item)?, MenuOp::Open) {

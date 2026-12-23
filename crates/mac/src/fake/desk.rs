@@ -8,7 +8,7 @@ use std::time::Instant;
 use deskhawk_core::menu::TIME;
 use deskhawk_core::place::Arrange;
 use deskhawk_core::{
-    Anywhere, Bounds, Change, ChangeKind, Desktop, Effect, ErrorCode, LookTarget, Scope,
+    Anywhere, Bounds, Change, ChangeKind, Desktop, Effect, Element, ErrorCode, LookTarget, Scope,
     SeeOptions, Step, StepResult, WindowSel, MAX_STEPS,
 };
 
@@ -1511,6 +1511,10 @@ impl Bounds for Holds {
         Err(Error::new(ErrorCode::OutOfScope, "that is outside"))
     }
 
+    fn item(&self, id: u64, _: &Element) -> Result<()> {
+        self.window(id)
+    }
+
     fn program(&self, app: &str) -> Result<()> {
         assert_eq!(app, "notes");
         self.window(1)
@@ -1532,6 +1536,10 @@ impl<F: Fn() + Sync> Bounds for Lists<F> {
 
     fn window(&self, _: u64) -> Result<()> {
         (self.0)();
+        Ok(())
+    }
+
+    fn item(&self, _: u64, _: &Element) -> Result<()> {
         Ok(())
     }
 

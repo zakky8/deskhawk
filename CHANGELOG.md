@@ -40,6 +40,10 @@ Records, measurements and pages:
 - `docs/privacy.md`: what DeskHawk sends over the network, what it keeps on the PC and how to delete it, and what the voice pilot sends.
 - CI builds the documentation site as GitHub Pages does and fails on a page without exactly one main heading or a title, and on a broken internal link.
 
+Before a risky press:
+
+- `deskhawk confirm on`: a step that would press a control whose name says that it sends, deletes, pays or publishes something runs only after a Yes from the person at the PC in a box that shows the name and the window. It is off until it is turned on, and turning it off needs a Yes too. It goes by names in ten languages and cannot catch everything: not a button without a name, a click at a point, typed text, or Enter in a text field. See [docs/safety.md](docs/safety.md#the-question-before-a-risky-press). It has been tested with the fake desktop only, not on a real one.
+
 ### Changed
 
 - After an upgrade, run `deskhawk serve --shutdown` once: an engine host of the version before that is still running answers the new commands with `invalid`. `install.ps1` ends it by itself. Update `deskhawk` and `deskhawk-pilot` together.
@@ -100,7 +104,8 @@ Records, measurements and pages:
 - `Step` has the new variants `Paste`, `Arrange` and `Menu`, and `LookTarget` has `Display`.
 - `Desktop` has new optional methods for the clipboard and the installed programs, and `displays` and `window_at_point`.
 - `Desktop` has a new optional method, `watch_steps`, which tells a `StepWatcher` of every step as it begins and ends. A watcher that holds steps up says for how long at most (`holds_at_most`), for one call of `begins`, which can come twice: for a click on Windows whose place was wrong, and for a `menu` step right before the item is pressed. Its method `clicks`, which does nothing unless it is written, is called on Windows right before the first press of a click is handed to the system, with the point.
-- `Bounds` has three new methods: `step`, for steps that send no real input, `program`, for a program that `open` starts by its display name and for the app of a `menu` step's window, and `window`, for the window steps and `menu`. Bounds that do not implement them allow none of those.
+- `Bounds` has four new methods: `step`, for steps that send no real input, `program`, for a program that `open` starts by its display name and for the app of a `menu` step's window, `window`, for the window steps and `menu`, and `item`, for the item that a `menu` step presses. Bounds that do not implement them allow none of those.
+- `deskhawk-core` has the module `risk`: `risk_of` tells from the role and the name of a control and the title of its window whether a press on it sends, deletes, pays or publishes something.
 - `deskhawk-win` has `is_own_window`, `add_own_process`, `limited_window_at`, `limited_window_in_front` and `virtual_screen`.
 - `deskhawk-input` has `click_telling`, which calls back right before the first press of a click, and `no_button_down`, which is an error while a mouse button is down.
 

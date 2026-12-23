@@ -40,6 +40,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "stop" => stop(rest, common),
         "resume" => resume(rest, common),
         "limit" => limit(rest, common),
+        "confirm" => confirm(rest, common),
         "serve" => serve(rest, common),
         "bench" => bench_command(rest, common),
         // Every word after `pilot` belongs to the pilot, `--help` included.
@@ -712,6 +713,28 @@ fn limit(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let mut door = Door::open(common.fake, &name)?;
     let result = door
         .request("deskhawk/limit", Value::Object(params))
+        .map_err(Fail::Runtime)?;
+    Ok(show(&result, common.json))
+}
+
+/// `deskhawk confirm`: tell whether the person is asked before a risky press,
+/// or turn that on or off. The host decides; it goes off only after the person
+/// answers Yes in the box the host shows.
+fn confirm(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse("confirm", rest, &[], &[], 1, &mut common)?;
+    if common.help {
+        return help();
+    }
+    let params = match p.positional.first().map(String::as_str) {
+        None => json!({}),
+        Some("on") => json!({ "on": true }),
+        Some("off") => json!({ "on": false }),
+        Some(_) => return Err(usage("confirm takes on, off or nothing")),
+    };
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let result = door
+        .request("deskhawk/confirm", params)
         .map_err(Fail::Runtime)?;
     Ok(show(&result, common.json))
 }

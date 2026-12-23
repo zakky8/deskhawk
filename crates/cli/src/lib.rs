@@ -26,6 +26,7 @@ mod cli;
 #[cfg(any(windows, unix))]
 mod client;
 mod clipboard;
+mod confirm;
 mod fake;
 mod format;
 #[cfg(any(windows, unix))]
@@ -104,6 +105,12 @@ Usage:
       with --off every app. A narrower limit is set at once; a wider one, or
       --off, only after the person at the PC answers Yes in a box. Outside
       the limit everything is refused with out_of_scope.
+  deskhawk confirm [on | off]
+      Without arguments, tell whether it is on. When it is on, a step that
+      would press a control whose name says that it sends, deletes, pays or
+      publishes waits for the person's Yes in a box. It goes by the name
+      alone and cannot catch everything. On at once; off only after the
+      person at the PC answers Yes in a box.
   deskhawk apps [TEXT]
       List the installed programs by the names the person knows them by, each
       with its app name as limit --app takes it, or only those with TEXT in
@@ -153,7 +160,7 @@ Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
 
 Environment:
   DESKHAWK_CLIENT        Default for --client (otherwise \"cli\").
-  DESKHAWK_STATE_DIR     Folder of the stop record and the app limit.
+  DESKHAWK_STATE_DIR     Folder of the stop record, the app limit and confirm.
                           Default: {STATE_DIR}
   DESKHAWK_AUDIT_DIR     Folder of the audit log, or \"off\".
                           Default: the folder \"audit\" inside that default.
@@ -752,7 +759,7 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         }
         "skill" => skill_command(rest, &mut common),
         "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
-        | "limit" | "serve" | "bench" | "pilot" | "apps" | "clipboard" | "displays" => {
+        | "limit" | "confirm" | "serve" | "bench" | "pilot" | "apps" | "clipboard" | "displays" => {
             hosted(&command, rest, common)
         }
         other => Err(usage(format!(

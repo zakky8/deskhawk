@@ -45,9 +45,10 @@ Its records are in one folder of your user account:
 
 | File | What is in it |
 |---|---|
-| `audit/YYYY-MM-DD.jsonl` | The audit log, one file a day: every step an agent ran or was refused, every start of the engine (not in the 0.1.6 download), every change of the app limit, or question about one, with the names of the apps, and every question about reading the clipboard (not in the 0.1.6 download), with your answer, whether the text was read, and the name of the caller, and without the text |
+| `audit/YYYY-MM-DD.jsonl` | The audit log, one file a day: every step an agent ran or was refused, every start of the engine (not in the 0.1.6 download), every change of the app limit, or question about one, with the names of the apps, and every question about reading the clipboard (not in the 0.1.6 download), with your answer, whether the text was read, and the name of the caller, and without the text. After `deskhawk confirm on` (not in the 0.1.6 download) also every question before a risky press, with its kind, your answer and the name of the caller, and without the name of the control or the title of the window |
 | `stopped` | Only while DeskHawk is stopped: the time and the reason |
 | `limit` | Only while an app limit is set: the time and the names of the allowed apps |
+| `confirm` | Not in the 0.1.6 download. Only while you are asked before a risky press (`deskhawk confirm on`): the time and that it is on |
 | `questions` | Not in the 0.1.6 download. The last questions put to you in a box: the title of the box, when it opened and closed, whether it is open, and whether you said Yes. No app name and no text of the clipboard. Entries older than about a minute go when the next question is looked at |
 | `questions.open` | Not in the 0.1.6 download. Always empty: a program that shows you a box holds it open meanwhile |
 | `pilot-consent.json` | Only if you agreed to a voice pilot session: the providers, microphone or typing, and the time |
@@ -60,7 +61,7 @@ The log does not hold the replies: no list of controls, no picture and no text t
 
 **How to turn the log off.** Set `DESKHAWK_AUDIT_DIR` to `off` before the engine starts.
 
-**How to delete everything.** Look up the folders with `deskhawk status`, which names the state folder and the audit log where they really are (the 0.1.6 download names the audit log only). Run `deskhawk serve --shutdown`, then delete the folder. If the engine was ever started from an app installed as a Windows package, such as the Claude desktop app, delete the `DeskHawk` folder inside that app's data too (see [above](#what-it-keeps-on-your-pc)). This also removes a stop or an app limit that is set. Removing the programs does not remove the folder.
+**How to delete everything.** Look up the folders with `deskhawk status`, which names the state folder and the audit log where they really are (the 0.1.6 download names the audit log only). Run `deskhawk serve --shutdown`, then delete the folder. If the engine was ever started from an app installed as a Windows package, such as the Claude desktop app, delete the `DeskHawk` folder inside that app's data too (see [above](#what-it-keeps-on-your-pc)). This also removes a stop or an app limit that is set, and turns off the question before a risky press. Removing the programs does not remove the folder.
 
 Some files are written elsewhere, and only when a command asks for it: `deskhawk look --out FILE.png` saves a picture, and `deskhawk skill --install` or `--dir` writes the skill file for your agent. With `--prefer` it also adds a marked block to the agent's instruction file.
 

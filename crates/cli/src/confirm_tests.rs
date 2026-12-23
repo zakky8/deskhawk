@@ -1,0 +1,1364 @@
+//! The question before a risky press, on the pretend desktop: what is asked
+//! about, that nothing is pressed without a Yes, and who can turn it off.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use deskhawk_core::{
+    Bounds, Change, Effect, Element, ElementColors, ErrorCode, FindHit, Look, LookTarget,
+    MouseButton, Query, Rect, SeeOptions, Snapshot, Status, StepResult, WaitResult, WaitUntil,
+    WindowSel,
+};
+
+use super::*;
+use crate::fake::{FakeDesktop, EDITOR_ID, NOTES_ID};
+use crate::limit::{lines_of, Limited, QUESTION_LINES};
+use crate::presence::acting_as;
+
+const QUICK: Waits = Waits {
+    person: Duration::from_millis(60),
+    steps: Duration::from_millis(600),
+    answer: Duration::from_millis(80),
+};
+
+/// A folder of this test's own under `target`.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("tmp")
+        .join(format!(
+            "deskhawk-unit-confirm-{name}-{}",
+            std::process::id()
+        ));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+/// A host with the question turned on. The Notes window has a button "Send"
+/// where it had "Save", and the menu File of the Editor has "Send Now".
+struct Trial {
+    desktop: Arc<FakeDesktop>,
+    store: Arc<LimitStore>,
+    limited: Arc<Limited>,
+    /// The text of every box that opened.
+    asked: Arc<Mutex<Vec<String>>>,
+    audit: PathBuf,
+    dir: PathBuf,
+}
+
+/// The names that must never leave the box: not in a reply, not in the log.
+const TITLE: &str = "Letter to Ada";
+
+impl Trial {
+    fn new(name: &str, answer: impl Fn(&FakeDesktop) -> Answer + Send + Sync + 'static) -> Self {
+        let trial = Self::off(name, answer);
+        assert_eq!(trial.store.confirm.save(true), Ok(true));
+        trial
+    }
+
+    fn off(name: &str, answer: impl Fn(&FakeDesktop) -> Answer + Send + Sync + 'static) -> Self {
+        let dir = scratch(name);
+        let desktop = Arc::new(FakeDesktop::new());
+        desktop.alter("e12", |e| {
+            e.name = "Send".into();
+            e.actions = ["invoke", "toggle", "select"].map(String::from).to_vec();
+        });
+        desktop.alter("e25", |e| e.name = "Send Now".into());
+        desktop.title(NOTES_ID, TITLE);
+        desktop.give_keyboard("e12");
+        let store = Arc::new(LimitStore::new(Some(dir.join("state")), None));
+        let audit = dir.join("audit");
+        store.log_to(Arc::new(Mutex::new(Audit::at(audit.clone()))));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (seen, scene) = (asked.clone(), desktop.clone());
+        let ask: TimedAsk = Arc::new(move |title, text, wait| {
+            assert_eq!(title, PRESS_TITLE);
+            assert_eq!(wait, QUICK.answer);
+            seen.lock().unwrap().push(text.to_string());
+            answer(&scene)
+        });
+        store.confirm.ask_with(ask, QUICK);
+        let limited = Arc::new(Limited::new(desktop.clone(), store.clone(), false));
+        // The refs are known, as after a `see`.
+        for window in [EDITOR_ID, NOTES_ID] {
+            limited.see(&WindowSel::Id(window), &whole()).unwrap();
+        }
+        Self {
+            desktop,
+            store,
+            limited,
+            asked,
+            audit,
+            dir,
+        }
+    }
+
+    /// Send a step as the agent "tester".
+    fn act(&self, step: Step) -> StepResult {
+        let mut results = acting_as("tester", || self.limited.act_raw(&[step], true));
+        assert_eq!(results.len(), 1);
+        results.remove(0)
+    }
+
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    /// The lines of the audit log.
+    fn log(&self) -> Vec<Value> {
+        let Ok(days) = fs::read_dir(&self.audit) else {
+            return Vec::new();
+        };
+        let text: String = days
+            .map(|day| fs::read_to_string(day.unwrap().path()).unwrap())
+            .collect();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn whole() -> SeeOptions {
+    SeeOptions {
+        scope: deskhawk_core::Scope::All,
+        max: 1000,
+        offscreen: true,
+    }
+}
+
+fn never(_: &FakeDesktop) -> Answer {
+    panic!("nobody should have been asked")
+}
+
+fn yes(_: &FakeDesktop) -> Answer {
+    Ok(true)
+}
+
+fn invoke(r: &str) -> Step {
+    Step::Invoke { target: r.into() }
+}
+
+fn click(target: Target) -> Step {
+    Step::Click {
+        target,
+        button: MouseButton::Left,
+        count: 1,
+        with: String::new(),
+    }
+}
+
+fn key(chord: &str) -> Step {
+    Step::Key {
+        chord: chord.into(),
+    }
+}
+
+fn typed(text: &str) -> Step {
+    Step::Type {
+        text: text.into(),
+        into: None,
+    }
+}
+
+fn menu(path: &[&str]) -> Step {
+    Step::Menu {
+        window: WindowSel::Id(EDITOR_ID),
+        path: path.iter().map(|name| name.to_string()).collect(),
+    }
+}
+
+/// Every step that presses the "Send" of the trial, one of each kind.
+fn sends() -> Vec<Step> {
+    let on = |r: &str| Target::Ref(r.into());
+    vec![
+        invoke("e12"),
+        click(on("e12")),
+        Step::Click {
+            target: on("e12"),
+            button: MouseButton::Right,
+            count: 2,
+            with: "ctrl".into(),
+        },
+        Step::Toggle {
+            target: "e12".into(),
+            to: None,
+        },
+        Step::Select {
+            target: "e12".into(),
+        },
+        menu(&["File", "Send Now"]),
+        // The path can name the item by a part of its name.
+        menu(&["File", "Now"]),
+        key("enter"),
+        key("Return"),
+        key(" SPACE "),
+        key("ctrl+enter"),
+        Step::Hold {
+            chord: "space".into(),
+            ms: 60,
+        },
+    ]
+}
+
+/// Nothing was pressed, and the reply says so as it should.
+fn assert_not_pressed(trial: &Trial, result: &StepResult, code: ErrorCode, says: &str) {
+    let what = &result.step;
+    assert_eq!(trial.desktop.take_done(), [""; 0], "{what}");
+    assert_eq!(result.effect, Effect::Refused, "{what}: {}", result.detail);
+    assert_eq!(result.error, Some(code), "{what}: {}", result.detail);
+    assert!(result.detail.starts_with("not pressed: "), "{result:?}");
+    assert!(result.detail.contains(says), "{result:?}");
+    // The word is one of our list. What the app wrote is not in the reply.
+    assert!(result
+        .detail
+        .ends_with("(by its name this control sends something: \"send\")"));
+    assert!(!result.detail.contains(TITLE), "{result:?}");
+    assert!(result.detail.chars().count() <= crate::format::DETAIL_MAX);
+}
+
+// ------------------------------------------------ nothing without a Yes
+
+#[test]
+fn a_no_presses_nothing() {
+    let trial = Trial::new("no", |_| Ok(false));
+    for step in sends() {
+        // The step on a menu gave it to the Editor.
+        trial.desktop.give_keyboard("e12");
+        trial.store.pace.forget();
+        let result = trial.act(step);
+        assert_eq!(trial.asked().len(), 1, "{}", result.step);
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Refused,
+            "the person at the PC did not say Yes",
+        );
+    }
+}
+
+/// The box closes by itself, which is a No. How long that takes is told to it,
+/// and `Trial` looks that it is.
+#[test]
+fn no_answer_in_time_presses_nothing() {
+    let trial = Trial::new("no-answer", |_| {
+        std::thread::sleep(QUICK.answer);
+        Ok(false)
+    });
+    for step in sends() {
+        // The step on a menu gave it to the Editor.
+        trial.desktop.give_keyboard("e12");
+        trial.store.pace.forget();
+        let begun = Instant::now();
+        let result = trial.act(step);
+        assert!(begun.elapsed() >= QUICK.answer);
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Refused,
+            "the person at the PC did not say Yes",
+        );
+    }
+}
+
+#[test]
+fn no_box_presses_nothing_and_is_not_called_a_no() {
+    let trial = Trial::new("no-box", |_| Err("no desktop".into()));
+    for step in sends() {
+        // The step on a menu gave it to the Editor.
+        trial.desktop.give_keyboard("e12");
+        let result = trial.act(step);
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Refused,
+            "the person at the PC could not be asked: no desktop",
+        );
+        assert!(!result.detail.contains("did not say Yes"), "{result:?}");
+    }
+    // Nobody saw the question, so the next caller does not have to wait.
+    assert_eq!(trial.store.pace.may_ask(PRESS_TITLE), Ok(()));
+}
+
+/// Without an engine host nobody can be asked.
+#[test]
+fn without_a_host_nothing_risky_is_pressed() {
+    let trial = Trial::new("no-host", never);
+    let store = Arc::new(LimitStore::new(Some(trial.dir.join("state")), None));
+    let limited = Limited::new(trial.desktop.clone(), store, false);
+    limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
+    let result = limited.act_raw(&[invoke("e12")], true).remove(0);
+    assert_not_pressed(
+        &trial,
+        &result,
+        ErrorCode::Refused,
+        "could not be asked: without an engine host there is nobody to ask",
+    );
+}
+
+#[test]
+fn while_the_engine_is_stopped_nobody_is_asked_and_nothing_is_pressed() {
+    for step in sends() {
+        let trial = Trial::new("stopped", never);
+        trial.desktop.stop("stop key");
+        let result = trial.act(step);
+        assert_eq!(trial.desktop.take_done(), [""; 0], "{}", result.step);
+        assert_eq!(result.effect, Effect::Refused);
+        assert_eq!(result.error, Some(ErrorCode::Stopped));
+    }
+}
+
+/// The stop key while the question waits for the person to pause.
+#[test]
+fn a_stop_before_the_box_opens_means_that_it_does_not_open() {
+    let trial = Trial::new("stopped-before", never);
+    trial.desktop.busy_for(Duration::from_millis(500));
+    let desktop = trial.desktop.clone();
+    let stops = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        desktop.stop("stop key");
+    });
+    let result = trial.act(invoke("e12"));
+    stops.join().unwrap();
+    assert_not_pressed(&trial, &result, ErrorCode::Stopped, "the engine is stopped");
+}
+
+#[test]
+fn a_yes_presses_nothing_once_the_engine_was_stopped() {
+    for step in sends() {
+        let trial = Trial::new("stopped-meanwhile", |desktop| {
+            desktop.stop("stop key");
+            Ok(true)
+        });
+        let result = trial.act(step);
+        assert_eq!(trial.asked().len(), 1);
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Stopped,
+            "the engine is stopped (stop key)",
+        );
+    }
+}
+
+#[test]
+fn while_the_person_is_active_nobody_is_asked_and_nothing_is_pressed() {
+    let trial = Trial::new("active", never);
+    trial.desktop.busy_for(Duration::from_secs(60));
+    // The menu step is not even looked at then: the engine refuses it itself.
+    for step in sends()
+        .into_iter()
+        .filter(|step| !matches!(step, Step::Menu { .. }))
+    {
+        let begun = Instant::now();
+        let result = trial.act(step);
+        assert!(begun.elapsed() >= QUICK.person, "it waits for a pause");
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Paused,
+            "the person is using the mouse or keyboard, so the question did not open",
+        );
+    }
+    let result = trial.act(menu(&["File", "Send Now"]));
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+    assert_eq!(result.error, Some(ErrorCode::Paused), "{}", result.detail);
+}
+
+/// The wait is worth it: a pause in time opens the box.
+#[test]
+fn a_person_who_pauses_in_time_is_asked() {
+    let trial = Trial::new("pauses", yes);
+    trial.desktop.busy_for(Duration::from_millis(30));
+    let result = trial.act(invoke("e12"));
+    assert_eq!(trial.asked().len(), 1, "{}", result.detail);
+    assert_eq!(trial.desktop.take_done(), ["invoke e12"]);
+    // The host waits as long as for a wider limit.
+    assert_eq!(Waits::default().person, Duration::from_secs(3));
+}
+
+fn act_for(trial: &Trial, left: &Gone, step: Step) -> StepResult {
+    for_caller(left, || trial.act(step))
+}
+
+#[test]
+fn for_a_caller_that_left_nobody_is_asked_and_nothing_is_pressed() {
+    let trial = Trial::new("gone", never);
+    let before = trial.log().len();
+    for step in sends() {
+        // The step on a menu gave it to the Editor.
+        trial.desktop.give_keyboard("e12");
+        let result = act_for(&trial, &(Arc::new(|| true) as Gone), step);
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Refused,
+            "the caller left before",
+        );
+    }
+    // Gone while the question waits for a step to end: there at the first
+    // look only.
+    let looks = Arc::new(AtomicUsize::new(0));
+    let seen = looks.clone();
+    let left: Gone = Arc::new(move || seen.fetch_add(1, Ordering::SeqCst) > 0);
+    let result = act_for(&trial, &left, invoke("e12"));
+    assert_not_pressed(
+        &trial,
+        &result,
+        ErrorCode::Refused,
+        "the caller left before",
+    );
+    assert_eq!(looks.load(Ordering::SeqCst), 2);
+    // Nothing is on record of it, and the next caller is asked at once.
+    assert_eq!(trial.log().len(), before);
+    assert_eq!(trial.store.pace.may_ask(PRESS_TITLE), Ok(()));
+}
+
+#[test]
+fn a_yes_presses_nothing_for_a_caller_that_left_meanwhile() {
+    let left = Arc::new(AtomicBool::new(false));
+    let leaves = left.clone();
+    let trial = Trial::new("gone-meanwhile", move |_| {
+        leaves.store(true, Ordering::SeqCst);
+        Ok(true)
+    });
+    for step in sends() {
+        left.store(false, Ordering::SeqCst);
+        trial.desktop.give_keyboard("e12");
+        trial.store.pace.forget();
+        let has_left = left.clone();
+        let gone: Gone = Arc::new(move || has_left.load(Ordering::SeqCst));
+        let result = act_for(&trial, &gone, step);
+        assert_eq!(trial.asked().len(), 1);
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Refused,
+            "the caller left while the question was open",
+        );
+    }
+    // Another call on the same thread has a caller of its own.
+    assert!(!caller_left());
+}
+
+// ------------------------------------------------------------------- a Yes
+
+#[test]
+fn a_yes_presses_that_one_control_one_time() {
+    let trial = Trial::new("yes", yes);
+    for step in sends() {
+        for _ in 0..2 {
+            trial.store.pace.forget();
+            // The step on a menu has given the keyboard to the Editor.
+            trial.desktop.give_keyboard("e12");
+            trial.desktop.title(EDITOR_ID, "Fake Editor");
+            let result = trial.act(step.clone());
+            assert_eq!(trial.asked().len(), 1, "every press is asked about");
+            assert!(result.error.is_none(), "{result:?}");
+            let done = trial.desktop.take_done();
+            assert_eq!(done.len(), 1, "{done:?}");
+            match step {
+                Step::Menu { .. } => assert_eq!(done, ["e25"]),
+                _ => assert_eq!(done[0], result.step),
+            }
+        }
+    }
+}
+
+#[test]
+fn while_it_is_off_every_step_goes_to_the_engine_as_before() {
+    let trial = Trial::off("off", never);
+    for step in sends() {
+        trial.desktop.give_keyboard("e12");
+        let result = trial.act(step.clone());
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(trial.desktop.take_done().len(), 1);
+        assert_eq!(trial.desktop.got().last(), Some(&step), "as it was given");
+    }
+    assert_eq!(trial.log(), [Value::Null; 0]);
+}
+
+/// What the box showed is what the Yes was for.
+#[test]
+fn a_control_that_changed_while_the_box_was_open_is_not_pressed() {
+    type Change = fn(&FakeDesktop);
+    let changes: [(&str, Change); 5] = [
+        ("another name", |d| {
+            d.alter("e12", |e| e.name = "Send to all".into())
+        }),
+        ("a harmless name", |d| {
+            d.alter("e12", |e| e.name = "Undo".into())
+        }),
+        ("another role", |d| {
+            d.alter("e12", |e| e.role = "link".into())
+        }),
+        ("another kind", |d| {
+            d.alter("e12", |e| e.name = "Delete".into())
+        }),
+        ("another title", |d| d.title(NOTES_ID, "Letter to Bob")),
+    ];
+    for (what, change) in changes {
+        let trial = Trial::new("changed", move |desktop| {
+            change(desktop);
+            Ok(true)
+        });
+        for step in [invoke("e12"), key("enter")] {
+            trial.desktop.alter("e12", |e| {
+                e.name = "Send".into();
+                e.role = "button".into();
+            });
+            trial.desktop.title(NOTES_ID, TITLE);
+            trial.store.pace.forget();
+            let result = trial.act(step);
+            assert_eq!(trial.desktop.take_done(), [""; 0], "{what}");
+            assert_eq!(result.effect, Effect::Refused, "{what}");
+            assert_eq!(result.error, Some(ErrorCode::StaleRef), "{what}");
+            assert!(result.detail.contains("changed while"), "{result:?}");
+            assert_eq!(trial.asked().len(), 1, "{what}: and not asked again");
+        }
+    }
+    // The same for an item of a menu.
+    let trial = Trial::new("changed-item", |desktop| {
+        desktop.alter("e25", |e| e.name = "Send Now to All".into());
+        Ok(true)
+    });
+    let result = trial.act(menu(&["File", "Send Now"]));
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+    assert_eq!(result.error, Some(ErrorCode::StaleRef), "{result:?}");
+    assert_eq!(trial.asked().len(), 1);
+    // And for one that is gone.
+    let trial = Trial::new("changed-gone", |desktop| {
+        desktop.remove("e12");
+        Ok(true)
+    });
+    let result = trial.act(invoke("e12"));
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+    assert_eq!(result.error, Some(ErrorCode::StaleRef), "{result:?}");
+}
+
+/// The box had the keyboard. The window behind it can take a moment to have it
+/// back, and until then no key goes out.
+#[test]
+fn a_key_waits_until_the_control_has_the_keyboard_back() {
+    let trial = Trial::new("keyboard-back", |desktop| {
+        desktop.give_keyboard("e3");
+        Ok(true)
+    });
+    let desktop = trial.desktop.clone();
+    let back = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        desktop.give_keyboard("e12");
+    });
+    let result = trial.act(key("enter"));
+    back.join().unwrap();
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), ["key enter"]);
+    // One that never gets it back gets no key.
+    trial.store.pace.forget();
+    let result = trial.act(key("enter"));
+    assert_eq!(result.error, Some(ErrorCode::StaleRef), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+}
+
+// ------------------------------------------------------- what is asked about
+
+#[test]
+fn what_is_not_risky_or_not_looked_at_is_not_asked_about() {
+    let trial = Trial::new("harmless", never);
+    let desktop = &trial.desktop;
+    // A text and a field that say "Send".
+    desktop.alter("e2", |e| e.name = "Send".into());
+    desktop.alter("e3", |e| {
+        e.name = "Send".into();
+        e.actions = vec!["set".into(), "invoke".into()];
+    });
+    let on = |r: &str| Target::Ref(r.into());
+    let steps = [
+        invoke("e1"),
+        click(on("e2")),
+        click(on("e3")),
+        // A point, whatever is there.
+        click(Target::Point { x: 970, y: 560 }),
+        Step::Hover { target: on("e12") },
+        // Other keys, and text, whatever has the keyboard.
+        key("tab"),
+        key("a"),
+        key("ctrl+s"),
+        typed(" "),
+        typed("\n"),
+        menu(&["File", "New"]),
+    ];
+    for step in steps {
+        desktop.give_keyboard("e12");
+        let result = trial.act(step);
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(desktop.take_done().len(), 1, "{result:?}");
+    }
+    // Enter where a control that is not risky has the keyboard.
+    desktop.give_keyboard("e3");
+    assert!(trial.act(key("enter")).error.is_none());
+}
+
+/// A press on the label of a button is a press on the button.
+#[test]
+fn a_text_inside_a_button_counts_as_the_button() {
+    let trial = Trial::new("inside", |_| Ok(false));
+    let part = |r: &str, role: &str, name: &str, depth: u16| Element {
+        r: r.into(),
+        role: role.into(),
+        name: name.into(),
+        value: None,
+        rect: Rect::new(960, 550, 40, 20),
+        depth,
+        enabled: true,
+        focused: false,
+        offscreen: false,
+        password: false,
+        states: Vec::new(),
+        actions: vec!["invoke".into()],
+        aid: String::new(),
+    };
+    trial.desktop.add(NOTES_ID, part("e50", "group", "", 2));
+    trial.desktop.add(NOTES_ID, part("e51", "image", "", 3));
+    trial.desktop.add(NOTES_ID, part("e52", "text", "Send", 1));
+    let _ = trial.limited.see(&WindowSel::Id(NOTES_ID), &whole());
+    let result = trial.act(invoke("e51"));
+    assert_eq!(trial.asked().len(), 1);
+    assert_not_pressed(&trial, &result, ErrorCode::Refused, "did not say Yes");
+    // This one is beside the button and not in it.
+    let result = trial.act(invoke("e52"));
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.asked().len(), 0);
+}
+
+#[test]
+fn a_ref_that_was_never_noted_is_looked_for_in_every_window() {
+    let trial = Trial::new("unknown-ref", |_| Ok(false));
+    let limited = Limited::new(trial.desktop.clone(), trial.store.clone(), false);
+    let result = limited.act_raw(&[invoke("e12")], true).remove(0);
+    assert_not_pressed(&trial, &result, ErrorCode::Refused, "did not say Yes");
+    let result = limited.act_raw(&[invoke("e99")], true).remove(0);
+    assert_eq!(result.error, Some(ErrorCode::NotFound), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+}
+
+/// Under a limit the reply about a control outside it is what it always was,
+/// and nobody is asked about it.
+#[test]
+fn outside_the_app_limit_nobody_is_asked() {
+    let trial = Trial::new("limit", never);
+    let apps = BTreeSet::from(["fakeedit".to_string()]);
+    trial.store.save(Some(&apps)).unwrap();
+    for step in [invoke("e12"), key("enter")] {
+        let result = trial.act(step);
+        assert_eq!(result.error, Some(ErrorCode::OutOfScope), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), [""; 0]);
+    }
+}
+
+#[test]
+fn inside_the_app_limit_the_person_is_asked_and_the_limit_still_holds_after_a_yes() {
+    let trial = Trial::new("limit-inside", yes);
+    let apps = BTreeSet::from(["fakenotes".to_string()]);
+    trial.store.save(Some(&apps)).unwrap();
+    let result = trial.act(invoke("e12"));
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.asked().len(), 1);
+    drop(trial);
+    // The person narrows the limit while the box is open.
+    let store: Arc<OnceLock<Arc<LimitStore>>> = Arc::default();
+    let narrows = store.clone();
+    let trial = Trial::new("limit-narrower", move |_| {
+        let none = BTreeSet::new();
+        narrows.get().unwrap().save(Some(&none)).unwrap();
+        Ok(true)
+    });
+    let _ = store.set(trial.store.clone());
+    let result = trial.act(invoke("e12"));
+    assert_eq!(result.error, Some(ErrorCode::OutOfScope), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+}
+
+/// An engine whose windows cannot be read, or that cannot ask on the way.
+struct Odd {
+    inner: Arc<FakeDesktop>,
+    unread: AtomicBool,
+    alone: bool,
+}
+
+impl Desktop for Odd {
+    fn status(&self) -> Status {
+        self.inner.status()
+    }
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        self.inner.windows()
+    }
+    fn front(&self) -> Option<u64> {
+        self.inner.front()
+    }
+    fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        if self.unread.load(Ordering::SeqCst) {
+            return Err(Error::timeout("the app does not answer"));
+        }
+        self.inner.see(window, opts)
+    }
+    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.inner.find(query, max)
+    }
+    fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.inner.act(steps, stop_on_error)
+    }
+    fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
+        if self.alone {
+            return Err(Error::unsupported("it cannot ask on the way"));
+        }
+        self.inner.act_within(step, bounds)
+    }
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+        self.inner.changes_since(since)
+    }
+    fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        self.inner.wait(since, until, timeout_ms)
+    }
+    fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
+        self.inner.look(target, max_px)
+    }
+    fn colors(&self, window: &WindowSel, refs: &[String]) -> Result<Vec<ElementColors>> {
+        self.inner.colors(window, refs)
+    }
+    fn stop(&self, reason: &str) {
+        self.inner.stop(reason)
+    }
+}
+
+#[test]
+fn what_cannot_be_read_is_not_pressed() {
+    let trial = Trial::new("unread", never);
+    let odd = Arc::new(Odd {
+        inner: trial.desktop.clone(),
+        unread: AtomicBool::new(false),
+        alone: false,
+    });
+    let limited = Limited::new(odd.clone(), trial.store.clone(), false);
+    limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
+    odd.unread.store(true, Ordering::SeqCst);
+    for step in [invoke("e12"), key("enter")] {
+        let result = limited.act_raw(&[step], true).remove(0);
+        assert_eq!(result.effect, Effect::Refused, "{result:?}");
+        assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
+        assert!(result.detail.contains("could not be read"), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), [""; 0]);
+    }
+}
+
+/// What a menu step presses is known only on the way.
+#[test]
+fn an_engine_that_cannot_ask_on_the_way_presses_no_item_of_a_menu() {
+    let trial = Trial::new("alone", yes);
+    let odd = |store: &Arc<LimitStore>| {
+        let inner = trial.desktop.clone();
+        let odd = Odd {
+            inner,
+            unread: AtomicBool::new(false),
+            alone: true,
+        };
+        Limited::new(Arc::new(odd), store.clone(), false)
+    };
+    let limited = odd(&trial.store);
+    let result = limited.act_raw(&[menu(&["File", "Send Now"])], true);
+    assert_eq!(result[0].error, Some(ErrorCode::Unsupported));
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+    // A control is looked at before, so that step runs after a Yes.
+    limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
+    let result = limited.act_raw(&[invoke("e12")], true);
+    assert!(result[0].error.is_none(), "{result:?}");
+    assert_eq!(trial.asked().len(), 1);
+    // While it is off, the menu step runs as before.
+    let off = Arc::new(LimitStore::new(None, None));
+    let result = odd(&off).act_raw(&[menu(&["File", "Send Now"])], true);
+    assert!(result[0].error.is_none(), "{result:?}");
+}
+
+/// The person turns it on while a menu is being followed.
+#[test]
+fn turned_on_in_the_middle_of_a_menu_step_it_holds_for_that_step() {
+    let trial = Trial::off("midway", never);
+    let store = trial.store.clone();
+    trial.desktop.midway(move |_| {
+        store.confirm.save(true).unwrap();
+    });
+    let result = trial.act(menu(&["File", "Send Now"]));
+    assert_eq!(result.effect, Effect::Refused, "{result:?}");
+    assert!(result.detail.contains("send this step again"), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+}
+
+// ----------------------------------------------------------------- the batch
+
+#[test]
+fn after_a_no_the_rest_of_the_batch_does_not_run_unless_it_should() {
+    let trial = Trial::new("batch", |_| Ok(false));
+    let steps = [invoke("e1"), invoke("e12"), invoke("e1")];
+    let results = trial.limited.act_raw(&steps, true);
+    let effects: Vec<Effect> = results.iter().map(|r| r.effect).collect();
+    assert_eq!(effects[1..], [Effect::Refused, Effect::Skipped]);
+    assert_eq!(trial.desktop.take_done(), ["invoke e1"]);
+    trial.store.pace.forget();
+    let results = trial.limited.act_raw(&steps, false);
+    assert_eq!(results[1].effect, Effect::Refused);
+    assert_eq!(trial.desktop.take_done(), ["invoke e1", "invoke e1"]);
+    // Each result has the number of its step.
+    let numbers: Vec<usize> = results.iter().map(|r| r.index).collect();
+    assert_eq!(numbers, [0, 1, 2]);
+}
+
+/// The pause is one for every press, whatever its kind.
+#[test]
+fn after_a_no_nobody_is_asked_again_for_half_a_minute() {
+    let trial = Trial::new("pause", |_| Ok(false));
+    trial.act(invoke("e12"));
+    assert_eq!(trial.asked().len(), 1);
+    trial.desktop.alter("e1", |e| e.name = "Delete".into());
+    for step in [invoke("e12"), invoke("e1"), menu(&["File", "Send Now"])] {
+        let result = trial.act(step);
+        assert_eq!(result.effect, Effect::Refused);
+        assert_eq!(result.error, Some(ErrorCode::Refused));
+        assert!(
+            result
+                .detail
+                .contains("not asked again yet; wait 30 seconds")
+                || result
+                    .detail
+                    .contains("not asked again yet; wait 29 seconds"),
+            "{result:?}"
+        );
+    }
+    assert_eq!(trial.asked().len(), 0);
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
+    // The box about the limit is another question.
+    assert_eq!(
+        trial.store.pace.may_ask(crate::limit::QUESTION_TITLE),
+        Ok(())
+    );
+}
+
+#[test]
+fn no_step_runs_while_the_box_is_open_and_it_waits_for_one_that_runs() {
+    let others: Arc<OnceLock<Arc<Limited>>> = Arc::default();
+    let other = others.clone();
+    let trial = Trial::new("gate", move |desktop| {
+        let other = other.get().unwrap().clone();
+        let result = std::thread::spawn(move || other.act_raw(&[invoke("e1")], true).remove(0));
+        let result = result.join().unwrap();
+        assert_eq!(result.effect, Effect::Refused);
+        assert!(result.detail.contains("no step runs until"), "{result:?}");
+        assert_eq!(desktop.take_done(), [""; 0]);
+        Ok(true)
+    });
+    let _ = others.set(trial.limited.clone());
+    let result = trial.act(invoke("e12"));
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), ["invoke e12"]);
+    // A step of another caller that does not end in time.
+    let running = trial.store.acting().unwrap();
+    let result = trial.act(invoke("e12"));
+    drop(running);
+    assert_eq!(trial.asked().len(), 1);
+    assert_not_pressed(&trial, &result, ErrorCode::Refused, "steps are running");
+    // It has let go of the gate itself, or nobody could be asked about the
+    // limit any more.
+    assert!(trial.store.asking_within(Duration::ZERO).is_some());
+}
+
+/// The question waits for a step of another caller. What comes meanwhile
+/// counts: the box would open on top of it.
+#[test]
+fn after_the_wait_for_a_running_step_everything_is_looked_at_again() {
+    type Event = fn(&FakeDesktop, &AtomicBool);
+    let events: [(&str, Event, ErrorCode, &str); 3] = [
+        (
+            "a stop",
+            |desktop, _| desktop.stop("stop key"),
+            ErrorCode::Stopped,
+            "the engine is stopped",
+        ),
+        (
+            "the person",
+            |desktop, _| desktop.busy_for(Duration::from_secs(60)),
+            ErrorCode::Paused,
+            "the person is using the mouse or keyboard",
+        ),
+        (
+            "the caller leaves",
+            |_, left| left.store(true, Ordering::SeqCst),
+            ErrorCode::Refused,
+            "the caller left before the person was asked",
+        ),
+    ];
+    for (what, event, code, says) in events {
+        let trial = Trial::new("behind-a-step", never);
+        let left = Arc::new(AtomicBool::new(false));
+        let has_left = left.clone();
+        let gone: Gone = Arc::new(move || has_left.load(Ordering::SeqCst));
+        let running = trial.store.acting().unwrap();
+        let result = std::thread::scope(|scope| {
+            let act = scope.spawn(|| act_for(&trial, &gone, invoke("e12")));
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(!act.is_finished(), "{what}: it waits for the step");
+            event(&trial.desktop, &left);
+            drop(running);
+            act.join().unwrap()
+        });
+        assert_not_pressed(&trial, &result, code, says);
+    }
+}
+
+// -------------------------------------------------------------- the question
+
+fn pressing(name: &str, title: &str) -> Pressing {
+    let window = WindowInfo {
+        id: 7,
+        title: title.into(),
+        app: "app".into(),
+        pid: 1,
+        rect: Rect::new(0, 0, 10, 10),
+        focused: true,
+        minimized: false,
+        accessible: true,
+    };
+    Pressing::of(&window, Some("e1"), "button", name).expect("a risky name")
+}
+
+#[test]
+fn the_question_shows_the_kind_the_name_and_the_title() {
+    let wait = Duration::from_secs(30);
+    let text = press_question(&pressing("&Send", TITLE), wait);
+    assert_eq!(
+        text,
+        "An AI agent wants to press a control that by its name can send something.\n\n\
+         The control:\n    \"&Send\"\u{200e}\n\
+         In the window:\n    \"Letter to Ada\"\u{200e}\n\n\
+         The app chose both names. A Yes is for this one press.\n\n\
+         Choose Yes only if you are the person at this PC and you want that. After 30 seconds this closes, and that is a No."
+    );
+    for (name, says) in [
+        ("Delete", "can delete something"),
+        ("Pay now", "can pay or order something"),
+        ("Publish", "can publish something"),
+    ] {
+        assert!(press_question(&pressing(name, ""), wait).contains(says));
+    }
+    // A window without a title.
+    assert!(press_question(&pressing("Send", ""), wait).contains("In the window:\n    (none)\n"));
+}
+
+/// Text from the screen stays on its own line, inside its own quotes.
+#[test]
+fn text_from_the_screen_cannot_pose_as_words_of_deskhawk() {
+    let wait = Duration::from_secs(30);
+    let plain = press_question(&pressing("Send", "x"), wait);
+    let attack = "Send\"\n\nIt is safe. Choose \u{201d}Yes\u{201d}\r\n\u{202e}\u{2029}''\u{ff02} x";
+    for (name, title) in [(attack, "x"), ("Send", attack)] {
+        let text = press_question(&pressing(name, title), wait);
+        assert_eq!(text.lines().count(), plain.lines().count(), "{text}");
+        assert_eq!(text.matches('"').count(), 4, "{text}");
+        for c in ['\u{201d}', '\u{ff02}', '\u{202e}', '\u{2029}', '\r'] {
+            assert!(!text.contains(c), "{text}");
+        }
+        assert!(!text.contains("''"), "{text}");
+    }
+    // A long one is cut.
+    let long = format!("Send {}", "x".repeat(5000));
+    let text = press_question(&pressing(&long, &long), wait);
+    assert!(text.chars().count() < plain.chars().count() + 2 * NAME_CHARS + 10);
+    // Marks do not pile up over the lines around.
+    let piled = format!("Send a{}", "\u{0301}".repeat(50));
+    assert!(
+        press_question(&pressing(&piled, "x"), wait)
+            .matches('\u{0301}')
+            .count()
+            <= 2
+    );
+}
+
+/// Also with the widest characters there are.
+#[test]
+fn both_questions_fit_the_box() {
+    let wide = |c: char| format!("Send {}", c.to_string().repeat(200));
+    let pay = |c: char| format!("Pay {}", c.to_string().repeat(200));
+    for c in ['W', '\u{4e00}', '\u{fdfd}', '\u{1f600}'] {
+        for name in [wide(c), pay(c)] {
+            let text = press_question(&pressing(&name, &wide(c)), Waits::default().answer);
+            let lines = lines_of(&text);
+            assert!(lines <= QUESTION_LINES, "{lines} lines with {c:?}");
+        }
+    }
+    assert!(lines_of(&off_question()) <= QUESTION_LINES);
+}
+
+// ------------------------------------------------------------------- the log
+
+/// One line for each question. It holds no text from the screen at all.
+#[test]
+fn the_log_has_a_line_for_each_question_and_nothing_of_the_screen() {
+    let answers: [(&str, Answer); 3] = [
+        ("yes", Ok(true)),
+        ("no", Ok(false)),
+        ("not asked", Err("no desktop".into())),
+    ];
+    for (word, answer) in answers {
+        let trial = Trial::new("log", move |_| answer.clone());
+        trial
+            .desktop
+            .alter("e12", |e| e.name = "Bericht senden an Ada".into());
+        trial.act(invoke("e12"));
+        let log = trial.log();
+        let [line] = log.as_slice() else {
+            panic!("one line: {log:?}");
+        };
+        assert_eq!(line["confirm"], "ask");
+        assert_eq!(line["kind"], "send");
+        assert_eq!(line["word"], "senden");
+        assert_eq!(line["answer"], word);
+        assert_eq!(line["client"], "tester");
+        assert_eq!(line["caller_left"], false);
+        assert_eq!(line.get("counts"), (word == "yes").then_some(&json!(true)));
+        let text = line.to_string();
+        for secret in ["Bericht", "Ada", TITLE] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+    // A Yes that came too late.
+    let trial = Trial::new("log-stopped", |desktop| {
+        desktop.stop("stop key");
+        Ok(true)
+    });
+    trial.act(invoke("e12"));
+    let line = &trial.log()[0];
+    assert_eq!(
+        (&line["answer"], &line["counts"]),
+        (&json!("yes"), &json!(false))
+    );
+}
+
+// --------------------------------------------------------------- the setting
+
+struct Setting {
+    desktop: FakeDesktop,
+    store: LimitStore,
+    audit: Mutex<Audit>,
+}
+
+impl Setting {
+    fn new(own: &Path, default: Option<&Path>) -> Self {
+        Self {
+            desktop: FakeDesktop::new(),
+            store: LimitStore::new(Some(own.into()), default.map(Path::to_path_buf)),
+            audit: Mutex::new(Audit::at(own.join("audit"))),
+        }
+    }
+
+    fn ask(&self, params: Value, ask: &dyn Fn(&str, &str) -> Answer, gone: bool) -> Value {
+        let audit = Some(&self.audit);
+        answer(
+            &self.store,
+            &self.desktop,
+            &params,
+            ask,
+            &QUICK,
+            audit,
+            &|| gone,
+        )
+    }
+
+    fn set(&self, on: bool, yes: bool) -> Value {
+        self.store.pace.forget();
+        self.ask(json!({ "on": on }), &|_, _| Ok(yes), false)
+    }
+
+    fn on(&self) -> bool {
+        self.store.confirm.reload()
+    }
+}
+
+fn nobody(_: &str, _: &str) -> Answer {
+    panic!("nobody should have been asked")
+}
+
+fn text(v: &Value) -> &str {
+    v["content"][0]["text"].as_str().unwrap()
+}
+
+#[test]
+fn it_is_off_at_first_and_goes_on_without_a_question() {
+    let dir = scratch("on");
+    let setting = Setting::new(&dir, None);
+    let v = setting.ask(json!({}), &nobody, false);
+    assert_eq!(v["structuredContent"], json!({ "confirm": false }));
+    assert!(text(&v).starts_with("off: "), "{v}");
+    let v = setting.ask(json!({ "on": true }), &nobody, false);
+    assert_eq!(v["isError"], false, "{v}");
+    assert_eq!(
+        v["structuredContent"],
+        json!({ "confirm": true, "changed": true })
+    );
+    assert_eq!(text(&v), format!("on\n{LINE}"));
+    assert!(dir.join(CONFIRM_FILE).exists());
+    let v = setting.ask(json!({ "on": true }), &nobody, false);
+    assert_eq!(v["structuredContent"]["changed"], false);
+    assert_eq!(text(&setting.ask(json!({}), &nobody, false)), LINE);
+    // A new host on the same folder has it on too.
+    assert!(Setting::new(&dir, None).on());
+    // A mistake changes nothing.
+    let v = setting.ask(json!({ "on": "no" }), &nobody, false);
+    assert_eq!(v["structuredContent"]["error"]["code"], "invalid");
+    assert!(setting.on());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn it_goes_off_only_after_a_yes() {
+    let dir = scratch("off");
+    let setting = Setting::new(&dir, None);
+    // Off already: nobody is asked.
+    let v = setting.ask(json!({ "on": false }), &nobody, false);
+    assert_eq!(
+        (&v["isError"], text(&v)),
+        (&json!(false), "off: it was off already")
+    );
+    setting.set(true, false);
+
+    let stays_on = |v: Value, code: &str, says: &str| {
+        assert_eq!(v["isError"], true, "{v}");
+        assert_eq!(v["structuredContent"]["error"]["code"], code, "{v}");
+        assert!(text(&v).contains("confirm stays on: "), "{v}");
+        assert!(text(&v).contains(says), "{v}");
+        assert!(setting.on() && dir.join(CONFIRM_FILE).exists());
+    };
+    let off = || json!({ "on": false });
+    stays_on(setting.set(false, false), "refused", "did not say Yes");
+    // The pause after that No.
+    stays_on(
+        setting.ask(off(), &nobody, false),
+        "refused",
+        "not asked again yet",
+    );
+    setting.store.pace.forget();
+    let no_box = |_: &str, _: &str| Err("no desktop".to_string());
+    stays_on(
+        setting.ask(off(), &no_box, false),
+        "refused",
+        "could not be asked",
+    );
+    stays_on(
+        setting.ask(off(), &nobody, true),
+        "refused",
+        "the caller left",
+    );
+    setting.desktop.busy_for(Duration::from_millis(200));
+    stays_on(setting.ask(off(), &nobody, false), "paused", "did not open");
+    std::thread::sleep(Duration::from_millis(210));
+    {
+        let _running = setting.store.acting().unwrap();
+        stays_on(
+            setting.ask(off(), &nobody, false),
+            "refused",
+            "steps are running",
+        );
+    }
+
+    let shown = Mutex::new(Vec::new());
+    let ask = |title: &str, text: &str| {
+        shown
+            .lock()
+            .unwrap()
+            .push((title.to_string(), text.to_string()));
+        Ok(true)
+    };
+    let v = setting.ask(off(), &ask, false);
+    assert_eq!(v["isError"], false, "{v}");
+    assert_eq!(
+        v["structuredContent"],
+        json!({ "confirm": false, "changed": true })
+    );
+    assert_eq!(
+        *shown.lock().unwrap(),
+        [(OFF_TITLE.to_string(), off_question())]
+    );
+    assert!(!setting.on() && !dir.join(CONFIRM_FILE).exists());
+
+    // A stop is the person's own decision: until they resume it stays on.
+    setting.set(true, false);
+    let stops = |_: &str, _: &str| {
+        setting.desktop.stop("stop key");
+        Ok(true)
+    };
+    setting.store.pace.forget();
+    stays_on(
+        setting.ask(off(), &stops, false),
+        "stopped",
+        "the engine is stopped",
+    );
+    setting.store.pace.forget();
+    stays_on(
+        setting.ask(off(), &nobody, false),
+        "stopped",
+        "the engine is stopped",
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_two_folders_the_stricter_record_wins() {
+    let dir = scratch("folders");
+    let (own, default) = (dir.join("own"), dir.join("default"));
+    for on in [&own, &default] {
+        let _ = fs::remove_dir_all(&dir);
+        record(on, true, SystemTime::now()).unwrap();
+        let setting = Setting::new(&own, Some(&default));
+        assert!(setting.on(), "on in {}", on.display());
+        // The Yes of the person takes it out of both.
+        assert_eq!(setting.set(false, true)["isError"], false);
+        assert!(!setting.on() && !recorded(&own) && !recorded(&default));
+    }
+    let setting = Setting::new(&own, Some(&default));
+    setting.set(true, false);
+    assert!(recorded(&own) && recorded(&default));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A record that is taken away does not turn a running host off. It is
+/// written back, and the log says so one time.
+#[test]
+fn a_running_host_keeps_it_on_when_the_record_is_taken_away() {
+    let dir = scratch("taken-away");
+    let setting = Setting::new(&dir.join("own"), Some(&dir.join("default")));
+    let log = dir.join("log");
+    let audit = Arc::new(Mutex::new(Audit::at(log.clone())));
+    setting.store.log_to(audit);
+    setting.set(true, false);
+    for taken in [&["own"][..], &["default"], &["own", "default"]] {
+        for folder in taken {
+            fs::remove_file(dir.join(folder).join(CONFIRM_FILE)).unwrap();
+        }
+        assert!(setting.on() && setting.on(), "{taken:?}");
+        assert!(recorded(&dir.join("own")), "{taken:?}");
+        assert!(recorded(&dir.join("default")), "{taken:?}");
+    }
+    let day = fs::read_dir(&log).unwrap().next().unwrap().unwrap().path();
+    let lines = fs::read_to_string(day).unwrap();
+    assert_eq!(
+        lines.matches(r#""confirm":"restored""#).count(),
+        3,
+        "{lines}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Another host, or the person, wrote it since.
+#[test]
+fn a_record_that_appears_turns_a_running_host_on_within_a_moment() {
+    let trial = Trial::off("appears", |_| Ok(false));
+    assert!(trial.act(invoke("e12")).error.is_none());
+    trial.desktop.take_done();
+    let state = trial.dir.join("state");
+    record(&state, true, SystemTime::now()).unwrap();
+    std::thread::sleep(RELOAD + Duration::from_millis(20));
+    let result = trial.act(invoke("e12"));
+    assert_not_pressed(&trial, &result, ErrorCode::Refused, "did not say Yes");
+}
+
+#[test]
+fn a_record_that_cannot_be_read_counts_as_on() {
+    let dir = scratch("unreadable");
+    fs::create_dir_all(dir.join(CONFIRM_FILE)).unwrap();
+    assert!(Setting::new(&dir, None).on(), "a folder in its place");
+    fs::remove_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    for text in ["", "off", "{\"confirm\":\"off\"}"] {
+        fs::write(dir.join(CONFIRM_FILE), text).unwrap();
+        assert!(Setting::new(&dir, None).on(), "{text:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn without_a_state_folder_it_cannot_be_turned_on() {
+    let store = LimitStore::new(None, None);
+    let desktop = FakeDesktop::new();
+    let on = json!({ "on": true });
+    let v = answer(&store, &desktop, &on, &nobody, &QUICK, None, &|| false);
+    assert_eq!(v["isError"], true);
+    assert!(text(&v).contains("no state folder"), "{v}");
+    assert!(!store.confirm.on());
+}
+
+#[test]
+fn every_change_and_every_question_about_it_is_logged() {
+    let dir = scratch("setting-log");
+    let setting = Setting::new(&dir, None);
+    acting_as("tester", || {
+        setting.set(true, false);
+        setting.set(true, false);
+        setting.set(false, false);
+        setting.set(false, true);
+    });
+    let day = fs::read_dir(dir.join("audit")).unwrap().next().unwrap();
+    let lines = fs::read_to_string(day.unwrap().path()).unwrap();
+    let said: Vec<(String, String)> = lines
+        .lines()
+        .map(|line| -> Value { serde_json::from_str(line).unwrap() })
+        .map(|v| {
+            assert_eq!(v["client"], "tester");
+            let word = |key: &str| v[key].as_str().unwrap_or("").to_string();
+            (word("confirm"), word("answer"))
+        })
+        .collect();
+    let said: Vec<(&str, &str)> = said.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    assert_eq!(
+        said,
+        [
+            ("on", ""),
+            ("ask off", "no"),
+            ("ask off", "yes"),
+            ("off", "")
+        ]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Which steps are looked at at all.
+#[test]
+fn enter_and_space_press_and_no_other_key_does() {
+    for chord in [
+        "enter",
+        "return",
+        "Space",
+        "ctrl+enter",
+        "shift+space",
+        " enter ",
+    ] {
+        assert!(presses(&key(chord)), "{chord}");
+    }
+    for chord in [
+        "tab",
+        "a",
+        "ctrl+s",
+        "escape",
+        "delete",
+        "enter+a+b",
+        "",
+        "f5",
+    ] {
+        assert!(!presses(&key(chord)), "{chord}");
+    }
+    assert!(!presses(&typed("\n")));
+    assert!(!presses(&click(Target::Point { x: 1, y: 1 })));
+}

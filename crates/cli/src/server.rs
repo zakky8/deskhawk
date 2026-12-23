@@ -34,6 +34,7 @@ use std::time::Instant;
 use deskhawk_core::Desktop;
 use serde_json::{json, Value};
 
+use crate::confirm::for_caller;
 use crate::format::plain;
 use crate::presence::acting_as;
 #[cfg(feature = "mcp")]
@@ -372,7 +373,7 @@ fn does_something(method: &str, params: &Value) -> bool {
     let field = |name: &str| params.get(name).and_then(Value::as_str);
     match method {
         "tools/call" => matches!(field("name"), Some("act" | "limit" | "clipboard")),
-        "deskhawk/limit" | "deskhawk/clipboard" => true,
+        "deskhawk/limit" | "deskhawk/clipboard" | "deskhawk/confirm" => true,
         m if m == crate::remote::METHOD => field("op") == Some("act"),
         _ => false,
     }
@@ -476,6 +477,12 @@ pub trait HostLink: Send + Sync {
     fn limit(&self, _params: &Value, _gone: &dyn Fn() -> bool) -> Value {
         crate::limit::not_kept()
     }
+    /// `deskhawk/confirm`: tell whether the person is asked before a risky
+    /// press, or turn that on or off. The host asks the person itself before
+    /// it goes off. `gone` is as for [`HostLink::limit`].
+    fn confirm(&self, _params: &Value, _gone: &dyn Fn() -> bool) -> Value {
+        crate::confirm::not_kept()
+    }
     /// `deskhawk/apps`: the installed programs inside the app limit, shaped
     /// like a tool result.
     fn apps(&self, _params: &Value) -> Value {
@@ -518,6 +525,9 @@ pub struct Core {
     structured: bool,
     /// Asked about the request in progress.
     gone: Gone,
+    /// The same for a request that has begun to act: to ask this does not
+    /// make its reply one of a request that was not run.
+    left: Gone,
 }
 
 impl Core {
@@ -542,6 +552,7 @@ impl Core {
             host,
             structured,
             gone: Arc::new(|| false),
+            left: Arc::new(|| false),
         }
     }
 
@@ -589,6 +600,11 @@ impl Core {
             "deskhawk/limit" => {
                 let gone = self.gone.clone();
                 let answer = acting_as(&self.client, || host.limit(params, &*gone));
+                Some(result(id, answer))
+            }
+            "deskhawk/confirm" => {
+                let gone = self.gone.clone();
+                let answer = acting_as(&self.client, || host.confirm(params, &*gone));
                 Some(result(id, answer))
             }
             "deskhawk/apps" => Some(result(id, host.apps(params))),
@@ -668,7 +684,8 @@ impl Core {
         session.set_from_mcp(!self.said_hello);
         #[cfg(feature = "mcp")]
         session.set_gone(self.gone.clone());
-        let reply = acting_as(&caller, || session.call(name, arguments, &view, stop));
+        let call = || session.call(name, arguments, &view, stop);
+        let reply = acting_as(&caller, || for_caller(&self.left, call));
         match reply {
             Some(mut reply) => {
                 if name == "status" || name == "stop" {
@@ -715,7 +732,9 @@ impl Core {
                 json!({ "err": deskhawk_core::Error::invalid(why) }),
             ));
         }
-        let answer = acting_as(&self.client, || self.session.desktop_door(params, stop));
+        let session = &mut self.session;
+        let call = || session.desktop_door(params, stop);
+        let answer = acting_as(&self.client, || for_caller(&self.left, call));
         Some(result(id, answer))
     }
 
@@ -1243,6 +1262,10 @@ where
                 not_run.store(gone, Ordering::SeqCst);
                 gone
             })
+        };
+        core.left = {
+            let (shared, k) = (shared.clone(), k.clone());
+            Arc::new(move || shared.is_cancelled(&k) || shared.eof.load(Ordering::SeqCst))
         };
         let mark = core.session.mark();
         // The answer to an MCP client's stop waits for this call.

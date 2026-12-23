@@ -436,6 +436,155 @@ fn while_the_question_is_open_no_step_runs_and_a_stop_gets_through() {
     assert!(text.contains("stopped (changed my mind)"), "{text}");
 }
 
+/// A world with "Send" for the button of the Notes window, where the person is
+/// asked before a risky press.
+fn asks_first(name: &str, ask: TimedAsker) -> World {
+    let world = World::asking(name, None, nobody(), ask);
+    world.desktop.alter("e12", |e| e.name = "Send".into());
+    let on = world.host.confirm(&json!({ "on": true }), &|| false);
+    assert_eq!(on["structuredContent"]["confirm"], true, "{on}");
+    world
+}
+
+/// An MCP client meets the question before a risky press, sees it in `status`
+/// and has no tool to turn it off.
+#[test]
+fn an_mcp_client_gets_the_refusal_of_a_risky_press_and_sees_the_option_in_status() {
+    let answer = Arc::new(AtomicBool::new(false));
+    let says = answer.clone();
+    let world = asks_first(
+        "confirm",
+        Box::new(move |title, question, wait| {
+            assert_eq!(title, crate::confirm::PRESS_TITLE);
+            assert!(question.contains("\"Send\""), "{question}");
+            assert_eq!(wait, crate::clipboard::Waits::default().answer);
+            Ok(says.load(Ordering::SeqCst))
+        }),
+    );
+    let mut app = world.app("some-app");
+    let (text, _) = app.call("status", json!({}));
+    let line = format!("\n{}", crate::confirm::LINE);
+    assert!(text.contains(&line), "{text}");
+    assert!(TOOL_NAMES.iter().all(|name| !name.contains("confirm")));
+    app.call("see", json!({ "window": "0x1002" }));
+    world.desktop.take_done();
+
+    let steps = json!({ "steps": [{ "invoke": "e12" }, { "invoke": "e1" }] });
+    let (text, error) = app.call("act", steps);
+    assert!(error, "{text}");
+    let why = "refused: not pressed: the person at the PC did not say Yes (by its name this control sends something: \"send\")";
+    assert!(text.contains(why), "{text}");
+    assert_eq!(
+        world.desktop.take_done(),
+        [""; 0],
+        "and the rest is skipped"
+    );
+    world.host.limits.pace.forget();
+    answer.store(true, Ordering::SeqCst);
+    let (text, error) = app.call("act", json!({ "steps": [{ "invoke": "e12" }] }));
+    assert!(!error, "{text}");
+    assert_eq!(world.desktop.take_done(), ["invoke e12"]);
+
+    let lines = world.audit_lines();
+    let asked: Vec<_> = lines.iter().filter(|l| l["confirm"] == "ask").collect();
+    let answers: Vec<_> = asked.iter().map(|l| &l["answer"]).collect();
+    assert_eq!(answers, ["no", "yes"]);
+    assert!(asked.iter().all(|l| l["client"] == "some-app"), "{asked:?}");
+}
+
+/// The caller of a press leaves while the box is open. The Yes comes too late,
+/// for the tool `act` as for the engine's own door.
+#[test]
+fn a_yes_presses_nothing_for_a_client_that_closed_its_input_or_cancelled() {
+    let own_door = json!({
+        "op": "act",
+        "steps": [Step::Invoke { target: "e12".into() }],
+        "stop_on_error": true,
+    });
+    let tool = json!({ "name": "act", "arguments": { "steps": [{ "invoke": "e12" }] } });
+    for (cancels, own) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (method, params) = match own {
+            true => (crate::remote::METHOD, &own_door),
+            false => ("tools/call", &tool),
+        };
+        let (opened, is_open) = mpsc::channel();
+        let (answer, answers) = mpsc::channel::<bool>();
+        let answers = Mutex::new(answers);
+        let world = asks_first(
+            &format!("confirm-left-{cancels}-{own}"),
+            Box::new(move |_, _, _| {
+                opened.send(()).unwrap();
+                Ok(answers.lock().unwrap().recv().unwrap_or(false))
+            }),
+        );
+        let mut app = world.app("app");
+        app.call("see", json!({ "window": "0x1002" }));
+        world.desktop.take_done();
+        let id = app.send(method, params.clone());
+        let wait = Duration::from_secs(20);
+        is_open.recv_timeout(wait).expect("the question opens");
+        let App {
+            mut to_host,
+            replies: _replies,
+            ..
+        } = app;
+        if cancels {
+            let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } });
+            writeln!(to_host, "{cancel}").unwrap();
+        } else {
+            drop(to_host);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        answer.send(true).unwrap();
+        let until = Instant::now() + wait;
+        let line = loop {
+            let lines = world.audit_lines();
+            if let Some(line) = lines.into_iter().find(|l| l["confirm"] == "ask") {
+                break line;
+            }
+            assert!(Instant::now() < until, "no line about the question");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(line["answer"], "yes");
+        assert_eq!(line["counts"], false);
+        assert_eq!(line["caller_left"], true);
+        std::thread::sleep(Duration::from_millis(50));
+        let done = world.desktop.take_done();
+        assert_eq!(done, [""; 0], "{method}, cancels: {cancels}");
+    }
+}
+
+/// The stop of the same connection does not wait for the answer.
+#[test]
+fn a_stop_gets_through_while_the_question_about_a_press_is_open() {
+    let (opened, is_open) = mpsc::channel();
+    let (answer, answers) = mpsc::channel::<bool>();
+    let answers = Mutex::new(answers);
+    let world = asks_first(
+        "confirm-stop",
+        Box::new(move |_, _, _| {
+            opened.send(()).unwrap();
+            Ok(answers.lock().unwrap().recv().unwrap_or(false))
+        }),
+    );
+    let mut app = world.app("app");
+    app.call("see", json!({ "window": "0x1002" }));
+    world.desktop.take_done();
+    let act = app.begin("act", json!({ "steps": [{ "invoke": "e12" }] }));
+    let wait = Duration::from_secs(20);
+    is_open.recv_timeout(wait).expect("the question opens");
+    app.begin("stop", json!({ "reason": "changed my mind" }));
+    let until = Instant::now() + wait;
+    while world.desktop.status().state != RunState::Stopped {
+        assert!(Instant::now() < until, "the stop waited for the answer");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    answer.send(true).unwrap();
+    let (text, error) = text_and_error(&app.reply(act));
+    assert!(error && text.contains("stopped: not pressed: "), "{text}");
+    assert_eq!(world.desktop.take_done(), [""; 0]);
+}
+
 #[test]
 fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_an_open_question() {
     let (asks, asked) = mpsc::channel();

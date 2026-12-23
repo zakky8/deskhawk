@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use deskhawk_core::menu::TIME;
 use deskhawk_core::place::{number_displays, WindowState};
-use deskhawk_core::{Anywhere, StepResult, MAX_STEPS};
+use deskhawk_core::{Anywhere, Element, StepResult, MAX_STEPS};
 
 use super::*;
 use crate::session::SessionKind;
@@ -985,6 +985,10 @@ impl Bounds for Holds {
         Err(Error::new(ErrorCode::OutOfScope, "that is outside"))
     }
 
+    fn item(&self, id: u64, _: &Element) -> Result<()> {
+        self.window(id)
+    }
+
     fn program(&self, app: &str) -> Result<()> {
         assert_eq!(app, "app");
         self.window(1)
@@ -1006,6 +1010,10 @@ impl<F: Fn() + Sync> Bounds for Lists<F> {
 
     fn window(&self, _: u64) -> Result<()> {
         (self.0)();
+        Ok(())
+    }
+
+    fn item(&self, _: u64, _: &Element) -> Result<()> {
         Ok(())
     }
 

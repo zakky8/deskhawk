@@ -26,12 +26,13 @@ use deskhawk_core::{Desktop, Error, RunState, MAX_HOLD_MS};
 use serde_json::{json, Value};
 
 use crate::audit::Audit;
+use crate::confirm::TimedAsk;
 use crate::limit::{self, LimitStore, Limited};
 use crate::pipe::{BindError, Listener};
 use crate::question::Answer;
 use crate::server::{self, HostLink};
 use crate::tools::{CursorSlot, Session};
-use crate::{apps, clipboard, format, presence, state};
+use crate::{apps, clipboard, confirm, format, presence, state};
 
 /// The host exits after this long with no connection and no call.
 pub const DEFAULT_IDLE_EXIT_S: u64 = 600;
@@ -103,9 +104,9 @@ struct Host {
     /// One change of the limit at a time, question included.
     limit_lock: Mutex<()>,
     audit: Option<Arc<Mutex<Audit>>>,
-    /// Asks the person before the clipboard is read. Without one, nobody is
-    /// asked.
-    ask_within: TimedAsker,
+    /// Asks the person before the clipboard is read, and before a risky press.
+    /// Without one, nobody is asked.
+    ask_within: TimedAsk,
 }
 
 impl Host {
@@ -134,7 +135,7 @@ impl Host {
             default_recorded: AtomicBool::new(false),
             default_problem: Mutex::new(None),
             stop_calls: AtomicUsize::new(0),
-            ask_within: Box::new(|_, _, _| Err(NOBODY.into())),
+            ask_within: Arc::new(|_, _, _| Err(NOBODY.into())),
         }
     }
 
@@ -144,9 +145,13 @@ impl Host {
         self
     }
 
-    /// Ask the person with `ask` before the clipboard is read.
+    /// Ask the person with `ask` before the clipboard is read, and before a
+    /// risky press.
     fn with_timed_asker(mut self, ask: TimedAsker) -> Self {
-        self.ask_within = ask;
+        self.ask_within = Arc::from(ask);
+        self.limits
+            .confirm
+            .ask_with(self.ask_within.clone(), clipboard::Waits::default());
         self
     }
 
@@ -352,6 +357,24 @@ impl HostLink for Host {
         // The engine itself: a selector may pick a window outside the limit,
         // and only the person's Yes lets its app in.
         limit::answer_unless_gone(
+            &self.limits,
+            self.desktop.as_ref(),
+            params,
+            &*self.ask,
+            &clipboard::Waits::default(),
+            self.audit.as_deref(),
+            gone,
+        )
+    }
+
+    fn confirm(&self, params: &Value, gone: &dyn Fn() -> bool) -> Value {
+        // As for the limit: a change waits for one in progress.
+        let changes = params.get("on").is_some_and(|v| !v.is_null());
+        let _one_at_a_time = changes.then(|| locked(&self.limit_lock));
+        if changes && gone() {
+            return Value::Null;
+        }
+        confirm::answer(
             &self.limits,
             self.desktop.as_ref(),
             params,
@@ -935,6 +958,46 @@ mod tests {
             "limit: \"fakeedit\""
         );
         assert!(host.limits.allowed().is_limited());
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn the_host_asks_the_person_before_the_question_about_presses_goes_off() {
+        let own = scratch("confirm-ask");
+        let answer = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (seen, yes) = (asked.clone(), answer.clone());
+        let (host, _) = new_host(Some(&own), None);
+        let host = host.with_asker(Box::new(move |title, question| {
+            assert_eq!(title, crate::confirm::OFF_TITLE);
+            assert!(question.contains("After a Yes agents can"), "{question}");
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(yes.load(Ordering::SeqCst))
+        }));
+        let on = |host: &Host| {
+            let v = host.confirm(&json!({}), &|| false);
+            v["structuredContent"]["confirm"] == true
+        };
+        assert!(!on(&host));
+        let v = host.confirm(&json!({ "on": true }), &|| false);
+        assert_eq!(v["isError"], false, "{v}");
+        assert!(on(&host));
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        let v = host.confirm(&json!({ "on": false }), &|| false);
+        assert_eq!(v["isError"], true, "{v}");
+        assert!(on(&host));
+        // A host with nobody to ask keeps it on.
+        let (alone, _) = new_host(Some(&own), None);
+        host.limits.pace.forget();
+        let v = alone.confirm(&json!({ "on": false }), &|| false);
+        assert!(limit_text(&v).contains("nobody to ask"), "{v}");
+        assert!(on(&alone));
+        drop(alone);
+        answer.store(true, Ordering::SeqCst);
+        let v = host.confirm(&json!({ "on": false }), &|| false);
+        assert_eq!(v["isError"], false, "{v}");
+        assert!(!on(&host));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
         let _ = fs::remove_dir_all(&own);
     }
 

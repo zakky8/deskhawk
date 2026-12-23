@@ -25,7 +25,7 @@ This page describes the main branch. Some of it is not in the 0.1.6 download; th
 | Overlay | `crates/overlay` | What the person sees while the pilot works: the tool's own pointer, a status pill and an input bar. While an agent works: a badge, the pointer, outlines, key caps and a tray icon (not in the 0.1.6 download). Windows only |
 | Test windows | `crates/fixture` | A window of standard controls and a painted window with no controls, used by tests and the bench |
 
-The rules of the steps that place a window or use its menu bar (not in the 0.1.6 download) are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
+The rules of the steps that place a window or use its menu bar (not in the 0.1.6 download) are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. `risk.rs` and `risk_words.rs` tell from a name whether a press sends, deletes, pays or publishes something; the engine host asks the person first when `deskhawk confirm` is on (not in the 0.1.6 download). The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
 
 The skill file is `skills/deskhawk/SKILL.md`. It is built into the program and printed or installed by `deskhawk skill`.
 

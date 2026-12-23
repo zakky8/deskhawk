@@ -1703,6 +1703,11 @@ impl Session {
                 data.insert("limit_error".into(), json!(plain(why, 300)));
             }
         }
+        if self.limited.as_ref().is_some_and(|limited| limited.asks()) {
+            text.push_str(crate::confirm::LINE);
+            text.push('\n');
+            data.insert("confirm".into(), json!(true));
+        }
         ToolReply::new(text, data, false)
     }
 }

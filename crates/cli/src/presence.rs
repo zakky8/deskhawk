@@ -596,7 +596,8 @@ fn quoted(name: &str) -> Option<String> {
     quoted_to(name, NAME_CHARS)
 }
 
-fn quoted_to(name: &str, max: usize) -> Option<String> {
+/// [`quoted`], with at most so many characters of the name.
+pub(crate) fn quoted_to(name: &str, max: usize) -> Option<String> {
     let mut text = String::new();
     for c in one_line(name, max).chars() {
         // Two in a row look like the double one that ends a name.
@@ -675,7 +676,8 @@ impl Held {
 }
 
 /// The `open` that has just ended on this thread is not over: the host opens
-/// the program with that name now, or has another reason to give. Its first
+/// the program with that name now, or has another reason to give. So is a menu
+/// step that has come to an item the person is asked about first. Its first
 /// end is dropped, so the caller has to see to it that the watcher is told of
 /// another one.
 pub(crate) fn open_goes_on() {
@@ -2468,7 +2470,8 @@ impl StepWatcher for Presenter {
             who: who_now(),
             ending,
         };
-        if opens && may_go_on && IN_CALL.get() {
+        let asks = result.detail.starts_with(crate::confirm::ASKS_FIRST);
+        if (opens && may_go_on || asks) && IN_CALL.get() {
             HELD.set(Some(Held {
                 events: self.events.clone(),
                 health: self.health.clone(),

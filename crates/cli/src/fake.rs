@@ -45,6 +45,10 @@ pub struct FakeDesktop {
     /// Every step that was handed to this engine.
     #[cfg(test)]
     got: Mutex<Vec<Step>>,
+    /// Every step that this engine carried out, by its echo, and every item
+    /// of a menu that it pressed, by its ref.
+    #[cfg(test)]
+    done: Mutex<Vec<String>>,
     /// How often the text on the clipboard was read.
     #[cfg(test)]
     clipboard_reads: AtomicUsize,
@@ -1196,6 +1200,8 @@ impl FakeDesktop {
             #[cfg(test)]
             got: Mutex::new(Vec::new()),
             #[cfg(test)]
+            done: Mutex::new(Vec::new()),
+            #[cfg(test)]
             clipboard_reads: AtomicUsize::new(0),
             #[cfg(test)]
             input_ended: Mutex::new(None),
@@ -1261,6 +1267,8 @@ impl FakeDesktop {
             return (outcome, g.echo(named));
         }
         let echo = g.echo(named);
+        #[cfg(test)]
+        self.did(&echo);
         let outcome = match step {
             Step::Drag { .. } | Step::Hold { .. } => {
                 drop(g);
@@ -1436,6 +1444,62 @@ impl FakeDesktop {
     #[cfg(test)]
     pub(crate) fn midway(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
         *self.midway.lock().unwrap() = Some(Box::new(what));
+    }
+
+    #[cfg(test)]
+    fn did(&self, what: &str) {
+        self.done.lock().unwrap().push(what.to_string());
+    }
+
+    /// What was done since the last look, see `done`.
+    #[cfg(test)]
+    pub(crate) fn take_done(&self) -> Vec<String> {
+        std::mem::take(&mut *self.done.lock().unwrap())
+    }
+
+    /// Change a control, or an item of the menu bar.
+    #[cfg(test)]
+    pub(crate) fn alter(&self, r: &str, change: impl FnOnce(&mut Element)) {
+        let mut g = self.lock();
+        match g.locate(r) {
+            Some((wi, ei)) => change(&mut g.windows[wi].elements[ei]),
+            None => change(g.desk.item(r)),
+        }
+    }
+
+    /// Put a control at the end of a window, or take one away.
+    #[cfg(test)]
+    pub(crate) fn add(&self, window: u64, control: Element) {
+        let mut g = self.lock();
+        let at = g.windows.iter().position(|w| w.info.id == window).unwrap();
+        g.windows[at].elements.push(control);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove(&self, r: &str) {
+        let mut g = self.lock();
+        let (wi, ei) = g.locate(r).unwrap();
+        g.windows[wi].elements.remove(ei);
+    }
+
+    /// Give the keyboard to this control alone, and to its window.
+    #[cfg(test)]
+    pub(crate) fn give_keyboard(&self, r: &str) {
+        let mut g = self.lock();
+        let (at, _) = g.locate(r).unwrap();
+        for (wi, w) in g.windows.iter_mut().enumerate() {
+            w.info.focused = wi == at;
+            for e in &mut w.elements {
+                e.focused = e.r == r;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn title(&self, window: u64, title: &str) {
+        let mut g = self.lock();
+        let at = g.windows.iter().position(|w| w.info.id == window).unwrap();
+        g.windows[at].info.title = title.into();
     }
 
     /// Put a window somewhere else and in front of the others.
