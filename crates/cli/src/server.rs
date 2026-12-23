@@ -161,6 +161,23 @@ pub enum Incoming {
     Ignore,
 }
 
+/// Can this be the id of a request? MCP takes a string or an integer. A
+/// number that had more digits than were kept when it was read is none: the
+/// answer has to carry the same id.
+fn is_id(id: &Value) -> bool {
+    const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+    match id {
+        Value::String(_) => true,
+        Value::Number(n) => {
+            n.is_i64()
+                || n.is_u64()
+                || n.as_f64()
+                    .is_some_and(|f| f.fract() == 0.0 && f.abs() < EXACT)
+        }
+        _ => false,
+    }
+}
+
 pub fn classify(line: &[u8]) -> Incoming {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
         return Incoming::Invalid(error(
@@ -179,7 +196,7 @@ pub fn classify(line: &[u8]) -> Incoming {
         ));
     };
     let id = msg.remove("id");
-    let usable_id = matches!(id, Some(Value::String(_)) | Some(Value::Number(_)));
+    let usable_id = id.as_ref().is_some_and(is_id);
     let reply_id = if usable_id {
         id.clone().unwrap_or(Value::Null)
     } else {
@@ -231,7 +248,7 @@ pub fn classify(line: &[u8]) -> Incoming {
         Some(_) => Incoming::Invalid(error(
             &Value::Null,
             INVALID_REQUEST,
-            "Invalid Request: \"id\" must be a string or a number",
+            "Invalid Request: \"id\" must be a string or an integer",
             None,
         )),
     }
@@ -1478,12 +1495,30 @@ mod tests {
             assert_eq!(v["error"]["code"], INVALID_REQUEST, "{id}");
             assert_eq!(v.get("id"), None);
         }
+        // A fraction, and an integer with more digits than a number keeps
+        // when it is read: the answer could not carry the same id.
+        for id in ["1.5", "123456789012345678901234567890", "-1e300"] {
+            let v = invalid(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#));
+            assert_eq!(v["error"]["code"], INVALID_REQUEST, "{id}");
+            assert_eq!(v.get("id"), None, "{id}");
+        }
         // Params that are not an object.
         let v = invalid(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":[1]}"#);
         assert_eq!(
             (v["error"]["code"].as_i64(), v["id"].as_i64()),
             (Some(INVALID_PARAMS), Some(4))
         );
+    }
+
+    #[test]
+    fn a_whole_number_is_an_id_and_comes_back_as_it_was() {
+        for id in ["0", "-7", "18446744073709551615", "5.0"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+            match classify(line.as_bytes()) {
+                Incoming::Request { id: read, .. } => assert_eq!(read.to_string(), id),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1497,9 +1532,9 @@ mod tests {
             }
         );
         assert_eq!(
-            classify(br#"{"jsonrpc":"2.0","id":1.5,"method":"m","params":{"a":1}}"#),
+            classify(br#"{"jsonrpc":"2.0","id":15,"method":"m","params":{"a":1}}"#),
             Incoming::Request {
-                id: json!(1.5),
+                id: json!(15),
                 method: "m".into(),
                 params: json!({"a": 1})
             }
