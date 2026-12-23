@@ -180,8 +180,10 @@ fn is_id(id: &Value) -> bool {
 
 pub fn classify(line: &[u8]) -> Incoming {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        let mut finder = IdFinder::default();
+        finder.feed(line);
         return Incoming::Invalid(error(
-            &Value::Null,
+            &finder.id(),
             PARSE_ERROR,
             "Parse error: the line is not valid JSON",
             None,
@@ -254,10 +256,94 @@ pub fn classify(line: &[u8]) -> Incoming {
     }
 }
 
+/// Finds the id of a message that is too long to keep or cannot be read, as
+/// its bytes go by, so that its sender gets an answer it can tell apart.
+/// Only a member of the outermost object counts: what a tool is given can
+/// have an `id` of its own.
+#[derive(Default)]
+struct IdFinder {
+    /// How many objects and lists are open.
+    depth: usize,
+    in_string: bool,
+    escaped: bool,
+    /// How many outermost values have begun.
+    values: usize,
+    /// The start of the outermost member that is being read.
+    member: Vec<u8>,
+    id: Value,
+}
+
+impl IdFinder {
+    /// The longest member that is looked at.
+    const LONGEST: usize = 1024;
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.in_string {
+                match b {
+                    _ if self.escaped => self.escaped = false,
+                    b'\\' => self.escaped = true,
+                    b'"' => self.in_string = false,
+                    _ => {}
+                }
+            } else {
+                match b {
+                    b'"' => self.in_string = true,
+                    b'{' | b'[' => {
+                        self.depth += 1;
+                        if self.depth == 1 {
+                            self.values += 1;
+                            self.member.clear();
+                            continue;
+                        }
+                    }
+                    b'}' | b']' if self.depth == 1 => {
+                        self.depth = 0;
+                        self.member_read();
+                        continue;
+                    }
+                    b'}' | b']' => self.depth = self.depth.saturating_sub(1),
+                    b',' if self.depth == 1 => {
+                        self.member_read();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if self.member.len() <= Self::LONGEST {
+                self.member.push(b);
+            }
+        }
+    }
+
+    fn member_read(&mut self) {
+        if self.member.len() <= Self::LONGEST {
+            let object = [b"{", self.member.as_slice(), b"}"].concat();
+            if let Ok(mut read) = serde_json::from_slice::<Value>(&object) {
+                if let Some(id) = read.get_mut("id").filter(|id| is_id(id)) {
+                    self.id = id.take();
+                }
+            }
+        }
+        self.member.clear();
+    }
+
+    /// The id, or null when there is none that can be used or the bytes were
+    /// not one whole message.
+    fn id(self) -> Value {
+        if self.depth == 0 && self.values == 1 {
+            self.id
+        } else {
+            Value::Null
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Line {
     Ready,
-    TooLong,
+    /// With the id of the message, or null.
+    TooLong(Value),
     End,
 }
 
@@ -269,7 +355,7 @@ pub(crate) fn read_line<R: BufRead>(
     max: usize,
 ) -> std::io::Result<Line> {
     line.clear();
-    let mut too_long = false;
+    let mut too_long: Option<IdFinder> = None;
     let mut any = false;
     loop {
         let buf = match input.fill_buf() {
@@ -279,9 +365,9 @@ pub(crate) fn read_line<R: BufRead>(
         };
         if buf.is_empty() {
             return Ok(match (too_long, any) {
-                (true, _) => Line::TooLong,
-                (false, true) => Line::Ready,
-                (false, false) => Line::End,
+                (Some(finder), _) => Line::TooLong(finder.id()),
+                (None, true) => Line::Ready,
+                (None, false) => Line::End,
             });
         }
         any = true;
@@ -289,18 +375,23 @@ pub(crate) fn read_line<R: BufRead>(
             Some(at) => (&buf[..at], true),
             None => (buf, false),
         };
-        if !too_long {
-            if line.len() + chunk.len() > max {
-                too_long = true;
-                line.clear();
-            } else {
-                line.extend_from_slice(chunk);
-            }
+        if let Some(finder) = &mut too_long {
+            finder.feed(chunk);
+        } else if line.len() + chunk.len() > max {
+            let finder = too_long.insert(IdFinder::default());
+            finder.feed(line);
+            finder.feed(chunk);
+            line.clear();
+        } else {
+            line.extend_from_slice(chunk);
         }
         let used = chunk.len() + usize::from(done);
         input.consume(used);
         if done {
-            return Ok(if too_long { Line::TooLong } else { Line::Ready });
+            return Ok(match too_long {
+                Some(finder) => Line::TooLong(finder.id()),
+                None => Line::Ready,
+            });
         }
     }
 }
@@ -1061,9 +1152,9 @@ impl Shared {
 }
 
 /// The answer to a line longer than [`MAX_LINE`].
-pub(crate) fn line_too_long() -> Value {
+pub(crate) fn line_too_long(id: &Value) -> Value {
     error(
-        &Value::Null,
+        id,
         PARSE_ERROR,
         "Parse error: the line is longer than 4 MiB",
         None,
@@ -1140,7 +1231,7 @@ fn read_loop<R: BufRead>(
     loop {
         match read_line(&mut input, &mut line, MAX_LINE) {
             Ok(Line::End) | Err(_) => break,
-            Ok(Line::TooLong) => shared.send(&line_too_long()),
+            Ok(Line::TooLong(id)) => shared.send(&line_too_long(&id)),
             Ok(Line::Ready) => {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
@@ -1519,6 +1610,47 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_request_is_answered_under_its_own_id() {
+        // Half of an emoji, as JavaScript writes it: the grammar of JSON
+        // allows it, and no string can hold it. Then a value that is none.
+        for (line, id) in [
+            (
+                r#"{"method":"tools/call","params":{"name":"find","arguments":{"query":"a\ud83d","id":3}},"jsonrpc":"2.0","id":8}"#,
+                json!(8),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":"a}\",{","method":oops}"#,
+                json!("a}\",{"),
+            ),
+        ] {
+            match classify(line.as_bytes()) {
+                Incoming::Invalid(v) => {
+                    assert_eq!(v["error"]["code"], PARSE_ERROR, "{line}");
+                    assert_eq!(v["id"], id, "{line}");
+                }
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+        // No id of the message itself, or not one that can be told: an id
+        // inside the arguments, a fraction, half a line, two messages.
+        for line in [
+            r#"{"jsonrpc":"2.0","method":"m","params":{"id":3,"x":oops}}"#,
+            r#"{"jsonrpc":"2.0","id":1.5,"method":oops}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"m","params":{"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"m"}{"jsonrpc":"2.0","id":6,"method":"m"}"#,
+            r#"[{"jsonrpc":"2.0","id":7,"method":oops}]"#,
+        ] {
+            match classify(line.as_bytes()) {
+                Incoming::Invalid(v) => {
+                    assert_eq!(v["error"]["code"], PARSE_ERROR, "{line}");
+                    assert_eq!(v.get("id"), None, "{line}");
+                }
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_whole_number_is_an_id_and_comes_back_as_it_was() {
         for id in ["0", "-7", "18446744073709551615", "5.0"] {
             let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
@@ -1573,15 +1705,20 @@ mod tests {
         loop {
             match read_line(&mut input, &mut line, 6).unwrap() {
                 Line::End => break,
-                Line::TooLong => seen.push("<too long>".to_string()),
+                Line::TooLong(id) => seen.push(format!("<too long, id {id}>")),
                 Line::Ready => seen.push(String::from_utf8_lossy(&line).into_owned()),
             }
         }
-        assert_eq!(seen, ["one\r", "", "<too long>", "three", "last"]);
+        assert_eq!(seen, ["one\r", "", "<too long, id null>", "three", "last"]);
         // A long line split over many small reads is still one dropped line.
-        let mut input =
-            std::io::BufReader::with_capacity(4, Cursor::new(b"aaaaaaaaaaaaaaaa\nok\n".to_vec()));
-        assert_eq!(read_line(&mut input, &mut line, 6).unwrap(), Line::TooLong);
+        let mut input = std::io::BufReader::with_capacity(
+            4,
+            Cursor::new(b"{\"a\":{\"id\":1},\"id\":25}\nok\n".to_vec()),
+        );
+        assert_eq!(
+            read_line(&mut input, &mut line, 6).unwrap(),
+            Line::TooLong(json!(25))
+        );
         assert_eq!(read_line(&mut input, &mut line, 6).unwrap(), Line::Ready);
         assert_eq!(line, b"ok");
         assert_eq!(read_line(&mut input, &mut line, 6).unwrap(), Line::End);
@@ -2632,7 +2769,7 @@ mod tests {
         let (out, _) = pipe_lines(&[long.as_str(), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["error"]["code"], PARSE_ERROR);
-        assert_eq!(out[0].get("id"), None);
+        assert_eq!(out[0]["id"], 1);
         assert_eq!(out[1]["result"], json!({}));
     }
 
@@ -3147,7 +3284,7 @@ mod tests {
         let out = run_lines(&[long.as_str(), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["error"]["code"], PARSE_ERROR);
-        assert_eq!(out[0].get("id"), None);
+        assert_eq!(out[0]["id"], 1);
         assert_eq!(out[1]["result"], json!({}));
     }
 }
