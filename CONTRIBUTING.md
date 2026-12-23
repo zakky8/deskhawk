@@ -42,7 +42,7 @@ Say what you changed and how you tested it, on which system. If an AI assistant 
 
 ### How pull requests are reviewed
 
-- Once a maintainer has set up its token, Claude reads the diff of a pull request that comes from a branch of this repository and posts what it finds. It does not read very large diffs, or pull requests from forks or Dependabot (GitHub gives those runs no secret).
+- Once a maintainer has set up its sign-in (workload identity federation or a subscription token, described at the top of `.github/workflows/review.yml`), Claude reads the diff of a pull request that comes from a branch of this repository and posts what it finds. With workload identity federation it does so only for runs that the rule in the Claude Console accepts, today those started by the account of the repository owner. It does not read very large diffs, or pull requests from forks or Dependabot (GitHub gives those runs no secret).
 - A review app (CodeAnt today) usually reviews a pull request by itself. It can leave out a later push; a maintainer then asks for the newest commit with the comment `@codeant-ai: review` and re-runs the check.
 - The check "Automated review present" passes when one of them has finished a review of your newest commit. It can take close to an hour to give up.
 - If it fails, no such review was found, GitHub could not be asked, or a newer commit has its own check. None of that says anything about your change. With a newer commit, look at its check; otherwise a maintainer asks for a review and re-runs the check, or reviews the change by hand (a review by hand does not turn the check green).

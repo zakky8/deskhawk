@@ -2,7 +2,8 @@
 
 Run with `python -I .github/scripts/review_tests.py`. They need git 2.41 or
 later, no package, no network and no GitHub: the samples have the shape of
-GitHub's real answers.
+GitHub's real answers. The class SignIn runs the shell of the workflow with
+stand-ins for curl and Claude Code. It needs Linux and jq, and is skipped elsewhere.
 """
 
 import contextlib
@@ -13,9 +14,13 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from unittest import mock
 
@@ -503,17 +508,23 @@ class Report(unittest.TestCase):
     def test_every_reason_has_its_own_text(self):
         shell = (HERE.parent / "workflows" / "review.yml").read_text(encoding="utf-8")
         named = set(re.findall(r"why=([a-z][a-z-]*)", shell)) | set(findings.REASONS)
-        named |= set(re.findall(r":-([a-z]+)\}", shell))
+        named |= set(re.findall(r":-([a-z][a-z-]*)\}", shell))
         self.assertEqual(named, set(evidence.CLAUDE))
         for why in ("", "::error::x"):
             self.assertIn("without saying why", self.report(why=why)[0][1])
             self.assertIn("cancelled by a re-run of an older run", self.report(why=why)[0][1])
 
     def test_asking_claude_again_is_named_where_it_can_help(self):
-        for why in ("error", "time", "no-token", "install", ""):
+        for why in ("error", "time", "no-token", "incomplete", "sign-in-unreachable", "install", ""):
             self.assertIn("re-run all jobs to ask Claude again", self.report(why=why)[2])
         for why in ("fork", "empty", "too-large"):
             self.assertNotIn("ask Claude again", self.report(why=why)[2])
+        # A re-run keeps the account of the first run and can be refused again.
+        lines, _, problem, _ = self.report(why="sign-in-refused")
+        self.assertNotIn("re-run all jobs", problem)
+        self.assertIn("as the repository owner, look at the changes under .github/ and then start a new run", problem)
+        self.assertIn("The Claude job says where to look.", lines[1])
+        self.assertNotIn("reason is in the Console", lines[1])
 
     def test_not_posted_is_said(self):
         self.assertIn("could not be posted", self.report(posted="")[0][1])
@@ -551,18 +562,17 @@ class Workflow(unittest.TestCase):
 
     def test_what_each_job_may_do(self):
         for job, allowed in (
-            (self.claude, ["contents: read"]),
+            (self.claude, ["contents: read", "id-token: write"]),
             (self.post, ["pull-requests: write"]),
             (self.present, ["contents: read", "pull-requests: read", "checks: read"]),
         ):
             blocks = re.findall(r"\n    permissions:\n((?:      .*\n)+)", job)
             self.assertEqual([block.split("\n") for block in blocks], [[f"      {a}" for a in allowed] + [""]])
         self.assertEqual(len(re.findall(r"permissions:", self.text)), 4)
+        self.assertEqual(self.text.count("id-token"), 1)
 
     def test_who_gets_the_token(self):
         self.assertIn("SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}", self.claude)
-        self.assertIn('if [ "$SAME_REPO" != "true" ]; then why=fork\n', self.claude)
-        self.assertIn('elif [ "$HAS_TOKEN" != "true" ]; then why=no-token\n', self.claude)
         # Each step needs the one before, and the first of them the gate.
         self.assertEqual(
             re.findall(r"(?m)^ +if: (.*)$", self.claude),
@@ -571,14 +581,193 @@ class Workflow(unittest.TestCase):
                 "steps.gate.outputs.why == 'ok'",
                 "steps.checkout.outcome == 'success'",
                 "steps.prepare.outcome == 'success'",
-                "steps.install.outcome == 'success'",
+                "steps.install.outcome == 'success' && steps.gate.outputs.auth == 'federation'",
+                "steps.install.outcome == 'success' &&"
+                " (steps.signin.outcome == 'success' || steps.gate.outputs.auth == 'token')",
                 "${{ !cancelled() }}",
             ],
         )
-        # Once to see whether it is there, once in the step that needs it.
-        self.assertEqual(self.text.count("secrets."), 2)
-        review = self.claude[self.claude.index("- name: Review\n") : self.claude.index("- name: Result\n")]
-        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}\n", review)
+        ids = [f"ANTHROPIC_{name}_ID" for name in ("FEDERATION_RULE", "ORGANIZATION", "SERVICE_ACCOUNT")]
+        given = [f"{name}: ${{{{ secrets.{name} }}}}" for name in (*ids, "ANTHROPIC_WORKSPACE_ID")]
+        gate, signin, review = (self.step(name) for name in ("Can Claude be asked", "Check the sign-in", "Review"))
+        lines = {step: [line.strip() for line in step.split("\n") if "secrets." in line] for step in (gate, signin, review)}
+        # The gate only sees whether they are there.
+        has = ("HAS_RULE", "HAS_ORGANIZATION", "HAS_ACCOUNT", "HAS_TOKEN")
+        self.assertEqual(
+            lines[gate],
+            [f"{h}: ${{{{ secrets.{name} != '' }}}}" for h, name in zip(has, (*ids, "CLAUDE_CODE_OAUTH_TOKEN"))],
+        )
+        self.assertEqual(lines[signin], given)
+        self.assertEqual(
+            lines[review],
+            [
+                *given,
+                "CLAUDE_CODE_OAUTH_TOKEN:"
+                " ${{ steps.gate.outputs.auth == 'token' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}",
+            ],
+        )
+        # And no other step or job sees any.
+        self.assertEqual(self.text.count("secrets."), sum(map(len, lines.values())))
+
+    def step(self, name):
+        """One step of the first job, without its comments."""
+        return re.search(rf"(?ms)^      - name: {re.escape(name)}\n.*?(?=^      - |\Z)", self.claude)[0]
+
+    def test_the_order_of_the_gate(self):
+        gate = self.step("Can Claude be asked")
+        self.assertEqual(
+            re.findall(r"(?:if|elif|else)\b[^\n]*?\bwhy=[^\n]*", gate),
+            [
+                'if [ "$SAME_REPO" != "true" ]; then why=fork',
+                'if [ "${#missing[@]}" -eq 0 ]; then why=ok auth=federation',
+                'elif [ "$HAS_TOKEN" = "true" ]; then why=ok auth=token',
+                'elif [ "${#missing[@]}" -lt 3 ]; then why=incomplete',
+                "else why=no-token",
+            ],
+        )
+        for h, name in (("RULE", "FEDERATION_RULE"), ("ORGANIZATION", "ORGANIZATION"), ("ACCOUNT", "SERVICE_ACCOUNT")):
+            self.assertIn(f'[ "$HAS_{h}" = "true" ] || missing+=(ANTHROPIC_{name}_ID)\n', gate)
+
+    def test_claude_code_gets_one_way_to_sign_in(self):
+        review = self.step("Review")
+        both, federation = review[: review.index("\n            federation)")], review[review.index("\n            federation)") :]
+        federation, token = federation.split("\n            token)")
+        token = token[: token.index(";;")]
+
+        def hidden(part):
+            return {name for line in re.findall(r"hide\+?=\((.*?)\)", part) for name in re.findall(r"-u (\w+)", line)}
+
+        self.assertEqual(
+            hidden(both),
+            {
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_PROFILE",
+                "ANTHROPIC_IDENTITY_TOKEN",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+                "ACTIONS_ID_TOKEN_REQUEST_URL",
+            },
+        )
+        self.assertEqual(hidden(federation), {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_WORKSPACE_ID"})
+        self.assertIn('if [ -z "$ANTHROPIC_WORKSPACE_ID" ]; then hide+=(-u ANTHROPIC_WORKSPACE_ID); fi\n', federation)
+        self.assertEqual(
+            hidden(token),
+            {
+                "ANTHROPIC_FEDERATION_RULE_ID",
+                "ANTHROPIC_ORGANIZATION_ID",
+                "ANTHROPIC_SERVICE_ACCOUNT_ID",
+                "ANTHROPIC_WORKSPACE_ID",
+                "ANTHROPIC_IDENTITY_TOKEN_FILE",
+            },
+        )
+        self.assertEqual(self.text.count('"$RUNNER_TEMP/claude" \\\n            -p '), 1)
+
+    def test_the_token_folder(self):
+        review = self.step("Review")
+        self.assertEqual(re.findall(r'(?m)^ +id=(.*)$', review), ['"$RUNNER_TEMP/id"'])
+        self.assertIn('cd "$RUNNER_TEMP/work"\n', review)
+        self.assertEqual(re.findall(r"IDENTITY_TOKEN_FILE=(.*)", review), ['"$id/token"'])
+        self.assertRegex(review, r'umask 077\n +mkdir "\$id"\n')
+        self.assertIn("printf '%s' \"$identity\" > \"$id/next\" && mv -f \"$id/next\" \"$id/token\"\n", review)
+        self.assertIn("trap finish EXIT\n", review)
+        self.assertIn('\n            while sleep 20 && kill -0 "$$"; do\n', review)
+        self.assertIn('\n            if [ -n "$claude" ]; then kill "$claude" 2> /dev/null || true; fi\n', review)
+
+    def test_no_token_can_reach_the_log(self):
+        self.assertNotRegex(self.text, r"\bset -[a-z]*x|xtrace|bash -[a-z]*x")
+        self.assertNotRegex(self.text, r"\b(printenv|declare -p|export -p)\b|\benv *(\n|\||>)")
+        for call in re.findall(r"\bcurl (?:[^\n]*\\\n)*[^\n]*", self.text):
+            self.assertRegex(call, r"\Acurl -f?sSL? --proto '=https' ")
+            self.assertNotRegex(call, r" (-v|--verbose|--trace\S*|-i|--include|-D|--dump-header|-o /dev/std\w+)\b")
+            # Not among the arguments, which other processes can read.
+            self.assertNotRegex(call, r"REQUEST_TOKEN|\$identity|\$ANTHROPIC_")
+        secret = r"\$\{?(identity|answer|ACTIONS_ID_TOKEN_REQUEST_TOKEN|ANTHROPIC_\w+|CLAUDE_CODE_OAUTH_TOKEN)\b"
+        for line in self.text.split("\n"):
+            self.assertNotRegex(line, r"\b(echo|tee|cat)\b.*" + secret)
+            if re.search(r"\bprintf\b.*" + secret, line):
+                self.assertRegex(line, r' \|$|> "\$id/next" && ')
+        # Never handed on to a later step.
+        self.assertNotIn("access_token", self.text)
+        self.assertNotRegex(self.text, r"GITHUB_ENV|" + secret + r'[^\n]*GITHUB_(OUTPUT|STEP_SUMMARY)')
+        self.assertIn("keep_fresh < /dev/null > /dev/null 2>&1 &\n", self.text)
+
+    def test_errors_of_curl_and_jq(self):
+        signin, review = self.step("Check the sign-in"), self.step("Review")
+        # No call may hang until the step ends.
+        self.assertEqual(re.findall(r"curl .*?--max-time (\d+)", signin), ["15", "20"])
+        self.assertEqual(re.findall(r"curl .*?--max-time (\d+)", review), ["15"])
+        self.assertEqual((signin.count("curl "), review.count("curl ")), (2, 1))
+        # jq can quote what it could not read.
+        for step in (signin, review):
+            self.assertIn("jq -r '.value // empty' 2> /dev/null)\" || return 1\n", step)
+        self.assertIn("""// "none")' 2> /dev/null)" || answer=""\n""", signin)
+
+    def test_what_claude_code_said_is_not_in_the_log(self):
+        # Only review_findings.py reads these files, and it cleans what it prints.
+        self.assertEqual(
+            [line.strip() for line in self.text.split("\n") if re.search(r"errors\.txt|events\.jsonl", line)],
+            [
+                '> "$RUNNER_TEMP/events.jsonl" 2> "$RUNNER_TEMP/errors.txt" &',
+                '--events "$RUNNER_TEMP/events.jsonl" --errors "$RUNNER_TEMP/errors.txt" \\',
+            ],
+        )
+
+    def test_the_folders_of_claude_code(self):
+        # Outside the folder that the model may read.
+        self.assertIn('\n          export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-config"\n', self.step("Review"))
+        # Every line that names one of them. None can print what is in a file.
+        lines = [
+            line.strip()
+            for line in self.text.split("\n")
+            if re.search(r"CLAUDE_CONFIG_DIR|claude-config|\.config\b|anthropic/|\$\{?HOME\b", line)
+        ]
+        lines = [line for line in lines if not line.startswith("--settings ")]
+        listing = 'find "$HOME/.config/anthropic" "$CLAUDE_CONFIG_DIR" -maxdepth 3 -type f -print 2> /dev/null |'
+        self.assertEqual(
+            lines,
+            ['export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-config"', 'mkdir -p "$CLAUDE_CONFIG_DIR"', listing],
+        )
+        for line in lines:
+            self.assertNotRegex(line, r"\b(cat|head|tail|less|more|xargs)\b|-exec|< ")
+        # What the names go through: it reads the pipe, and no file.
+        after = self.step("Review").split(listing + "\n")[1].split("\n")
+        self.assertEqual(
+            [line.strip() for line in after[:3]],
+            [
+                "LC_ALL=C tr -c 'A-Za-z0-9._/\\n-' '?' |",
+                "sed -nE 's/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/ID/g; s/(fdrl|svac|wrkspc|fdis)_[A-Za-z0-9_-]+|sk-ant-[A-Za-z0-9_-]+/ID/g; 1,40p; $='",
+                'exit "$code"',
+            ],
+        )
+
+    def test_a_failure_does_not_end_the_claude_job(self):
+        steps = re.findall(r"(?ms)^      - name: ([^\n]*)\n(.*?)(?=^      - |\Z)", self.claude)
+        self.assertEqual(
+            [
+                (name, "\n        continue-on-error: true\n" in step, re.findall(r"(?m)^        timeout-minutes: (\d+)$", step))
+                for name, step in steps
+            ],
+            [
+                ("Can Claude be asked", False, []),
+                ("Check out the merge commit", True, []),
+                ("Make the change ready", True, ["5"]),
+                ("Get Claude Code", True, ["5"]),
+                ("Check the sign-in", True, ["3"]),
+                ("Review", True, ["25"]),
+                ("Result", True, []),
+            ],
+        )
+
+    def test_both_steps_fetch_the_identity_token_alike(self):
+        found = re.findall(r"(?ms)^          fetch_identity\(\) \{\n.*?^          \}\n", self.claude)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0], found[1])
+        self.assertIn("&audience=https://api.anthropic.com\"", found[0])
+
+    def test_a_missing_sign_in_is_a_warning(self):
+        warned = re.search(r'(?m)^ +(.*)\) echo "::warning::\$line" ;;$', self.step("Result"))[1].split(" | ")
+        silent = {"ok", "fork", "empty", "too-large"} | set(findings.REASONS)
+        self.assertEqual(set(warned), set(evidence.CLAUDE) - silent)
 
     def test_a_new_push_ends_the_claude_job(self):
         self.assertIn(
@@ -595,15 +784,15 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.text.count("persist-credentials: false\n"), 2)
 
     def test_how_claude_is_called(self):
-        call = self.claude[self.claude.index("timeout --kill-after") : self.claude.index("|| code=$?")]
+        call = self.claude[self.claude.index('env "${hide[@]}"') : self.claude.index(" &\n          claude=$!")]
         self.assertEqual(
             [line.strip().removesuffix(" \\") for line in call.split("\n")],
             [
-                'timeout --kill-after=30s 22m "$RUNNER_TEMP/claude"',
+                'env "${hide[@]}" timeout --kill-after=30s 22m "$RUNNER_TEMP/claude"',
                 '-p "$(cat "$RUNNER_TEMP/tools/review_prompt.md")"',
                 f"--model {findings.MODEL}",
                 "--effort high",
-                """--settings '{"switchModelsOnFlag": false, "permissions": {"deny": ["Read(//proc/**)"]}}'""",
+                """--settings '{"switchModelsOnFlag": false, "permissions": {"deny": ["Read(//proc/**)", "Read(/'"$id"'/**)", "Read(/'"$CLAUDE_CONFIG_DIR"'/**)", "Read(~/.config/anthropic/**)"]}}'""",
                 '--tools "Read,Grep,Glob"',
                 '--disallowedTools "mcp__*"',
                 "--permission-mode dontAsk",
@@ -611,6 +800,7 @@ class Workflow(unittest.TestCase):
                 "--safe-mode",
                 "--strict-mcp-config",
                 "--max-turns 60",
+                '--max-budget-usd "$MAX_REVIEW_USD"',
                 "--no-session-persistence",
                 "--output-format stream-json --verbose",
                 '--json-schema "$(cat "$RUNNER_TEMP/tools/review_schema.json")"',
@@ -625,6 +815,7 @@ class Workflow(unittest.TestCase):
             ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", '"1"'),
             ("CLAUDE_CODE_DISABLE_FILE_MENTIONS", '"1"'),
             ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", '"1000000"'),
+            ("MAX_REVIEW_USD", '"5"'),
         ):
             self.assertIn(f"\n          {name}: {value}\n", self.claude)
 
@@ -728,6 +919,330 @@ class Workflow(unittest.TestCase):
         # The script ends first, also when its last call began just before that.
         self.assertLess(evidence.DEADLINE, (limits[2] - 2) * 60)
         self.assertLess(25 * 60, evidence.DEADLINE)
+
+
+FAKE_CURL = r"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+fake = pathlib.Path(os.environ["FAKE"])
+said = sys.stdin.read()
+mode = (fake / "mode").read_text()
+access = "sk-ant-" + "oat01-" + "ACCESS"
+with open(fake / "calls", "a") as file:
+    file.write(json.dumps([sys.argv[1:], said]) + "\n")
+if "api.anthropic.com/v1/oauth/token" not in sys.argv[-1]:
+    n = len((fake / "calls").read_text().splitlines())
+    print({"null": '{"value": null}', "html": "<html>", "text": '{"value": "no-token"}'}.get(mode, json.dumps({"value": f"eyJid{n}.p{n}.s{n}"})))
+elif mode == "down":
+    print("curl: (6) Could not resolve host", file=sys.stderr)
+    print("\n000", end="")
+    sys.exit(6)
+elif mode in ("400", "401", "403", "429", "503"):
+    print('{"error": "BODY-OF-ANSWER"}\n' + mode, end="")
+elif mode == "odd":
+    print('{"expires_in": "' + access + '"}\n200', end="")
+else:
+    print('{"access_token": "' + access + '",\n "expires_in": 598}\n200', end="")
+"""
+FAKE_CLAUDE = r"""#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+fake = pathlib.Path(os.environ["FAKE"])
+seen, name = [], os.environ.get("ANTHROPIC_IDENTITY_TOKEN_FILE")
+end = time.monotonic() + (60 if (fake / "mode").read_text() == "long" else 1)
+modes = [oct(os.stat(p).st_mode & 0o777) for p in (name, os.path.dirname(name))] if name else []
+own = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])
+sdk = pathlib.Path(os.environ["HOME"], ".config/anthropic")
+for path in (own / ".credentials.json", own / "a/b/three", own / "a/b/c/four", sdk / "credentials/::error::x.json",
+             sdk / "credentials/fdrl_01SECRETID.json", sdk / "sk-ant-oat01-ABC.json",
+             own / "01234567-89ab-cdef-0123-456789abcdef.txt", *(own / f"many/{n}" for n in range(60))):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("FILE-SECRET")
+print("OUT-SECRET", flush=True)
+print("ERR-SECRET", file=sys.stderr, flush=True)
+while time.monotonic() < end:
+    # It goes on without the token file, so that only a signal ends it early.
+    if name and os.path.exists(name):
+        try:
+            seen.append(pathlib.Path(name).read_text())
+        except FileNotFoundError:
+            pass
+    (fake / "part").write_text(json.dumps([dict(os.environ), sys.argv[1:], modes, seen]))
+    os.replace(fake / "part", fake / "claude")
+    time.sleep(0.01)
+sys.exit(3)
+"""
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("jq"), "needs Linux and jq")
+class SignIn(unittest.TestCase):
+    """The shell of the sign-in, run with stand-ins for curl, sleep and Claude Code."""
+
+    IDS = {
+        "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_SECRET",
+        "ANTHROPIC_ORGANIZATION_ID": "org-SECRET",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID": "svac_SECRET",
+        "ANTHROPIC_WORKSPACE_ID": "",
+    }
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        self.temp = self.folder / "temp"
+        for name in ("bin", "temp/work", "temp/tools"):
+            (self.folder / name).mkdir(parents=True)
+        for name in ("tools/review_prompt.md", "tools/review_schema.json", "change.diff"):
+            (self.temp / name).write_text("x", encoding="utf-8")
+        for path, text in (
+            (self.folder / "bin/curl", FAKE_CURL),
+            (self.temp / "claude", FAKE_CLAUDE),
+            (self.folder / "bin/sleep", f"#!/bin/sh\nexec {shutil.which('sleep')} 0.1\n"),
+        ):
+            path.write_text(text, encoding="utf-8")
+            path.chmod(0o755)
+
+    def start(self, step, mode="", **names):
+        text = (HERE.parent / "workflows" / "review.yml").read_text(encoding="utf-8")
+        shell = re.search(
+            rf"(?ms)^      - name: {re.escape(step)}\n.*?^        run: \|\n(.*?)(?=^ {{0,8}}\S)", text
+        )[1]
+        (self.folder / "step.sh").write_text(textwrap.dedent(shell), encoding="utf-8")
+        (self.folder / "mode").write_text(mode, encoding="utf-8")
+        for name in ("out", "summary", "calls"):
+            (self.folder / name).write_text("", encoding="utf-8")
+        names = {
+            "PATH": f"{self.folder / 'bin'}:{os.environ['PATH']}",
+            "FAKE": str(self.folder),
+            "HOME": str(self.folder / "home"),
+            "RUNNER_TEMP": str(self.temp),
+            "GITHUB_OUTPUT": str(self.folder / "out"),
+            "GITHUB_STEP_SUMMARY": str(self.folder / "summary"),
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://id.example/?x=1",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "REQUEST-SECRET",
+            **names,
+        }
+        # As the runner starts it. The output goes to a file, so that a process
+        # that is left over cannot hold the test up.
+        with open(self.folder / "log", "wb") as log:
+            return subprocess.Popen(
+                ["bash", "-e", str(self.folder / "step.sh")], env=names, stdout=log, stderr=subprocess.STDOUT
+            )
+
+    def read(self, name):
+        return (self.folder / name).read_text(encoding="utf-8")
+
+    def run_step(self, step, mode="", **names):
+        code = self.start(step, mode, **names).wait(timeout=60)
+        said = self.read("log") + self.read("summary") + self.read("out")
+        self.assertNotRegex(said, r"SECRET|ACCESS|BODY-OF-ANSWER|eyJ")
+        out = dict(line.split("=", 1) for line in self.read("out").splitlines())
+        return code, out, said
+
+    def calls(self):
+        return [json.loads(line) for line in self.read("calls").splitlines()]
+
+    def left(self):
+        """The processes of this test that still run."""
+        found, mark = [], f"FAKE={self.folder}".encode()
+        for path in pathlib.Path("/proc").glob("[0-9]*/environ"):
+            with contextlib.suppress(OSError):
+                if mark in path.read_bytes().split(b"\0"):
+                    found.append(int(path.parent.name))
+        return found
+
+    def until(self, true):
+        end = time.monotonic() + 10
+        while not true():
+            self.assertLess(time.monotonic(), end, "waited too long")
+            time.sleep(0.02)
+
+    def test_the_gate(self):
+        everything = {f"HAS_{name}": "true" for name in ("RULE", "ORGANIZATION", "ACCOUNT", "TOKEN")}
+        none = dict.fromkeys(everything, "false")
+        for same, has, why, auth in (
+            ("false", everything, "fork", "none"),
+            ("", everything, "fork", "none"),
+            ("true", everything, "ok", "federation"),
+            ("true", {**everything, "HAS_TOKEN": "false"}, "ok", "federation"),
+            ("true", {**none, "HAS_TOKEN": "true"}, "ok", "token"),
+            ("true", {**everything, "HAS_RULE": "false"}, "ok", "token"),
+            ("true", {**none, "HAS_RULE": "true"}, "incomplete", "none"),
+            ("true", none, "no-token", "none"),
+        ):
+            code, out, said = self.run_step("Can Claude be asked", SAME_REPO=same, **has)
+            self.assertEqual((code, out), (0, {"why": why, "auth": auth}))
+            lacks = [
+                name
+                for name, there in (
+                    ("ANTHROPIC_FEDERATION_RULE_ID", has["HAS_RULE"]),
+                    ("ANTHROPIC_ORGANIZATION_ID", has["HAS_ORGANIZATION"]),
+                    ("ANTHROPIC_SERVICE_ACCOUNT_ID", has["HAS_ACCOUNT"]),
+                )
+                if there != "true"
+            ]
+            if same == "true" and len(lacks) in (1, 2):
+                self.assertIn(f"::warning::The setup of workload identity federation is incomplete. Missing secrets: {' '.join(lacks)}.\n", said)
+            else:
+                self.assertNotIn("incomplete", said)
+
+    def test_a_good_sign_in(self):
+        for workspace in ("", "wrkspc_SECRET"):
+            code, out, said = self.run_step("Check the sign-in", **{**self.IDS, "ANTHROPIC_WORKSPACE_ID": workspace})
+            self.assertEqual((code, out), (0, {}))
+            self.assertEqual(said, "Sign-in check: status 200, lifetime in seconds: 598\n")
+            (asked, header), (sent, body) = self.calls()
+            self.assertEqual(header, "Authorization: Bearer REQUEST-SECRET")
+            self.assertEqual(asked[-1], "https://id.example/?x=1&audience=https://api.anthropic.com")
+            self.assertNotRegex(" ".join(asked + sent), "SECRET|eyJ")
+            expected = {
+                "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": "eyJid1.p1.s1",
+                "federation_rule_id": "fdrl_SECRET",
+                "organization_id": "org-SECRET",
+                "service_account_id": "svac_SECRET",
+            }
+            self.assertEqual(json.loads(body), expected | ({"workspace_id": workspace} if workspace else {}))
+
+    def test_a_sign_in_that_fails(self):
+        for mode, why, tries, text in (
+            ("401", "sign-in-refused", 1, "refused with status 401. The rule in the Claude Console accepts only runs"),
+            ("403", "sign-in-refused", 1, "refused with status 403. The rule in the Claude Console accepts only runs"),
+            ("400", "sign-in-refused", 1, "The authentication history in the Claude Console does not list this."),
+            ("down", "sign-in-unreachable", 3, "It was not refused."),
+            ("429", "sign-in-unreachable", 3, "It was not refused."),
+            ("503", "sign-in-unreachable", 3, "It was not refused."),
+            ("odd", "sign-in-unreachable", 3, "It was not refused."),
+            ("null", "no-identity", 3, "GitHub gave this job no identity token"),
+            ("html", "no-identity", 3, "GitHub gave this job no identity token"),
+            ("text", "no-identity", 3, "GitHub gave this job no identity token"),
+        ):
+            with self.subTest(mode):
+                code, out, said = self.run_step("Check the sign-in", mode, **self.IDS)
+                self.assertEqual((code, out), (1, {"why": why}))
+                self.assertIn(text, self.read("summary"))
+                bodies = [json.loads(said)["assertion"] for _, said in self.calls() if said.startswith("{")]
+                self.assertEqual(len(bodies), 0 if why == "no-identity" else tries)
+                # A used identity token is never sent again.
+                self.assertEqual(len(set(bodies)), len(bodies))
+
+    def claude(self):
+        return json.loads(self.read("claude"))
+
+    def test_the_review_with_federation(self):
+        names = {**self.IDS, "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""}
+        code, out, said = self.run_step("Review", AUTH="federation", MAX_REVIEW_USD="7", **names)
+        self.assertEqual((code, out), (3, {"code": "3"}))
+        env, arguments, modes, seen = self.claude()
+        kept = {n: v for n, v in env.items() if re.match("ANTHROPIC_|ACTIONS_|CLAUDE_CODE_OAUTH", n)}
+        expected = {n: v for n, v in self.IDS.items() if v}
+        self.assertEqual(kept, expected | {"ANTHROPIC_IDENTITY_TOKEN_FILE": str(self.temp / "id/token")})
+        self.assertEqual(modes, ["0o600", "0o700"])
+        settings = json.loads(arguments[arguments.index("--settings") + 1])
+        self.assertEqual(
+            settings["permissions"]["deny"],
+            [
+                "Read(//proc/**)",
+                f"Read(/{self.temp}/id/**)",
+                f"Read(/{env['CLAUDE_CONFIG_DIR']}/**)",
+                "Read(~/.config/anthropic/**)",
+            ],
+        )
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.temp / "claude-config"))
+        self.assertEqual(arguments[arguments.index("--max-budget-usd") + 1], "7")
+        # New ones while it runs, and never a part of one.
+        self.assertGreater(len(set(seen)), 2)
+        for token in seen:
+            self.assertRegex(token, r"\AeyJid(\d+)\.p\1\.s\1\Z")
+        self.assertRegex(said, r"Identity token: renewed [1-9]\d* times, failed 0 times\n")
+        self.assertFalse((self.temp / "id").exists())
+        # A child of the ended loop can take a moment to go.
+        self.until(lambda: not self.left())
+
+    def test_the_names_of_the_files_claude_code_left(self):
+        # run_step looks for what is in them.
+        said = self.run_step("Review", AUTH="federation", **self.IDS)[2]
+        names = said.split("at most 40 names:\n")[1].splitlines()
+        names = names[: next(n for n, line in enumerate(names) if not line.startswith("/"))]
+        self.assertEqual(len(names), 40)
+        # The folder with few files comes first, so the limit cannot hide it.
+        sdk = f"{self.folder}/home/.config/anthropic"
+        self.assertEqual(
+            sorted(names[:3]),
+            sorted([f"{sdk}/credentials/??error??x.json", f"{sdk}/credentials/ID.json", f"{sdk}/ID.json"]),
+        )
+        self.assertNotIn("four", said)
+        self.assertNotIn("0123-456789abcdef", said)
+        # An ID of the sign-in or a key in a name is left out too.
+        self.assertNotIn("SECRETID", said)
+        self.assertNotIn("oat01", said)
+        # Only 40 names are printed, so the line after them says how many files there are:
+        # 3 of the SDK, and of Claude Code 60, the credentials, the one with a UUID and "three".
+        after = said.split("at most 40 names:\n")[1].splitlines()
+        self.assertEqual(after[40], "66")
+
+    def test_a_failed_renewal_keeps_the_old_token(self):
+        step = self.start("Review", "long", AUTH="federation", **self.IDS)
+        self.until(lambda: (self.folder / "claude").exists())
+        (self.folder / "mode").write_text("null", encoding="utf-8")
+        self.until(lambda: (self.temp / "id/failed").stat().st_size > 1)
+        self.assertRegex((self.temp / "id/token").read_text(), r"\AeyJid\d+\.p\d+\.s\d+\Z")
+        step.terminate()
+        self.assertEqual(step.wait(timeout=10), 143)
+        self.assertRegex(self.read("log"), r"failed [1-9]\d* times\n")
+        self.until(lambda: not self.left())
+
+    def test_no_identity_token_starts_no_review(self):
+        code, out, _ = self.run_step("Review", "null", AUTH="federation", **self.IDS)
+        self.assertEqual((code, out), (1, {"why": "no-identity"}))
+        self.assertFalse((self.folder / "claude").exists())
+        self.assertFalse((self.temp / "id").exists())
+
+    def test_the_review_with_the_subscription_token(self):
+        blank = dict.fromkeys(self.IDS, "")
+        code, out, _ = self.run_step("Review", AUTH="token", CLAUDE_CODE_OAUTH_TOKEN="sub-SECRET", **blank)
+        self.assertEqual((code, out), (3, {"code": "3"}))
+        kept = {n: v for n, v in self.claude()[0].items() if re.match("ANTHROPIC_|ACTIONS_|CLAUDE_CODE_OAUTH", n)}
+        self.assertEqual(kept, {"CLAUDE_CODE_OAUTH_TOKEN": "sub-SECRET"})
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.run_step("Review", AUTH="none")[0], 1)
+
+    def test_a_cancelled_review_leaves_nothing(self):
+        for sent, code in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            step = self.start("Review", "long", AUTH="federation", **self.IDS)
+            self.until(lambda: (self.folder / "claude").exists())
+            step.send_signal(sent)
+            # The runner waits 7.5 seconds before it sends the next signal.
+            self.assertEqual(step.wait(timeout=5), code)
+            self.assertFalse((self.temp / "id").exists())
+            self.until(lambda: not self.left())
+            (self.folder / "claude").unlink()
+
+    def test_a_killed_shell_ends_the_loop(self):
+        step = self.start("Review", "long", AUTH="federation", **self.IDS)
+        self.until(lambda: (self.folder / "claude").exists())
+        step.kill()
+        step.wait(timeout=5)
+        self.until(lambda: not (self.temp / "id").exists())
+        # The runner itself ends the program then.
+        for process in self.left():
+            with contextlib.suppress(OSError):
+                os.kill(process, signal.SIGKILL)
+        self.until(lambda: not self.left())
+
+    def test_the_result_says_why(self):
+        good = {"GATE": "ok", "PREPARE": "success", "INSTALL": "success", "SIGNIN": "success", "AUTH": "federation"}
+        for changes, why in (
+            ({"GATE": "incomplete"}, "incomplete"),
+            ({"SIGNIN": "failure", "SIGNIN_WHY": "sign-in-refused"}, "sign-in-refused"),
+            ({"SIGNIN": "failure"}, "sign-in-unreachable"),
+            ({"REVIEW_WHY": "no-identity"}, "no-identity"),
+        ):
+            code, out, said = self.run_step("Result", **{**good, **changes})
+            self.assertEqual((code, out), (0, {"why": why}))
+            self.assertIn(f"::warning::Claude did not review this commit (reason: {why}).", said)
+        (self.temp / "tools/review_findings.py").write_text("print('findings')", encoding="utf-8")
+        for changes, way in (({}, "workload identity federation"), ({"AUTH": "token", "SIGNIN": "skipped"}, "the subscription token")):
+            self.assertIn("findings\n", self.run_step("Result", HEAD_SHA=HEAD, **{**good, **changes})[2])
+            self.assertIn(f"Way to sign in to Claude: {way}", self.read("summary"))
 
 
 class Diff(unittest.TestCase):
@@ -892,8 +1407,40 @@ class Clean(unittest.TestCase):
         self.assertNotRegex(cleaned, "[\n\r\x1b\u202e\ud800]|```|" + chr(0x2014))
 
     def test_secrets(self):
-        text = "sk-ant-oat01-AbC_d-9 ghs_" + "a" * 36 + " github_pat_11ABC_x"
-        self.assertEqual(findings.clean(text, 500), "[removed] [removed] [removed]")
+        text = "sk-ant-oat01-AbC_d-9 ghs_" + "a" * 36 + " github_pat_11ABC_x eyJhbGci.eyJ-c_3.s1-G_n"
+        self.assertEqual(findings.clean(text, 500), "[removed] [removed] [removed] [removed]")
+
+    def test_an_identity_token_is_told_from_code(self):
+        token = "eyJhbGciOiJSUzI1NiIs" + "InR5cCI6IkpXVCJ9" + ".eyJhdWQi" + "OiJodHRwcyJ9.s1-G_n"
+        for before in ("", "(", '"', "token=", "x_", ".", "\\n"):
+            self.assertEqual(findings.clean(before + token, 500), before + "[removed]")
+        # A letter or digit right before it, as the end of a colour code or of %3D leaves one.
+        for before in ("31m", "%3D", "u0022"):
+            self.assertEqual(findings.clean(before + token, 500), before + "[removed]")
+        # Pieces, as a cut leaves them.
+        for piece in (token[:20], token[:36], token[:37], token[:50]):
+            self.assertEqual(findings.clean("a " + piece, 500), "a [removed]")
+        for code in ("keyJson.data.value", "self.keyJson.data.value", "EYJ_A.b.c", "eyj.a.b", "eyJson"):
+            self.assertEqual(findings.clean(code, 500), code)
+
+    def test_ids_of_the_sign_in(self):
+        uuid = "01234567-89ab-cdef-0123-456789ABCDEF"
+        for secret in ("fdrl_01AbC-d_9", "svac_01AbC", "wrkspc_01AbC", "fdis_01AbC", uuid, uuid.lower()):
+            for text, left in ((secret, "[removed]"), (f"rule '{secret}', x", "rule '[removed]', x")):
+                self.assertEqual(findings.clean(text, 500), left)
+                self.assertEqual(findings.log_text(text), left)
+        self.assertEqual(findings.clean("rusvac 1234-5678 01234567-89ab", 500), "rusvac 1234-5678 01234567-89ab")
+
+    def test_no_cut_leaves_a_part_of_an_id(self):
+        # Wherever the ID stands: at the length that is shown, and at the longer
+        # one that is read, behind texts that shrink.
+        long = "eyJ" + "a" * 270 + ".b.c "
+        for secret in ("fdrl_01QQQQQQQQQQQQQQQQQQQQ", "QQQQQQQQ".replace("Q", "7") + "-7777-7777-7777-" + "7" * 12):
+            for start in range(270, 301):
+                self.assertNotRegex(findings.log_text("x" * (start - 1) + " " + secret), "Q|7|fdrl")
+            for start in range(0, 60):
+                text = long * 4 + "x " * 20 + "z" * start + " " + secret + " more" * 99
+                self.assertNotRegex(findings.log_text(text), "Q|7|fdrl", start)
 
     def test_length_and_wrong_types(self):
         self.assertLess(len(findings.clean("x" * 10_000_000, 100)), 120)
@@ -1016,6 +1563,13 @@ class Build(unittest.TestCase):
         body = built(finding(severity="low", title="L"), finding(severity="high", title="H"))[1]["body"]
         self.assertLess(body.index("High: H"), body.index("Low: L"))
 
+    def test_no_id_in_a_posted_review(self):
+        secret = "fdrl_01AbC 01234567-89ab-cdef-0123-456789abcdef"
+        found = finding(title=secret, detail=secret, file=secret, line=99)
+        for text in findings.build({"summary": secret, "findings": [found]}, DIFF, HEAD):
+            self.assertNotRegex(text, "fdrl|0123")
+            self.assertEqual(text.count("[removed] [removed]"), 4)
+
     def test_far_too_long(self):
         for char in ("x", "@", "\U0001f600"):
             many = [finding(title=char * 9999, detail=char * 99999) for _ in range(500)]
@@ -1045,13 +1599,13 @@ class Run(unittest.TestCase):
         }
         return {**base, **changes}
 
-    def run_script(self, *events, code="0", diff=DIFF):
+    def run_script(self, *events, code="0", diff=DIFF, errors="::error::boom\nmore"):
         with tempfile.TemporaryDirectory() as folder:
             folder = pathlib.Path(folder)
             lines = ["not json"] + [json.dumps(event) for event in events]
             (folder / "events").write_text("\n".join(lines), encoding="utf-8")
             (folder / "diff").write_text(diff, encoding="utf-8")
-            (folder / "errors").write_text("::error::boom\nmore", encoding="utf-8")
+            (folder / "errors").write_text(errors, encoding="utf-8")
             names = {"GITHUB_OUTPUT": str(folder / "out"), "GITHUB_STEP_SUMMARY": str(folder / "sum")}
             printed = io.StringIO()
             with mock.patch.dict(os.environ, names), contextlib.redirect_stdout(printed):
@@ -1123,6 +1677,14 @@ class Run(unittest.TestCase):
             self.assertNotRegex(printed, r"::error")
             self.assertIn(f"::warning::{findings.REASONS[why]}\n", printed)
         self.assertEqual(self.run_script(code="")[0]["why"], "error")
+        self.assertIn("the spending limit for one review", findings.REASONS["error"])
+
+    def test_no_secret_in_what_a_failed_run_said(self):
+        secret = "fdrl_01AbC\neyJhbGci" + "OiJSUzI1NiJ9.eyJh" + "IjoxfQ.sig\n01234567-89ab-cdef-0123-456789abcdef"
+        for said in ({"result": secret}, {"result": "", "errors": [secret]}):
+            _, printed = self.run_script(self.INIT, self.result(is_error=True, **said), code="1", errors=secret)
+            self.assertNotRegex(printed, "fdrl|eyJ|0123")
+            self.assertEqual(printed.count("[removed]"), 6)
 
     def test_tools_that_were_not_asked_for_are_named(self):
         init = {**self.INIT, "tools": ["Read", "Bash"]}

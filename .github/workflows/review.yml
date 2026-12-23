@@ -4,12 +4,13 @@ name: Review
 #
 # What it does, one job after the other:
 # 1. "Claude review" gives the diff of the pull request to Claude (Sonnet 5.6,
-#    through a Claude subscription: the secret CLAUDE_CODE_OAUTH_TOKEN) and takes
+#    over the Claude API or a Claude subscription, see "Signing in") and takes
 #    the findings back as data. The model can read the diff and the files of the
 #    repository as they are in the newest commit of the pull request (without
 #    links and ignore files), and nothing else: it has no tool that runs a
-#    command, writes a file or reaches the network, no GitHub token is in its
-#    step, and the job may only read.
+#    command, writes a file or reaches the network. The job may read the
+#    repository and ask GitHub for an identity token, and nothing more. What it
+#    asks GitHub with is taken away from the program that runs the model.
 # 2. "Post the review" sends the findings to the pull request. No model runs in
 #    it. A script has cleaned the text and marked it with the full commit id.
 # 3. "Automated review present" passes only when GitHub shows a finished review
@@ -29,6 +30,55 @@ name: Review
 # into a draft starts no run: the last result stays until the next run (a push,
 # reopening, or marking it ready again).
 #
+# Signing in. There are two ways, and the first that is set up is used:
+# 1. Workload identity federation, paid from the Console credits. No key is
+#    stored. GitHub gives the job an identity token that lives about 5 minutes,
+#    and Claude Code exchanges it for an access token that lives about 10.
+#    - Three secrets hold the IDs: ANTHROPIC_FEDERATION_RULE_ID,
+#      ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_SERVICE_ACCOUNT_ID. A fourth,
+#      ANTHROPIC_WORKSPACE_ID, is needed only when the rule covers more than one
+#      workspace. They are no credentials. They are secrets so that the public log
+#      masks them.
+#    - The rule in the Claude Console (Workload identity, rule
+#      "deskhawk-pr-review") accepts tokens of the issuer
+#      https://token.actions.githubusercontent.com with the audience
+#      https://api.anthropic.com and these claims: event_name is pull_request; the
+#      repository, by name and by id; its owner, by name and by id; and actor_id,
+#      the account that started the run, is the owner's. It has no subject
+#      pattern, because the form of the subject depends on when a repository was
+#      made: GitHub's docs say that it carries ids for repositories made after
+#      15 July 2026.
+#    - So a new run that another account or an app starts is refused by the rule,
+#      and the summary says that the sign-in was refused. To let somebody else's
+#      runs ask Claude, change the rule in the Console; nothing here needs to
+#      change.
+#    - What actor_id does not stop:
+#      (a) A re-run. GitHub's docs say that a re-run uses the privileges of the
+#          account that started the first run. So the rule should accept a run of
+#          the owner that another account with write access re-runs, and Claude is
+#          asked and paid again. That actor_id in the identity token stays the
+#          same is an inference from those docs, not a sentence in them.
+#      (b) A branch of this repository that somebody else changed. Its pull
+#          request runs its own copy of this file, or a workflow of its own. When
+#          the owner causes an event on that pull request (reopening it, updating
+#          its branch, marking it ready, a push, or any other event its files wait
+#          for, such as a label), the owner is the actor, the rule accepts the
+#          run, and the code of that branch can use the access as it likes.
+#      So, as the owner, look at the changes under .github/ before you do anything
+#      to a pull request whose branch somebody else changed: reopening, updating
+#      and marking ready, and also closing, labelling and assigning.
+#    - The authentication history in the Console, under Workload identity, lists
+#      most tries, with the reason of a refusal. A try that ends with status 400
+#      is not in it. A 401 that is not in it usually means that the rule ID was not
+#      recognised.
+#    - An identity token can be exchanged only once, so a loop puts a new one into
+#      the file every 20 seconds while the review runs.
+# 2. The secret CLAUDE_CODE_OAUTH_TOKEN, the token of a Claude subscription.
+# Someone who can push a branch to this repository can change this file there. With
+# a subscription token set, that is enough to reach the token. With federation it
+# can spend the organization's credits in the ways (a) and (b). Give write access
+# only to people who may do that.
+#
 # What it cannot see:
 # - A pull request with a merge conflict starts no run. Nor does a fork of a
 #   first-time contributor until a maintainer approves the run. Job 3 then says
@@ -41,6 +91,11 @@ name: Review
 #   any, look for the app's review yourself.
 # - Claude is not asked when the diff is larger than MAX_DIFF_BYTES. It then
 #   would not fit into one reading, and an app has to review the pull request.
+# - A review ends without a result when its cost reaches MAX_REVIEW_USD, and an app
+#   has to review the pull request. Claude Code estimates the cost itself and stops
+#   after the answer that reaches the limit, so the bill can be higher by the cost
+#   of that one answer: a dollar or more for a very large diff. The limit is for
+#   one review: it does not limit how many there are.
 # - Files that git takes for binary are only named in the diff. The attributes
 #   that decide this come from the base branch, not from the pull request, but a
 #   NUL byte in a source file has the same effect. The posted review names the
@@ -48,7 +103,8 @@ name: Review
 #   at those that should be text, and at the list of changed files when it says
 #   that there are more.
 # - Every push, reopening and "Re-run all jobs" asks Claude again, uses the
-#   subscription again and posts another review, also for a commit that has one.
+#   credits or the subscription again and posts another review, also for a commit
+#   that has one.
 #   Re-running only job 3 just looks again.
 # - Re-running an older run cancels the Claude job of the newest commit, because
 #   both are in one group. Re-run only the newest run of a pull request.
@@ -73,21 +129,30 @@ name: Review
 #   filters or size limits, and a pull request from a branch of this repository
 #   can change those in its own .coderabbit.yaml. With its check runs turned off
 #   there, job 3 finds nothing and fails although a review exists.
-# - Someone who can push a branch to this repository can change this file and
-#   reach the secret. Give write access only to people who may have it.
 #
-# To look at in the first real runs, in the log of the step "Result":
-# - The token counts of a large pull request, and that the conversation was
-#   summarised 0 times. If it was summarised, MAX_DIFF_BYTES is too high.
+# To look at in the first real runs:
+# - Step "Check the sign-in": the line with the status and the lifetime. It should
+#   say 200 and a little under 600 seconds.
+# - Step "Review": the line "Identity token", with 0 failed renewals or few.
+# - Step "Review": the names of the files that Claude Code keeps in its folders.
+#   They help to find whether it writes its access token to the disk, and where. Then take
+#   the lines that print them out again.
+# - The cost of one review, in the Console, next to MAX_REVIEW_USD. When large pull
+#   requests end at the limit, raise it or lower MAX_DIFF_BYTES.
+# - A review that takes longer than ten minutes ends well. Only then has Claude
+#   Code exchanged a second identity token, which its docs do not describe.
+# - Step "Result": the token counts of a large pull request, and that the
+#   conversation was summarised 0 times. If it was summarised, MAX_DIFF_BYTES is
+#   too high.
 #
 # Moving on to a newer Claude Code: change CLAUDE_VERSION and CLAUDE_SHA256
 # together. The checksum is platforms.linux-x64.checksum in
 # https://downloads.claude.ai/claude-code-releases/VERSION/manifest.json; check
 # the signature of that file first, as https://code.claude.com/docs/en/setup
 # says under "Binary integrity and code signing". Sonnet 5.6 needs 2.1.354 or
-# later. Also check that `claude -p` still reads CLAUDE_CODE_OAUTH_TOKEN: `--bare`
-# does not, and it is to become the default for `-p`, as
-# https://code.claude.com/docs/en/headless says.
+# later. Also check that `claude -p` still reads the federation variables and
+# CLAUDE_CODE_OAUTH_TOKEN: `--bare` reads neither, and it is to become the default
+# for `-p`, as https://code.claude.com/docs/en/headless says.
 
 on:
   pull_request:
@@ -109,6 +174,9 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
+      # Lets the job ask GitHub for an identity token. It gives no right to write
+      # anything on GitHub.
+      id-token: write
     env:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     outputs:
@@ -116,17 +184,37 @@ jobs:
       review: ${{ steps.result.outputs.review }}
       plain: ${{ steps.result.outputs.plain }}
     steps:
+      # Only whether a secret is there is looked at here, never what it says.
       - name: Can Claude be asked
         id: gate
         env:
+          HAS_RULE: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID != '' }}
+          HAS_ORGANIZATION: ${{ secrets.ANTHROPIC_ORGANIZATION_ID != '' }}
+          HAS_ACCOUNT: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID != '' }}
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
+          auth=none
+          missing=()
           if [ "$SAME_REPO" != "true" ]; then why=fork
-          elif [ "$HAS_TOKEN" != "true" ]; then why=no-token
-          else why=ok
+          else
+            [ "$HAS_RULE" = "true" ] || missing+=(ANTHROPIC_FEDERATION_RULE_ID)
+            [ "$HAS_ORGANIZATION" = "true" ] || missing+=(ANTHROPIC_ORGANIZATION_ID)
+            [ "$HAS_ACCOUNT" = "true" ] || missing+=(ANTHROPIC_SERVICE_ACCOUNT_ID)
+            if [ "${#missing[@]}" -eq 0 ]; then why=ok auth=federation
+            elif [ "$HAS_TOKEN" = "true" ]; then why=ok auth=token
+            elif [ "${#missing[@]}" -lt 3 ]; then why=incomplete
+            else why=no-token
+            fi
           fi
           echo "why=$why" >> "$GITHUB_OUTPUT"
+          echo "auth=$auth" >> "$GITHUB_OUTPUT"
+          echo "Way to sign in: $auth"
+          if [ "${#missing[@]}" -gt 0 ] && [ "${#missing[@]}" -lt 3 ]; then
+            line="The setup of workload identity federation is incomplete. Missing secrets: ${missing[*]}."
+            printf '%s\n\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::$line"
+          fi
 
       # From here to the last step, a failure must not end the job: the last step
       # records it, and the third job looks for a review by an app.
@@ -196,23 +284,110 @@ jobs:
           echo "$CLAUDE_SHA256  $RUNNER_TEMP/claude" | sha256sum --check --strict -
           chmod +x "$RUNNER_TEMP/claude"
 
-      # The only step that sees the subscription token. The options, in order:
-      # one model, for helpers and background calls too, and no switch to another
-      # one; only the three tools that read, so also none that starts a helper;
+      # One exchange by hand, so that a refused sign-in is called that and no review
+      # is started. Only the status and the lifetime come out of the pipe: the
+      # access token is in no variable, no file and no line of the log, and Claude
+      # Code makes its own exchange later. Every try takes a new identity token,
+      # because one can be exchanged only once. Secrets reach curl on standard
+      # input, because other processes can read its arguments.
+      - name: Check the sign-in
+        id: signin
+        if: steps.install.outcome == 'success' && steps.gate.outputs.auth == 'federation'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+        run: |
+          fetch_identity() {
+            identity="$(printf 'Authorization: Bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+              curl -sS --proto '=https' --max-time 15 -H @- \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" |
+              jq -r '.value // empty' 2> /dev/null)" || return 1
+            [[ "$identity" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]
+          }
+          for pause in 0 5 10; do
+            sleep "$pause"
+            status=000 life=none
+            if ! fetch_identity; then why=no-identity; continue; fi
+            answer="$(printf '%s' "$identity" |
+              jq -R '{
+                grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                assertion: .,
+                federation_rule_id: env.ANTHROPIC_FEDERATION_RULE_ID,
+                organization_id: env.ANTHROPIC_ORGANIZATION_ID,
+                service_account_id: env.ANTHROPIC_SERVICE_ACCOUNT_ID
+              } + (if (env.ANTHROPIC_WORKSPACE_ID // "") == "" then {}
+                else {workspace_id: env.ANTHROPIC_WORKSPACE_ID} end)' |
+              curl -sS --proto '=https' --max-time 20 -H 'Content-Type: application/json' \
+                --data-binary @- -w '\n%{http_code}' https://api.anthropic.com/v1/oauth/token |
+              jq -Rrs 'split("\n") | .[-1] + " " + ((.[:-1] | join("\n") | fromjson
+                | .expires_in | numbers | floor | tostring)? // "none")' 2> /dev/null)" || answer=""
+            if [[ "$answer" =~ ^([0-9]{3})\ ([0-9]+|none)$ ]]; then
+              status="${BASH_REMATCH[1]}" life="${BASH_REMATCH[2]}"
+            fi
+            echo "Sign-in check: status $status, lifetime in seconds: $life"
+            case "$status" in
+              200) if [ "$life" != "none" ]; then exit 0; fi; why=sign-in-unreachable ;;
+              400 | 401 | 403) why=sign-in-refused; break ;;
+              *) why=sign-in-unreachable ;;
+            esac
+          done
+          case "$why" in
+            sign-in-refused)
+              line="The sign-in to the Claude API was refused with status $status. The rule in the Claude Console accepts only runs that the account of the repository owner started. The reason is usually in the authentication history in the Console, under Workload identity. When this try is not listed there, the rule ID in the secrets is probably wrong."
+              if [ "$status" = "400" ]; then
+                line="The sign-in to the Claude API was refused with status 400: probably one of the IDs in the secrets has the wrong form. The authentication history in the Claude Console does not list this."
+              fi ;;
+            no-identity) line="GitHub gave this job no identity token, so the sign-in to the Claude API was not tried." ;;
+            *) line="The Claude API gave no usable answer to the sign-in (status $status, 000 is no answer at all). It was not refused." ;;
+          esac
+          echo "why=$why" >> "$GITHUB_OUTPUT"
+          printf '%s\n\n' "$line" >> "$GITHUB_STEP_SUMMARY"
+          echo "$line"
+          exit 1
+
+      # The only step that sees the subscription token, and the one that keeps the
+      # identity token for Claude Code. Claude Code gets exactly one way to sign in.
+      # The variables of the other way are unset and not blank, because a blank one
+      # can still take its place. What the job asks GitHub with is unset too: with it
+      # the model could get identity tokens of its own.
+      # The shell and its loop still have these values, and any process of this user
+      # can read them under /proc. So the lock on /proc and the limit to the working
+      # directory protect more than the subscription token now. The identity token
+      # is in $RUNNER_TEMP/id, outside the working directory, with a lock of its own.
+      # Whether Claude Code writes its access token to the disk is not documented. So
+      # its own folder and the one of Anthropic's SDKs have a lock too.
+      # The program runs in the background and the shell waits for it, because a
+      # shell acts on a signal only then. The loop has its own process group (set -m),
+      # so that it ends together with its curl or sleep. It writes nothing to the log.
+      # It also ends, and removes the folder, when the shell was killed.
+      # The options, in order: one model, for helpers and background calls too, and
+      # no switch to another one; only the three tools that read, so also none that starts a helper;
       # every call that would need an approval is refused; reads stay inside the
-      # working directory, with a second lock on /proc, where the token could be
-      # read; no settings, hooks, skills, instructions or servers from the reviewed
-      # files, and an @path in the diff attaches nothing; the answer has to follow
-      # the schema. The session itself goes to a file and not to the public log.
+      # working directory, with a second lock on /proc and the three folders where
+      # a token could be read; no settings, hooks, skills, instructions or servers
+      # from the reviewed files, and an @path in the diff attaches nothing; the
+      # answer has to follow the schema. The session itself goes to a file and not to the public log.
       # AUTO_COMPACT_WINDOW: without it the program sums up the conversation near
       # 400,000 tokens, and a large diff could be shortened before it is reviewed.
+      # MAX_REVIEW_USD: the most that one review may cost, in US dollars. Claude Code
+      # stops when its own estimate reaches it, so the real cost can pass it by the
+      # cost of one answer. The owner may change the number.
       - name: Review
         id: review
-        if: steps.install.outcome == 'success'
+        if: steps.install.outcome == 'success' && (steps.signin.outcome == 'success' || steps.gate.outputs.auth == 'token')
         continue-on-error: true
         timeout-minutes: 25
         env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          AUTH: ${{ steps.gate.outputs.auth }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.gate.outputs.auth == 'token' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           CLAUDE_CODE_SUBAGENT_MODEL: claude-sonnet-5-6
           CLAUDE_CODE_SUBAGENT_MODEL_FORCE: "1"
           ANTHROPIC_DEFAULT_HAIKU_MODEL: claude-sonnet-5-6
@@ -220,16 +395,78 @@ jobs:
           CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1"
           CLAUDE_CODE_AUTO_COMPACT_WINDOW: "1000000"
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          MAX_REVIEW_USD: "5"
         run: |
           export CLAUDE_CONFIG_DIR="$RUNNER_TEMP/claude-config"
           mkdir -p "$CLAUDE_CONFIG_DIR"
+          id="$RUNNER_TEMP/id"
+          loop=""
+          claude=""
+          fetch_identity() {
+            identity="$(printf 'Authorization: Bearer %s' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
+              curl -sS --proto '=https' --max-time 15 -H @- \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" |
+              jq -r '.value // empty' 2> /dev/null)" || return 1
+            [[ "$identity" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]
+          }
+          renew() {
+            fetch_identity && printf '%s' "$identity" > "$id/next" && mv -f "$id/next" "$id/token"
+          }
+          keep_fresh() {
+            while sleep 20 && kill -0 "$$"; do
+              if renew; then echo >> "$id/renewed"; else echo >> "$id/failed"; fi
+            done
+            rm -rf "$id"
+          }
+          finish() {
+            if [ -n "$loop" ]; then
+              kill -- "-$loop" 2> /dev/null || true
+              wait "$loop" 2> /dev/null || true
+              echo "Identity token: renewed $(wc -l < "$id/renewed") times, failed $(wc -l < "$id/failed") times"
+            fi
+            rm -rf "$id"
+            if [ -n "$claude" ]; then kill "$claude" 2> /dev/null || true; fi
+          }
+          trap finish EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          hide=(-u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_PROFILE -u ANTHROPIC_IDENTITY_TOKEN)
+          hide+=(-u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL)
+          case "$AUTH" in
+            federation)
+              hide+=(-u CLAUDE_CODE_OAUTH_TOKEN)
+              if [ -z "$ANTHROPIC_WORKSPACE_ID" ]; then hide+=(-u ANTHROPIC_WORKSPACE_ID); fi
+              umask 077
+              mkdir "$id"
+              touch "$id/renewed" "$id/failed"
+              for pause in 0 5 10; do
+                sleep "$pause"
+                if renew; then break; fi
+              done
+              if [ ! -s "$id/token" ]; then
+                echo "why=no-identity" >> "$GITHUB_OUTPUT"
+                echo "GitHub gave this step no identity token, so the review was not started."
+                exit 1
+              fi
+              export ANTHROPIC_IDENTITY_TOKEN_FILE="$id/token"
+              set -m
+              keep_fresh < /dev/null > /dev/null 2>&1 &
+              loop=$!
+              set +m
+              ;;
+            token)
+              hide+=(-u ANTHROPIC_FEDERATION_RULE_ID -u ANTHROPIC_ORGANIZATION_ID -u ANTHROPIC_SERVICE_ACCOUNT_ID)
+              hide+=(-u ANTHROPIC_WORKSPACE_ID -u ANTHROPIC_IDENTITY_TOKEN_FILE)
+              ;;
+            *) exit 1 ;;
+          esac
           cd "$RUNNER_TEMP/work"
           code=0
-          timeout --kill-after=30s 22m "$RUNNER_TEMP/claude" \
+          env "${hide[@]}" timeout --kill-after=30s 22m "$RUNNER_TEMP/claude" \
             -p "$(cat "$RUNNER_TEMP/tools/review_prompt.md")" \
             --model claude-sonnet-5-6 \
             --effort high \
-            --settings '{"switchModelsOnFlag": false, "permissions": {"deny": ["Read(//proc/**)"]}}' \
+            --settings '{"switchModelsOnFlag": false, "permissions": {"deny": ["Read(//proc/**)", "Read(/'"$id"'/**)", "Read(/'"$CLAUDE_CONFIG_DIR"'/**)", "Read(~/.config/anthropic/**)"]}}' \
             --tools "Read,Grep,Glob" \
             --disallowedTools "mcp__*" \
             --permission-mode dontAsk \
@@ -237,13 +474,25 @@ jobs:
             --safe-mode \
             --strict-mcp-config \
             --max-turns 60 \
+            --max-budget-usd "$MAX_REVIEW_USD" \
             --no-session-persistence \
             --output-format stream-json --verbose \
             --json-schema "$(cat "$RUNNER_TEMP/tools/review_schema.json")" \
             < "$RUNNER_TEMP/change.diff" \
-            > "$RUNNER_TEMP/events.jsonl" 2> "$RUNNER_TEMP/errors.txt" || code=$?
+            > "$RUNNER_TEMP/events.jsonl" 2> "$RUNNER_TEMP/errors.txt" &
+          claude=$!
+          wait "$claude" || code=$?
+          claude=""
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "Claude Code ended with exit code $code"
+          # Only for the first real runs, to be taken out again: where does Claude Code
+          # keep its access token? Names of files only, never what is in them. UUIDs,
+          # the IDs of the sign-in and keys of Anthropic in a name are left out. Only
+          # 40 names are printed, so the last line says how many files there are.
+          echo "Files in the folders of Claude Code, at most 40 names:"
+          find "$HOME/.config/anthropic" "$CLAUDE_CONFIG_DIR" -maxdepth 3 -type f -print 2> /dev/null |
+            LC_ALL=C tr -c 'A-Za-z0-9._/\n-' '?' |
+            sed -nE 's/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/ID/g; s/(fdrl|svac|wrkspc|fdis)_[A-Za-z0-9_-]+|sk-ant-[A-Za-z0-9_-]+/ID/g; 1,40p; $='
           exit "$code"
 
       - name: Result
@@ -255,12 +504,24 @@ jobs:
           PREPARE: ${{ steps.prepare.outcome }}
           PREPARE_WHY: ${{ steps.prepare.outputs.why }}
           INSTALL: ${{ steps.install.outcome }}
+          AUTH: ${{ steps.gate.outputs.auth }}
+          SIGNIN: ${{ steps.signin.outcome }}
+          SIGNIN_WHY: ${{ steps.signin.outputs.why }}
+          REVIEW_WHY: ${{ steps.review.outputs.why }}
           CODE: ${{ steps.review.outputs.code }}
         run: |
           if [ "$GATE" != "ok" ]; then why="${GATE:-setup}"
           elif [ "$PREPARE" != "success" ]; then why="${PREPARE_WHY:-setup}"
           elif [ "$INSTALL" != "success" ]; then why=install
+          elif [ "$AUTH" = "federation" ] && [ "$SIGNIN" != "success" ]; then why="${SIGNIN_WHY:-sign-in-unreachable}"
+          elif [ -n "$REVIEW_WHY" ]; then why="$REVIEW_WHY"
           else
+            case "$AUTH" in
+              federation) way="workload identity federation (Console credits)" ;;
+              *) way="the subscription token" ;;
+            esac
+            echo "Way to sign in: $way"
+            printf '%s\n\n' "Way to sign in to Claude: $way." >> "$GITHUB_STEP_SUMMARY"
             exec python3 -I "$RUNNER_TEMP/tools/review_findings.py" \
               --events "$RUNNER_TEMP/events.jsonl" --errors "$RUNNER_TEMP/errors.txt" \
               --diff "$RUNNER_TEMP/change.diff" --head "$HEAD_SHA" --exit-code "${CODE:-124}"
@@ -269,7 +530,7 @@ jobs:
           line="Claude did not review this commit (reason: $why). The job 'Automated review present' looks for a review by an app."
           echo "$line" >> "$GITHUB_STEP_SUMMARY"
           case "$why" in
-            no-token | setup | install) echo "::warning::$line" ;;
+            no-token | incomplete | setup | install | no-identity | sign-in-refused | sign-in-unreachable) echo "::warning::$line" ;;
             *) echo "$line" ;;
           esac
 
