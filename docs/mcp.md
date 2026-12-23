@@ -11,7 +11,7 @@ Last updated: 2026-12-23.
 
 **Not in the 0.1.6 download,** which answers `this build has no MCP door`. To use it now, [build from source](install.md#any-system-with-cargo), then run `deskhawk serve --shutdown` once.
 
-**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-23, in a build from source. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. **What is not:** any real MCP app, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
+**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-23, in a build from source. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. The official MCP client for Python has talked to it too, on Linux only and with the same fake desktop: see [the check with the official client](#has-it-been-checked-with-an-official-mcp-client). **What is not:** the official client on Windows, macOS or a real desktop, and any real MCP app, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
 
 ## Should I use MCP or the command line?
 
@@ -92,7 +92,7 @@ If the app cannot find `deskhawk`, use the full path. With the install script on
 - When the `limit` tool asks you, the app can give up waiting before you answer. The box stays open, and your answer still counts. With `clipboard` nothing is read for an app that has left by then.
 - An app installed as a Windows package can have its own copy of your data folders. `deskhawk status` and the `status` tool name the real ones. So a stop or an app limit saved by an engine started inside such an app may be unknown to one started outside it, and the other way round; see "A DeskHawk started from inside a store-packaged app" in the [safety model](safety.md#what-deskhawk-does-not-protect-against).
 - Cancelling in the app does not end an `act` that has begun; the stop key or the `stop` tool does. An `act`, `limit` or `clipboard` that still waits for its turn when the app closes the connection is not run. You are not asked for an app that has left, or has cancelled its request, before the box opens.
-- At most 64 requests, of 4 MiB together, can wait behind a running call, and 16 subscriptions can be open. More are answered with an error; a stop still gets through, as long as the app reads its replies. One request can be 4 MiB long.
+- At most 64 requests, of 4 MiB together, can wait behind a running call, and 16 subscriptions can be open. More are answered with an error; a stop still gets through, as long as the app reads its replies. One request can be 4 MiB long. A longer one is not run, and is answered with an error too.
 - `DESKHAWK_MCP_STRUCTURED=1` adds the reply's data as JSON next to the text. It is off because it makes replies about three times as long.
 
 ### Claude Desktop
@@ -163,6 +163,24 @@ In the Cline panel choose the **MCP Servers** icon, then **Configure**, then **C
 ```
 
 Leave `autoApprove` empty, so that Cline asks you before each call.
+
+## Has it been checked with an official MCP client?
+
+Yes, on 2026-12-23, on one system: Ubuntu 24.04 (x86-64), in a debug build from source, against the built-in fake desktop. The client was the MCP Python SDK, version 2.4.1 of the package `mcp`. The script is [mcp_conformance.py](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py). It is run by hand, and all its 200 checks passed. It reaches the server in two ways: by itself, and in front of an engine host as an app does.
+
+**What passed:**
+
+- The client connected with the protocol revisions 2025-11-25 and 2026-07-28, read the instructions and listed the eleven tools. The older 2025-06-18 was checked with a handshake only.
+- Every tool was called with input that is right and input that is wrong. `clipboard` was refused each time, because nobody can be asked on the fake desktop. No tool declares an output schema, so there was none to check a reply against.
+- An unknown tool, a call before the handshake, broken lines, and a request of more than 4 MiB each got the error that the protocol asks for.
+- A `wait` of 45 seconds was cancelled, and the next call was answered within 5 seconds. When the input closed during a `wait`, the server ended with exit code 0.
+- 40 calls at once each got their own answer. 60 tool lists at once, about 490 KB, arrived whole. `see` with every control was called too, but the fake desktop has so few that its reply was 1,006 bytes.
+
+The command line mode of the MCP Inspector, version 2.20.0, also listed the tools and called six of them on the same system.
+
+The check found five places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are not integers, tool arguments that are not an object, and errors that did not say which request they were for. They are fixed. The fixes have been tested on Linux only.
+
+**Still untested:** a real desktop behind the official client, the official client on Windows and macOS, a large `see` reply through it, and every real MCP app.
 
 ## Tell us how it went
 

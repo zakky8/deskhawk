@@ -139,6 +139,8 @@ The `see` times are medians for calls in quick succession, most of them answered
 
 `deskhawk mcp` is not in the 0.1.6 download. It has eleven tools. On 2026-12-23 its automatic tests passed on Windows 11, all against a built-in fake desktop: 20 that talk to the program over standard input and output, 3 that connect it to a running engine host, and unit tests of the stop, the app limit, the question box, the 32-step limit and the caller's name. It answers the protocol revisions 2025-06-18, 2025-11-25 and 2026-07-28. No real MCP app has used it yet, and the settings in [the MCP page](mcp.md) come from each app's documentation.
 
+On 2026-12-23 the official MCP client for Python (the package `mcp`, version 2.4.1) was run against a debug build from source on Ubuntu 24.04, with the same fake desktop. It called every tool with right and with wrong input, over the revisions 2025-11-25 and 2026-07-28, with the server by itself and in front of an engine host. All 200 checks of [the script](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py) passed, after five faults that it found were fixed. Those fixes have been tested on Linux only. The official client has not been run on Windows, on macOS or against a real desktop. What was checked is listed on [the MCP page](mcp.md#has-it-been-checked-with-an-official-mcp-client).
+
 ## Safety checks
 
 Each safety control and what has tested it. The full safety model and its table of checks are in [safety.md](safety.md).
