@@ -5,13 +5,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use deskhawk_core::{Error, Rect, Result, WindowInfo};
+use deskhawk_core::{Error, Program, Rect, Result, WindowInfo};
+use deskhawk_scene::paste::pretend::{plain, Pretend};
+use deskhawk_scene::paste::{Clipboard, Lent};
 use deskhawk_scene::scene::RawNode;
 
 use crate::guard::{Guard, TapEvent, Watch};
-use crate::keycodes::MacKey;
+use crate::keycodes::{parse_chord, MacKey};
 use crate::open::OpenTarget;
-use crate::plan::{self, InputEvent};
+use crate::plan::{self, chord_plan, InputEvent};
 use crate::sys::{EventSink, Handle, PatternOp, Permissions, ReadOut, Shot, Sys};
 
 pub(crate) struct FakeState {
@@ -67,6 +69,8 @@ pub(crate) struct FakeState {
     pub covered: Option<bool>,
     /// What the app says about every window holding the keys.
     pub key_window: Option<bool>,
+    /// The window that the app gives the keys to, whatever is in front.
+    pub keys_to: Option<u64>,
     /// A window that comes up while the app is asked that, and how many
     /// times from now it is asked until then.
     pub up_at_keys: Option<(usize, WindowInfo, Vec<RawNode>)>,
@@ -82,7 +86,16 @@ pub(crate) struct FakeState {
     /// A capture of one window alone gets a picture of no pixels.
     pub window_empty: bool,
     pub shut: bool,
+    /// The paste keys do nothing, as in a field that is read only.
+    pub paste_ignored: bool,
+    /// No field gives its text.
+    pub text_hidden: bool,
+    /// Happens as soon as a text is on the clipboard.
+    pub at_lend: Option<AtLend>,
+    pub programs: Vec<Program>,
 }
+
+pub(crate) type AtLend = Box<dyn FnOnce(&FakeSys) + Send>;
 
 /// What can happen while a step has a key or a button down.
 pub(crate) enum Then {
@@ -102,6 +115,7 @@ pub(crate) enum Then {
 
 pub(crate) struct FakeSys {
     pub state: Mutex<FakeState>,
+    pub clipboard: Pretend,
 }
 
 struct FakeHandle {
@@ -210,6 +224,7 @@ impl FakeSys {
                 up_at_place: None,
                 covered: None,
                 key_window: None,
+                keys_to: None,
                 up_at_keys: None,
                 up_at_hit: None,
                 screen_captures: 0,
@@ -217,7 +232,12 @@ impl FakeSys {
                 window_null: false,
                 window_empty: false,
                 shut: false,
+                paste_ignored: false,
+                text_hidden: false,
+                at_lend: None,
+                programs: Vec::new(),
             }),
+            clipboard: Pretend::with(plain("what the person copied")),
         })
     }
 
@@ -282,6 +302,17 @@ impl FakeState {
                     .find(|n| n.runtime_id.first() == Some(&handle.key))
             })
             .ok_or_else(|| Error::stale("the element is gone"))
+    }
+
+    /// The element that has the focus in the window that has the keys.
+    fn focused(&self) -> Option<FakeHandle> {
+        let front = self.windows.iter().find(|w| w.focused)?.id;
+        let window = self.keys_to.unwrap_or(front);
+        let node = self.trees.get(&window)?.iter().find(|n| n.focused)?;
+        Some(FakeHandle {
+            window,
+            key: *node.runtime_id.first()?,
+        })
     }
 }
 
@@ -396,14 +427,14 @@ impl Sys for FakeSys {
         s.covered
     }
 
-    fn key_window(&self, _info: &WindowInfo) -> Option<bool> {
+    fn key_window(&self, info: &WindowInfo) -> Option<bool> {
         let mut s = self.lock();
         match s.up_at_keys.take() {
             Some((1, info, tree)) => s.add_window(info, tree),
             Some((n, info, tree)) => s.up_at_keys = Some((n - 1, info, tree)),
             None => {}
         }
-        s.key_window
+        s.keys_to.map(|id| id == info.id).or(s.key_window)
     }
 
     fn current_rect(&self, handle: &Handle) -> Result<Rect> {
@@ -464,6 +495,14 @@ impl Sys for FakeSys {
         }
         s.sent.extend_from_slice(events);
         s.sends += 1;
+        let paste = parse_chord("cmd+v").map(|keys| chord_plan(&keys));
+        if paste.is_ok_and(|keys| keys == events) && !s.paste_ignored {
+            if let Some(field) = s.focused() {
+                let taken = self.clipboard.now().text;
+                let value = &mut s.node_mut(&field)?.value;
+                value.get_or_insert_with(String::new).push_str(&taken);
+            }
+        }
         if s.after_sends.as_ref().is_some_and(|(n, _)| *n == s.sends) {
             match s.after_sends.take() {
                 Some((_, Then::Person(event))) => {
@@ -586,5 +625,69 @@ impl Sys for FakeSys {
 
     fn shutdown(&self) {
         self.lock().shut = true;
+    }
+
+    fn focused(&self) -> Option<Handle> {
+        self.lock().focused().map(|field| Arc::new(field) as Handle)
+    }
+
+    fn holds_focus(&self, handle: &Handle) -> bool {
+        let s = self.lock();
+        let (Ok(field), Some(focus)) = (fake(handle), s.focused()) else {
+            return false;
+        };
+        let tree = &s.trees[&focus.window];
+        let at = |key| tree.iter().position(|n| n.runtime_id.first() == Some(&key));
+        let (Some(from), Some(to)) = (at(field.key), at(focus.key)) else {
+            return false;
+        };
+        // The parts of an element follow it, and are deeper.
+        let part = |n: &RawNode| n.depth > tree[from].depth;
+        field.window == focus.window && from <= to && tree[from + 1..=to].iter().all(part)
+    }
+
+    fn field_text(&self, handle: &Handle) -> Option<String> {
+        let h = fake(handle).ok()?;
+        let mut s = self.lock();
+        if s.text_hidden {
+            return None;
+        }
+        let node = s.node_mut(h).ok()?;
+        if node.password {
+            return None;
+        }
+        Some(node.value.clone().unwrap_or_default())
+    }
+
+    fn answers(&self, _pid: u32) -> bool {
+        true
+    }
+
+    fn clipboard(&self) -> &dyn Clipboard {
+        self
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        Ok(self.clipboard.count())
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        assert_eq!(mark, self.clipboard.count());
+        Ok(self.clipboard.now().text)
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        Ok(self.lock().programs.clone())
+    }
+}
+
+impl Clipboard for FakeSys {
+    fn lend(&self, text: &str) -> Result<Box<dyn Lent + '_>> {
+        let loan = self.clipboard.lend(text)?;
+        let then = self.lock().at_lend.take();
+        if let Some(then) = then {
+            then(self);
+        }
+        Ok(loan)
     }
 }

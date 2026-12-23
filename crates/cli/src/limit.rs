@@ -27,10 +27,10 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::{
-    drag_echo, listed_owners, Bounds, Change, ChangeKind, Desktop, Effect, ElementColors, Error,
-    ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton, Query, Result, RunState, Scope,
-    SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil, WindowInfo,
-    WindowSel, MAX_STEPS, MAX_WAIT_MS,
+    drag_echo, listed_owners, program_named, Bounds, Change, ChangeKind, Desktop, Effect,
+    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton, Program,
+    Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepResult, Target,
+    WaitResult, WaitUntil, WindowInfo, WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
 
@@ -49,12 +49,13 @@ const POLL: Duration = Duration::from_millis(50);
 const MAX_APP_CHARS: usize = 64;
 /// Refs remembered before those of closed windows are dropped.
 const MAX_REFS: usize = 200_000;
-/// Why no step runs while the question box is open.
+/// Why no step runs while a question box is open, this one or another.
 const QUESTION_OPEN: &str =
-    "a question about the app limit is open at the PC; no step runs until the person answers it";
-/// The programs whose windows ask the person a question: the resume box and
-/// this one. None of them can be in a limit, so no agent can answer one
-/// through DeskHawk.
+    "a question of DeskHawk's is open at the PC; no step runs until the person answers it";
+/// The programs whose windows ask the person a question: about a resume, a
+/// wider limit or the clipboard. None of them can be in a limit, so no step
+/// under one can answer a box. Without a limit only the gate keeps steps away
+/// from it, and each host has its own: another one does not know of the box.
 const QUESTION_APPS: &[&str] = &[
     "deskhawk",
     "deskhawk-pilot",
@@ -242,8 +243,8 @@ pub struct LimitStore {
     current: Mutex<Current>,
     /// Where a record written back is logged.
     audit: OnceLock<Arc<Mutex<Audit>>>,
-    /// Shared by every step while it runs and held alone while the question
-    /// box is open, so no step's input can land on the box.
+    /// Shared by every step while it runs and held alone while a question box
+    /// is open, so no step's input can land on the box.
     gate: RwLock<()>,
 }
 
@@ -388,6 +389,20 @@ impl LimitStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The same, but not for longer than `wait`: `None` when steps are still
+    /// running then.
+    pub fn asking_within(&self, wait: Duration) -> Option<RwLockWriteGuard<'_, ()>> {
+        let begun = Instant::now();
+        loop {
+            match self.gate.try_write() {
+                Ok(guard) => return Some(guard),
+                Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) if begun.elapsed() >= wait => return None,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
     /// Record a new limit, or none, in every folder, hold it, and read it
     /// back. Both folders are tried; the first error is returned. This is
     /// the one way the limit held becomes wider: [`answer`] calls it after
@@ -527,10 +542,22 @@ pub fn opens(target: &str, apps: &BTreeSet<String>) -> bool {
     apps.contains(&stem.to_lowercase())
 }
 
+/// An address or a full path is no display name, so the installed programs
+/// are not listed for it.
+fn may_be_a_name(target: &str) -> bool {
+    let t = target.trim().trim_start_matches('"');
+    let drive = t.get(1..).is_some_and(|rest| {
+        t.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (rest.starts_with(":\\") || rest.starts_with(":/"))
+    });
+    !(drive || t.starts_with(['/', '\\']) || t.contains("://"))
+}
+
 // ------------------------------------------------------------ the request
 
-/// A reply of `deskhawk/limit`, shaped like a tool result.
-fn reply(text: String, data: Map<String, Value>, is_error: bool) -> Value {
+/// A reply of `deskhawk/limit` or another method of the host's own, shaped
+/// like a tool result.
+pub fn reply(text: String, data: Map<String, Value>, is_error: bool) -> Value {
     json!({
         "content": [{ "type": "text", "text": text }],
         "structuredContent": Value::Object(data),
@@ -1063,6 +1090,8 @@ impl Limited {
                 _ => inside(false),
             },
             Step::Wait { .. } | Step::WaitFor { .. } => Ok(step.clone()),
+            Step::Paste { into: Some(r), .. } => self.window_of(allowed, r).map(|_| step.clone()),
+            Step::Paste { into: None, .. } => inside(focus_allowed(allowed, &self.list()?)),
         }
     }
 
@@ -1118,7 +1147,9 @@ impl Limited {
                 .map(|(index, step)| not_run(index, step, code, detail.clone()))
                 .collect()
         };
-        if !self.allowed().is_limited() {
+        // An `open` can need the list of installed programs (see `open`).
+        let opens = steps.iter().any(|step| matches!(step, Step::Open { .. }));
+        if !opens && !self.allowed().is_limited() {
             let Some(_running) = self.store.acting() else {
                 return none_runs(ErrorCode::Refused, QUESTION_OPEN.into());
             };
@@ -1156,6 +1187,8 @@ impl Limited {
                 }
             } else if !waits && running.is_none() {
                 not_run(index, step, ErrorCode::Refused, QUESTION_OPEN.into())
+            } else if let (Step::Open { target }, false) = (step, self.stopped()) {
+                self.open(&allowed, step, target)
             } else if !allowed.is_limited() || self.stopped() {
                 // A stop comes first: the engine refuses the step itself.
                 self.run_one(step)
@@ -1191,6 +1224,61 @@ impl Limited {
             out.push(result);
         }
         out
+    }
+
+    /// `open`: what the engine opens, and, when that finds nothing to open,
+    /// the installed program with this display name. Under a limit a program
+    /// outside it counts as not installed: the refusal is the one for any
+    /// other target outside, and nothing is learned about the program.
+    fn open(&self, allowed: &Allowed, step: &Step, target: &str) -> StepResult {
+        let mut result = if !allowed.is_limited() {
+            self.run_one(step)
+        } else {
+            match self.check_step(allowed, step) {
+                Ok(checked) => self.run_one(&checked),
+                Err(e) => not_run(0, step, e.code, e.message),
+            }
+        };
+        // Any other error is about something that is there, or about now. A
+        // refusal can be about now too: another step has the turn, or the host
+        // is ending. The name is looked up all the same then.
+        let nothing_to_open = matches!(
+            result.error,
+            Some(
+                ErrorCode::NotFound
+                    | ErrorCode::Refused
+                    | ErrorCode::Invalid
+                    | ErrorCode::OutOfScope
+            )
+        );
+        if !nothing_to_open || !may_be_a_name(target) {
+            return result;
+        }
+        let programs = match self.programs() {
+            Ok(programs) => programs,
+            Err(e) => {
+                if e.code != ErrorCode::Unsupported {
+                    result.detail = format!("{}; {}", result.detail, e.message);
+                }
+                return result;
+            }
+        };
+        match program_named(&programs, target) {
+            Ok(program) => match self.inner.open_program(program, self) {
+                Ok(opened) => opened,
+                Err(e) => not_run(0, step, e.code, e.message),
+            },
+            // Several programs have this name.
+            Err(e) if e.code == ErrorCode::Invalid => not_run(0, step, e.code, e.message),
+            Err(e) => {
+                // A refusal stays as it is: under a limit nothing tells
+                // whether a program outside it is installed.
+                if result.error == Some(ErrorCode::NotFound) {
+                    result.detail = format!("{}; {}", result.detail, e.message);
+                }
+                result
+            }
+        }
     }
 
     /// One step through the engine.
@@ -1514,6 +1602,7 @@ fn sends_input(step: &Step) -> bool {
             | Step::Type { .. }
             | Step::Key { .. }
             | Step::Hold { .. }
+            | Step::Paste { .. }
     )
 }
 
@@ -1537,6 +1626,15 @@ impl Bounds for Limited {
             });
         }
         self.still_inside(focus_allowed)
+    }
+
+    fn program(&self, app: &str) -> Result<()> {
+        let allowed = self.allowed();
+        if allowed.allows(app) {
+            Ok(())
+        } else {
+            Err(allowed.error())
+        }
     }
 }
 
@@ -1665,12 +1763,25 @@ impl Desktop for Limited {
         Ok(marked)
     }
 
+    /// The installed programs inside the limit. Listing them takes a while,
+    /// so the limit is the one that holds afterwards.
+    fn programs(&self) -> Result<Vec<Program>> {
+        let mut programs = self.inner.programs()?;
+        let allowed = self.allowed();
+        programs.retain(|p| allowed.allows(&p.app));
+        Ok(programs)
+    }
+
     fn stop(&self, reason: &str) {
         self.inner.stop(reason)
     }
 
     fn end_input(&self, most: Duration) {
         self.inner.end_input(most)
+    }
+
+    fn keeps_clipboard(&self) -> bool {
+        self.inner.keeps_clipboard()
     }
 }
 
@@ -1760,6 +1871,10 @@ fn echo(step: &Step) -> String {
         Step::Open { target } => format!("open {}", clip(target)),
         Step::Wait { ms } => format!("wait {ms}ms"),
         Step::WaitFor { timeout_ms, .. } => format!("wait_for (up to {timeout_ms} ms)"),
+        Step::Paste { text, into } => match into {
+            Some(r) => format!("paste {} into {}", hidden(text), clip(r)),
+            None => format!("paste {}", hidden(text)),
+        },
     }
 }
 

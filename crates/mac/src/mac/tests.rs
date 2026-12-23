@@ -11,15 +11,15 @@ use objc2_app_kit::{
     NSAccessibilityFrontmostAttribute, NSAccessibilityHeadingRole,
     NSAccessibilityIdentifierAttribute, NSAccessibilityLayoutChangedNotification,
     NSAccessibilityLinkRole, NSAccessibilityListMarkerRole, NSAccessibilityMinimizedAttribute,
-    NSAccessibilityPageRole, NSAccessibilityPickAction, NSAccessibilityPressAction,
-    NSAccessibilityRaiseAction, NSAccessibilityRoleAttribute, NSAccessibilityScrollToVisibleAction,
-    NSAccessibilitySecureTextFieldSubrole, NSAccessibilityShowMenuAction,
-    NSAccessibilityStandardWindowSubrole, NSAccessibilitySubroleAttribute,
-    NSAccessibilitySwitchSubrole, NSAccessibilityTabButtonSubrole, NSAccessibilityTextLinkSubrole,
-    NSAccessibilityTitleChangedNotification, NSAccessibilityToggleSubrole,
-    NSAccessibilityUIElementDestroyedNotification, NSAccessibilityValueChangedNotification,
-    NSAccessibilityWebAreaRole, NSAccessibilityWindowAttribute,
-    NSAccessibilityWindowCreatedNotification,
+    NSAccessibilityPageRole, NSAccessibilityParentAttribute, NSAccessibilityPickAction,
+    NSAccessibilityPressAction, NSAccessibilityRaiseAction, NSAccessibilityRoleAttribute,
+    NSAccessibilityScrollToVisibleAction, NSAccessibilitySecureTextFieldSubrole,
+    NSAccessibilityShowMenuAction, NSAccessibilityStandardWindowSubrole,
+    NSAccessibilitySubroleAttribute, NSAccessibilitySwitchSubrole, NSAccessibilityTabButtonSubrole,
+    NSAccessibilityTextLinkSubrole, NSAccessibilityTitleChangedNotification,
+    NSAccessibilityToggleSubrole, NSAccessibilityUIElementDestroyedNotification,
+    NSAccessibilityValueChangedNotification, NSAccessibilityWebAreaRole,
+    NSAccessibilityWindowAttribute, NSAccessibilityWindowCreatedNotification,
 };
 use objc2_foundation::NSString;
 
@@ -50,6 +50,7 @@ fn pairs() -> Vec<(&'static str, &'static NSString)> {
             // slip there shows too.
             (n::ROLE, NSAccessibilityRoleAttribute),
             (n::SUBROLE, NSAccessibilitySubroleAttribute),
+            (n::PARENT, NSAccessibilityParentAttribute),
             (n::EXPANDED, NSAccessibilityExpandedAttribute),
             (n::DISCLOSING, NSAccessibilityDisclosingAttribute),
             (n::MINIMIZED, NSAccessibilityMinimizedAttribute),

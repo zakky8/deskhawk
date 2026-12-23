@@ -30,6 +30,7 @@ pub const VALUE: &str = "AXValue";
 pub const ENABLED: &str = "AXEnabled";
 pub const FOCUSED: &str = "AXFocused";
 pub const CHILDREN: &str = "AXChildren";
+pub const PARENT: &str = "AXParent";
 pub const POSITION: &str = "AXPosition";
 pub const SIZE: &str = "AXSize";
 pub const IDENTIFIER: &str = "AXIdentifier";

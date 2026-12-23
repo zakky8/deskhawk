@@ -429,6 +429,10 @@ pub(crate) fn set_focus(handle: &Handle) -> Result<()> {
 /// Does the element with the keyboard focus hide its text?
 pub(crate) fn focused_is_password() -> Option<bool> {
     let focused = AxEl::system().element(n::FOCUSED_UI_ELEMENT).ok()?;
+    hides_text(&focused)
+}
+
+fn hides_text(focused: &AxEl) -> Option<bool> {
     let role = focused.string(n::ROLE)?;
     let (subrole, known) = match focused.attr(n::SUBROLE) {
         Ok(v) => (ax::as_string(&v).unwrap_or_default(), true),
@@ -438,6 +442,57 @@ pub(crate) fn focused_is_password() -> Option<bool> {
         Err(_) => (String::new(), false),
     };
     Some(roles::is_password(&role, &subrole, known))
+}
+
+/// The element with the keyboard focus.
+pub(crate) fn focused() -> Option<Handle> {
+    let focused = AxEl::system().element(n::FOCUSED_UI_ELEMENT).ok()?;
+    let role = focused.string(n::ROLE)?;
+    Some(handle(focused, &role))
+}
+
+/// How many parents of the element with the focus are looked at.
+const FOCUS_PARENTS: usize = 8;
+
+/// Is the keyboard focus in this element, or in a part of it?
+pub(crate) fn holds_focus(handle: &Handle) -> bool {
+    let Ok(field) = mac(handle) else {
+        return false;
+    };
+    let mut at = AxEl::system().element(n::FOCUSED_UI_ELEMENT);
+    for _ in 0..=FOCUS_PARENTS {
+        let Ok(el) = at else { return false };
+        if el.same(&field.el) {
+            return true;
+        }
+        at = el.element(n::PARENT);
+    }
+    false
+}
+
+/// How long, in seconds, an app gets for one look at the field of a paste.
+const LOOK: f32 = 0.3;
+/// The same for the question whether it answers at all.
+const ANSWER: f32 = 0.1;
+
+/// All text of a field.
+pub(crate) fn field_text(handle: &Handle) -> Option<String> {
+    let el = &mac(handle).ok()?.el;
+    el.set_timeout(LOOK);
+    let text = match hides_text(el) {
+        Some(false) => el.string(n::VALUE),
+        _ => None,
+    };
+    // Zero is the timeout of the whole process again.
+    el.set_timeout(0.0);
+    text
+}
+
+/// Does the app answer? Any error but the one for no answer is one.
+pub(crate) fn answers(pid: u32) -> bool {
+    let app = AxEl::app(pid);
+    app.set_timeout(ANSWER);
+    !matches!(app.attr(n::ROLE), Err(e) if e == AXError::CannotComplete)
 }
 
 /// The process of the app that has the keyboard, as the accessibility API sees it.

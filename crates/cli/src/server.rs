@@ -407,6 +407,20 @@ pub trait HostLink: Send + Sync {
             "isError": true,
         })
     }
+    /// `deskhawk/apps`: the installed programs inside the app limit, shaped
+    /// like a tool result.
+    fn apps(&self, _params: &Value) -> Value {
+        crate::clipboard::failed(&deskhawk_core::Error::unsupported(
+            "this engine host does not list the installed programs",
+        ))
+    }
+    /// `deskhawk/clipboard`: the text on the clipboard, once, after the host
+    /// asked the person itself. The answer is shaped like a tool result.
+    fn clipboard(&self) -> Value {
+        crate::clipboard::failed(&deskhawk_core::Error::unsupported(
+            "this engine host does not read the clipboard",
+        ))
+    }
 }
 
 /// Notification a pipe client sends when it has no more to say: a pipe has
@@ -481,6 +495,8 @@ impl Core {
                 Err(why) => error(id, SHUTDOWN_REFUSED, why, None),
             }),
             "deskhawk/limit" => Some(result(id, host.limit(params))),
+            "deskhawk/apps" => Some(result(id, host.apps(params))),
+            "deskhawk/clipboard" => Some(result(id, host.clipboard())),
             _ => None,
         }
     }
@@ -2280,6 +2296,52 @@ mod tests {
         };
         assert_eq!(holds(4), Ok(()));
         assert!(holds(5).unwrap_err().contains("not 50000"));
+    }
+
+    #[test]
+    fn the_engines_door_keeps_the_time_of_one_call() {
+        let pastes = |n: usize| {
+            let paste = json!({ "paste": { "text": "x", "into": null } });
+            door_steps_allowed(&json!({ "op": "act", "steps": vec![paste; n] }))
+        };
+        assert_eq!(pastes(5), Ok(()));
+        let why = pastes(6).unwrap_err();
+        assert!(why.contains("several calls"), "{why}");
+        let long = "x".repeat(deskhawk_core::MAX_PASTE_CHARS + 1);
+        let paste = json!({ "paste": { "text": long, "into": null } });
+        assert!(door_steps_allowed(&json!({ "op": "act", "steps": [paste] })).is_err());
+    }
+
+    /// The host asks the person, so only the host's own method reads the
+    /// clipboard: no tool, no op of the engine's door.
+    #[test]
+    fn the_clipboard_is_read_by_the_hosts_own_method_only() {
+        let desktop = Arc::new(FakeDesktop::new());
+        let mut core = connection(&desktop, &Arc::new(TestHost::default()));
+        reply(&mut core, "deskhawk/hello", json!({ "client": "cli" }));
+        // A host that has not said how it asks answers with an error.
+        for method in ["deskhawk/apps", "deskhawk/clipboard"] {
+            let v = reply(&mut core, method, json!({}));
+            assert_eq!(v["result"]["isError"], true, "{v}");
+            assert_eq!(
+                v["result"]["structuredContent"]["error"]["code"],
+                "unsupported"
+            );
+        }
+        for op in ["clipboard", "clipboard_text", "clipboard_mark"] {
+            let v = reply(
+                &mut core,
+                crate::remote::METHOD,
+                json!({ "op": op, "mark": 1 }),
+            );
+            assert_eq!(v["result"]["err"]["code"], "invalid", "{v}");
+            let v = reply(
+                &mut core,
+                "tools/call",
+                json!({ "name": op, "arguments": {} }),
+            );
+            assert!(v.get("error").is_some(), "{v}");
+        }
     }
 
     #[cfg(feature = "mcp")]

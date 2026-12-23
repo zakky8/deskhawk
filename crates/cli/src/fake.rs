@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::{
     drag_echo, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect, Element,
-    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Query, Rect, Result,
-    RunState, Scope, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil,
-    WindowInfo, WindowSel, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
+    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Program, Query, Rect,
+    Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult,
+    WaitUntil, WindowInfo, WindowSel, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS,
+    MIN_HOLD_MS,
 };
 
 pub const EDITOR_ID: u64 = 0x1001;
@@ -30,7 +31,7 @@ pub struct FakeDesktop {
     changed: Condvar,
     started: Instant,
     /// Happens once: in the middle of the next `drag` or `hold`, or before
-    /// the input of another step under a limit.
+    /// the input of another step under a limit or a program opened by name.
     #[cfg(test)]
     midway: Mutex<Option<Midway>>,
     /// How many drags and holds got here.
@@ -63,6 +64,42 @@ struct Inner {
     owners: HashMap<u64, u64>,
     /// A window in front that is not in the list, by its id.
     unlisted_front: Option<u64>,
+    /// The pretend clipboard, and how often something was put on it.
+    copied: Copied,
+    copies: u64,
+    /// The person uses the mouse or keyboard until then.
+    busy_until: Option<Instant>,
+    keeps_clipboard: bool,
+}
+
+/// What is on the pretend clipboard. A paste puts it back, so it looks the
+/// same before and after one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Copied {
+    Text(String),
+    /// Text that its owner marked as not for viewers.
+    #[cfg(test)]
+    Private(String),
+    #[cfg(test)]
+    Picture,
+}
+
+/// The installed programs of the fake desktop. Two have the same name, and
+/// for one it is not known what it starts.
+fn fake_programs() -> Vec<Program> {
+    [
+        ("Fake Editor", "fakeedit", "fake/editor"),
+        ("Fake Notes", "fakenotes", "fake/notes"),
+        ("Fake Player", "fakeplayer", "fake/player-1"),
+        ("Fake Player", "fakeplayer", "fake/player-2"),
+        ("Fake Web App", "", "fake/web"),
+    ]
+    .map(|(name, app, id)| Program {
+        name: name.into(),
+        app: app.into(),
+        id: id.into(),
+    })
+    .to_vec()
 }
 
 /// What one step did, before it is wrapped into a [`StepResult`].
@@ -594,6 +631,10 @@ impl Inner {
             Step::Open { target } => format!("open {target:?}"),
             Step::Wait { ms } => format!("wait {ms}"),
             Step::WaitFor { timeout_ms, .. } => format!("wait_for (up to {timeout_ms} ms)"),
+            Step::Paste { text, into } => match into {
+                Some(r) => format!("paste {} into {r}", shown(text, true)),
+                None => format!("paste {}", shown(text, true)),
+            },
         }
     }
 
@@ -879,43 +920,84 @@ impl Inner {
                 Ok(index) => self.focus_window(started, index),
                 Err(e) => Outcome::failed(e.code, e.message),
             },
-            Step::Open { target } => {
-                let id = self.next_window;
-                self.next_window += 1;
-                for w in &mut self.windows {
-                    w.info.focused = false;
-                }
-                let app = target.to_lowercase();
-                self.windows.insert(
-                    0,
-                    FakeWindow {
-                        info: WindowInfo {
-                            id,
-                            title: target.clone(),
-                            app: app.clone(),
-                            pid: 4000 + (id & 0xfff) as u32,
-                            rect: Rect::new(300, 200, 640, 400),
-                            focused: true,
-                            minimized: false,
-                            accessible: true,
-                        },
-                        elements: Vec::new(),
-                        generation: 0,
-                    },
-                );
-                self.push(
-                    started,
-                    id,
-                    ChangeKind::WindowOpened {
-                        title: target.clone(),
-                        app,
-                    },
-                );
-                Outcome::done(Effect::Confirmed, "shell")
+            // The system knows a program by its file, not by the name that
+            // the person sees or by its id.
+            Step::Open { target }
+                if fake_programs()
+                    .iter()
+                    .any(|p| p.name.eq_ignore_ascii_case(target) || p.id == *target) =>
+            {
+                Outcome::failed(ErrorCode::NotFound, "no file of that name")
             }
+            Step::Open { target } => self.opened(started, target, target.to_lowercase()),
             // Handled by the caller, which must not hold the lock while it sleeps.
             Step::Wait { .. } | Step::WaitFor { .. } => Outcome::done(Effect::NoChange, "wait"),
             Step::Drag { .. } | Step::Hold { .. } => Outcome::done(Effect::NoChange, "input"),
+            Step::Paste { text, into } => self.paste(started, text, into.as_deref()),
+        }
+    }
+
+    /// A new window in front of the others.
+    fn opened(&mut self, started: Instant, title: &str, app: String) -> Outcome {
+        let id = self.next_window;
+        self.next_window += 1;
+        for w in &mut self.windows {
+            w.info.focused = false;
+        }
+        self.windows.insert(
+            0,
+            FakeWindow {
+                info: WindowInfo {
+                    id,
+                    title: title.into(),
+                    app: app.clone(),
+                    pid: 4000 + (id & 0xfff) as u32,
+                    rect: Rect::new(300, 200, 640, 400),
+                    focused: true,
+                    minimized: false,
+                    accessible: true,
+                },
+                elements: Vec::new(),
+                generation: 0,
+            },
+        );
+        self.push(
+            started,
+            id,
+            ChangeKind::WindowOpened {
+                title: title.into(),
+                app,
+            },
+        );
+        Outcome::done(Effect::Confirmed, "shell")
+    }
+
+    fn paste(&mut self, started: Instant, text: &str, into: Option<&str>) -> Outcome {
+        let at = match into {
+            Some(r) => match self.locate(r) {
+                Some(at) => Some(at),
+                None => return Outcome::failed(ErrorCode::StaleRef, format!("{r} is gone")),
+            },
+            None => self.windows.iter().enumerate().find_map(|(wi, w)| {
+                let focused = w.elements.iter().position(|e| e.focused && w.info.focused);
+                focused.map(|ei| (wi, ei))
+            }),
+        };
+        let field = at.map(|(wi, ei)| &self.windows[wi].elements[ei]);
+        if field.is_some_and(|e| e.password) {
+            return Outcome::refused(ErrorCode::Refused, "a password field; use `type`");
+        }
+        if !matches!(self.copied, Copied::Text(_)) {
+            return Outcome::refused(
+                ErrorCode::Refused,
+                "the clipboard could not be put back whole; use `type`",
+            );
+        }
+        match at {
+            Some(at) if field.is_some_and(|e| e.value.is_some()) => {
+                self.write(started, at, text, true, "clipboard")
+            }
+            _ => Outcome::done(Effect::Unverified, "clipboard"),
         }
     }
 }
@@ -933,6 +1015,10 @@ impl FakeDesktop {
                 seen: HashSet::new(),
                 owners: HashMap::new(),
                 unlisted_front: None,
+                copied: Copied::Text("fake copied text".into()),
+                copies: 1,
+                busy_until: None,
+                keeps_clipboard: false,
             }),
             changed: Condvar::new(),
             started: Instant::now(),
@@ -972,7 +1058,7 @@ impl FakeDesktop {
                 (Some(target), at_a_point && !with.is_empty())
             }
             Step::Hover { target } | Step::Scroll { target, .. } => (Some(target), false),
-            Step::Type { into, .. } => (None, into.is_none()),
+            Step::Type { into, .. } | Step::Paste { into, .. } => (None, into.is_none()),
             _ => (None, true),
         };
         // It can wait for seconds before it asks.
@@ -1073,7 +1159,7 @@ impl FakeDesktop {
     }
 
     /// Let this happen in the middle of the next `drag` or `hold`, or before
-    /// the input of another step under a limit.
+    /// the input of another step under a limit or a program opened by name.
     #[cfg(test)]
     pub(crate) fn midway(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
         *self.midway.lock().unwrap() = Some(Box::new(what));
@@ -1087,6 +1173,32 @@ impl FakeDesktop {
         let mut window = g.windows.remove(at);
         window.info.rect = rect;
         g.windows.insert(0, window);
+    }
+
+    /// Put something on the pretend clipboard.
+    #[cfg(test)]
+    pub(crate) fn copy(&self, what: Copied) {
+        let mut g = self.lock();
+        g.copied = what;
+        g.copies += 1;
+    }
+
+    /// Let the person use the mouse or keyboard for this long.
+    #[cfg(test)]
+    pub(crate) fn busy_for(&self, time: Duration) {
+        self.lock().busy_until = Some(Instant::now() + time);
+    }
+
+    /// Let the pretend clipboard depend on this program, or not.
+    #[cfg(test)]
+    pub(crate) fn keep_clipboard(&self, keeps: bool) {
+        self.lock().keeps_clipboard = keeps;
+    }
+
+    /// What is on the pretend clipboard.
+    #[cfg(test)]
+    pub(crate) fn copied(&self) -> Copied {
+        self.lock().copied.clone()
     }
 
     /// Close a window. `app` is the app's name as it can still be read then.
@@ -1142,6 +1254,8 @@ impl Desktop for FakeDesktop {
             platform: "fake".to_string(),
             state: if g.stopped.is_some() {
                 RunState::Stopped
+            } else if g.busy_until.is_some_and(|end| Instant::now() < end) {
+                RunState::Paused
             } else {
                 RunState::Ready
             },
@@ -1456,6 +1570,55 @@ impl Desktop for FakeDesktop {
     #[cfg(test)]
     fn end_input(&self, most: Duration) {
         *self.input_ended.lock().unwrap() = Some(most);
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        Ok(fake_programs())
+    }
+
+    fn open_program(&self, program: &Program, bounds: &dyn Bounds) -> Result<StepResult> {
+        let begun = Instant::now();
+        // Finding it takes a while.
+        #[cfg(test)]
+        self.happen();
+        self.going_on()?;
+        bounds.program(&program.app)?;
+        let mut g = self.lock();
+        let before = g.latest();
+        let outcome = g.opened(self.started, &program.name, program.app.clone());
+        self.changed.notify_all();
+        Ok(StepResult {
+            index: 0,
+            step: format!("open {:?}", program.name),
+            effect: outcome.effect,
+            route: outcome.route.to_string(),
+            detail: outcome.detail,
+            error: outcome.error,
+            changes: g.since(before),
+            ms: begun.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        Ok(self.lock().copies)
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        let g = self.lock();
+        if g.copies != mark {
+            return Err(Error::refused("something else is on the clipboard now"));
+        }
+        match &g.copied {
+            Copied::Text(text) => Ok(text.clone()),
+            #[cfg(test)]
+            Copied::Private(_) => Err(Error::refused("its owner marked it as private")),
+            #[cfg(test)]
+            Copied::Picture => Ok(String::new()),
+        }
+    }
+
+    fn keeps_clipboard(&self) -> bool {
+        self.lock().keeps_clipboard
     }
 }
 

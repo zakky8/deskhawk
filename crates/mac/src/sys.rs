@@ -10,7 +10,8 @@ use std::any::Any;
 use std::sync::Arc;
 use std::time::Duration;
 
-use deskhawk_core::{Rect, Result, WindowInfo};
+use deskhawk_core::{Program, Rect, Result, WindowInfo};
+use deskhawk_scene::paste::Clipboard;
 use deskhawk_scene::scene::RawNode;
 
 use crate::guard::{Guard, Watch};
@@ -158,4 +159,31 @@ pub(crate) trait Sys: Send + Sync {
 
     /// Stop every thread this `Sys` started.
     fn shutdown(&self);
+
+    /// The element with the keyboard focus, when its app says which it is.
+    fn focused(&self) -> Option<Handle>;
+
+    /// Is the keyboard focus in this element now, or in a part of it, as in
+    /// the text of a combo box? No when the app does not say.
+    fn holds_focus(&self, handle: &Handle) -> bool;
+
+    /// All text of a field, asked from its app. `None` when it cannot be
+    /// read, and for a field that hides its text or may do so.
+    fn field_text(&self, handle: &Handle) -> Option<String>;
+
+    /// Does the app answer now? One that is busy does not.
+    fn answers(&self, pid: u32) -> bool;
+
+    /// The clipboard, to lend to a paste.
+    fn clipboard(&self) -> &dyn Clipboard;
+
+    /// As in [`deskhawk_core::Desktop`].
+    fn clipboard_mark(&self) -> Result<u64>;
+
+    /// As in [`deskhawk_core::Desktop`].
+    fn clipboard_text(&self, mark: u64) -> Result<String>;
+
+    /// The installed apps, in any order. The id of each is the path of its
+    /// bundle.
+    fn programs(&self) -> Result<Vec<Program>>;
 }

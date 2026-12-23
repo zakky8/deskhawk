@@ -28,6 +28,9 @@ use crate::plan::{self, InputEvent};
 use crate::sys::PatternOp;
 use crate::{keycodes, open, windows};
 
+mod paste;
+mod programs;
+
 /// How long a step waits for the person to stop using mouse and keyboard.
 const GUARD_WAIT_MS: u64 = 3000;
 /// The system's own keys for closing a window. In an app with tabs cmd+w
@@ -284,6 +287,11 @@ pub(crate) fn echo(step: &Step, masked: bool) -> String {
         Step::WaitFor { until, timeout_ms } => {
             format!("wait_for {} {timeout_ms}ms", until_text(until))
         }
+        // The text can be long and is never shown.
+        Step::Paste { text, into } => match into {
+            Some(r) => format!("paste {} into {}", shown(text, true), clip(r)),
+            None => format!("paste {}", shown(text, true)),
+        },
     }
 }
 
@@ -637,6 +645,10 @@ impl Engine {
                 }
                 return result;
             }
+            Step::Paste { text, into } => {
+                result.step = echo(step, true);
+                return self.paste(result, text, into.as_deref(), bounds);
+            }
             _ => {}
         }
 
@@ -676,7 +688,11 @@ impl Engine {
         // built afterwards.
         let outcome = self.execute(step, target, &mut masked, bounds);
         result.step = echo(step, masked);
+        self.finish(result, outcome)
+    }
 
+    /// Let the scene settle after a step that ran, and say what came of it.
+    fn finish(&self, mut result: StepResult, outcome: Outcome) -> StepResult {
         match outcome {
             Err(stop) => {
                 result.effect = stop.effect;
@@ -1531,6 +1547,10 @@ impl Engine {
             Step::Wait { .. } | Step::WaitFor { .. } => Err(Stop::refused(
                 ErrorCode::Invalid,
                 "waits are handled before this point",
+            )),
+            Step::Paste { .. } => Err(Stop::refused(
+                ErrorCode::Invalid,
+                "a paste is handled before this point",
             )),
         }
     }

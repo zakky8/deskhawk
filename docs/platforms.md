@@ -20,6 +20,10 @@ You need Rust 1.95 or newer on every system.
 
 **Windows only:** `wait element` and `wait text` on the focused window also look at the windows that own it. On macOS and Linux they look at the focused window alone.
 
+**`paste`, `clipboard` and `apps`** are built and have automatic tests with a pretend clipboard; no test has used a real one, and no program has been opened from the list. What the Windows engine itself does in a `paste`, such as the last look at the window in front and at the app limit, has no automatic test, because there is no pretend desktop for it. Nor has what it asks right before it opens a program: its turn, the app limit, the person and a stop. `paste` presses `ctrl+v`. It moves the system's own text formats, HTML, RTF and what Chromium browsers put beside a text, and refuses to paste over anything else. A program that copies through OLE adds formats of its own, so text from such a program is expected to be refused as well; which programs that concerns has not been tried. `paste` into a picture item is `unsupported`, because a picture does not tell a password field from another one. `apps` lists the entries of the Start menu that start a program of this PC. It was run on one PC (2026-12-23). The first list after some hours can take several times as long as the next one, so `deskhawk apps` gives a list ten seconds, and asks once more when that was too short.
+
+**The engine host works from the system folder** on Windows, not from the folder of the command that started it. So `open` needs the full path of a file or folder, and a program that `open` starts by a bare name begins in the system folder.
+
 **Not implemented or not possible:**
 
 - A program with normal rights cannot read or drive the User Account Control prompt, the lock screen and sign-in screen, or windows of programs running as administrator. These are reported as `no_access`. See [safety.md](safety.md).
@@ -54,6 +58,14 @@ The tests that send real input are marked `#[ignore]`. Run them with `-- --ignor
 
 **Coordinates** are screen points with the origin at the top left of the main display. On a Retina display one point is two pixels, so a PNG from `look` can be larger than its rectangle.
 
+**`paste`, `clipboard` and `apps`** are compiled for macOS and tested against a pretend pasteboard; none of them has run on a Mac.
+
+- `paste` presses `cmd+v`. It moves plain text, RTF, HTML, web archives and what Chromium browsers put beside a text, and refuses to paste over anything else.
+- macOS lets no program lock the pasteboard. What another program copies in the instant between the last look at it and the write can be lost.
+- What a `paste` puts back stays on this Mac: it is not offered to your other devices.
+- From macOS 15.4 on the system may ask the person before a program reads the pasteboard. How `paste` and `clipboard` go together with that has not been tried.
+- `apps` lists the app bundles in `/Applications`, `/System/Applications`, their `Utilities` folders and `~/Applications`, and one folder deeper. The app limit knows an app by the name that the app gives itself. That the window list uses the same name for every app is assumed and not checked.
+
 **Permissions**, granted by hand in System Settings > Privacy & Security. The backend never asks for a permission and never opens System Settings. The entry in the list is the program that started it, usually the terminal app (not checked on a Mac).
 
 | Permission | Needed for |
@@ -82,6 +94,16 @@ Which permission covers which call is itself one of the things to confirm on a M
 - A window is matched to its X window by process id and title. Where that fails, input steps aimed at it are refused.
 
 **Requirements:** the at-spi2 service (`at-spi2-core`) and the desktop's accessibility switch turned on. When the switch is off, the backend refuses to list windows and prints the `busctl` command that turns it on; it never changes the switch itself.
+
+**`paste`, `clipboard` and `apps`** are compiled for Linux and tested against a pretend X server; none of them has run on Linux.
+
+- `paste` and `clipboard` are for X11. On Wayland both are `unsupported`: only the app with the keyboard focus gets the clipboard there, and the Clipboard portal is not built. `apps`, and `open` by display name, do not depend on that.
+- `paste` presses `ctrl+v`. It has to know which control has the focus and whether that is a password field, from what the app says over AT-SPI. Where that cannot be told it is refused.
+- `paste` is refused over content that its program hands over in parts, as it does with a long text, and over forms that DeskHawk does not know. Text copied in a text view of GTK 3 is expected to have such a form.
+- `clipboard` does not read what comes in parts, nor from a program that does not say when it copied: nobody could tell then whether the person said Yes to the same content.
+- After a `paste` the engine host hands out the old content itself, until something else is copied or the host is ended. It does not ask a clipboard manager to keep that (`SAVE_TARGETS`).
+- `apps` lists the desktop entries that the menu of the running desktop shows, without those that need a terminal. The app limit knows a program by the file name of what its entry starts, so every Flatpak app counts as `flatpak`. When a program gives another name to the accessibility bus than its file has, its windows and its entry do not match, and one of the two stays outside a limit that names the other.
+- `open` answers `not_found` at once for a full path that is not there, and for a plain word that names no file in the folder where the engine host was started, instead of leaving that to `xdg-open`.
 
 ## How to help
 

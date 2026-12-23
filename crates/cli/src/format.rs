@@ -16,6 +16,10 @@ use deskhawk_core::{
 pub const UNTRUSTED_HEADER: &str = "screen data (untrusted):";
 /// Longest name or value shown, in characters.
 pub const NAME_MAX: usize = 80;
+/// Longest text that a step adds to its result, in characters, on its line and
+/// in the JSON. The ids of two programs with one name fit, and so does what a
+/// paste has to say with the note that the old clipboard content is not back.
+pub const DETAIL_MAX: usize = 300;
 /// Most change lines in one block.
 pub const MAX_CHANGE_LINES: usize = 30;
 /// Rect-only changes in one block from which they print as one summary line.
@@ -132,6 +136,9 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
 pub fn step_hint(r: &StepResult) -> Option<&'static str> {
     match r.error {
         Some(ErrorCode::Timeout) if r.route == "wait" => None,
+        Some(ErrorCode::NotFound) if r.step.starts_with("open ") => {
+            Some("hint: deskhawk apps lists the installed programs by the names open takes")
+        }
         code => code.and_then(hint),
     }
 }
@@ -504,7 +511,7 @@ pub fn step_line(number: usize, r: &StepResult) -> String {
         let _ = write!(s, ": {}", code_word(code));
     }
     if !r.detail.is_empty() {
-        let _ = write!(s, ": {}", plain(&r.detail, 200));
+        let _ = write!(s, ": {}", plain(&r.detail, DETAIL_MAX));
     }
     s
 }
@@ -1203,6 +1210,12 @@ changes since #2:
         r.error = None;
         r.detail.clear();
         assert_eq!(step_line(3, &r), "3. click e32 -> skipped (none, 0 ms)");
+        // Room for the ids of two programs with one name.
+        let ids = format!("{} or {}", "a".repeat(90), "b".repeat(90));
+        r.detail = format!("2 programs have this name; open one of them by its id: {ids}");
+        assert!(step_line(4, &r).ends_with(&ids));
+        r.detail = "x".repeat(DETAIL_MAX + 1);
+        assert!(step_line(5, &r).ends_with("x…"));
     }
 
     #[test]
@@ -1272,6 +1285,26 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             step_hint(&r),
             Some("hint: the app did not answer in time; try again, or use look")
         );
+    }
+
+    #[test]
+    fn an_open_that_finds_nothing_points_to_the_list_of_programs() {
+        let mut r = StepResult {
+            index: 0,
+            step: "open paint".into(),
+            effect: Effect::Failed,
+            route: "none".into(),
+            detail: String::new(),
+            error: Some(ErrorCode::NotFound),
+            changes: vec![],
+            ms: 20.0,
+        };
+        assert!(step_hint(&r).unwrap().contains("deskhawk apps"));
+        r.step = "focus \"Open me\"".into();
+        assert_eq!(step_hint(&r), hint(ErrorCode::NotFound));
+        r.step = "open paint".into();
+        r.error = Some(ErrorCode::Os);
+        assert_eq!(step_hint(&r), None);
     }
 
     #[test]

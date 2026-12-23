@@ -91,13 +91,14 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 | `hold <chord> <ms>` | Keep a key or chord down for 10 to 10,000 ms, then let go |
 | `scroll <ref \| X,Y> <dy> [<dx>]` | Wheel notches. Positive `dy` scrolls down |
 | `focus <window>` | Bring a window to the front |
-| `open <target>` | Open an app, file, folder or URL with the system's default handler. Network and device paths, URL schemes outside a short list, and script files are refused; see [safety.md](safety.md) |
+| `open <target>` | Open an app, file, folder or URL with the system's default handler, or an installed program by the name that [`deskhawk apps`](#deskhawk-apps) prints. A file or folder needs its full path: the engine host does not know which folder you are in. Network and device paths, URL schemes outside a short list, and script files are refused; see [safety.md](safety.md) |
 | `wait <ms>` | Pause |
 | `wait-for <condition> [--timeout MS]` | Pause until a condition holds |
+| `paste <text> [--into <ref>]` | Put a long or non-Latin text into a field over the clipboard. At most 100,000 characters per step; see [paste](#paste) |
 
-`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. A `drag` or a `hold` then lets go at once and says how long it lasted. A step that was cut short lists no changes, though there may be some: read the window again.
+`invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person at the PC is using the mouse or keyboard, such a step waits for them, up to three seconds. Then it acts, or it is refused with `paused`. If the person touches the mouse or keyboard, or a stop comes, while `type` or `scroll` is under way, the step stops part-way and says how many characters or wheel notches went out. A `drag` or a `hold` then lets go at once and says how long it lasted. A step that was cut short lists no changes, though there may be some: read the window again.
 
-`key`, `hold`, `type` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `type --into`, to the front.
+`key`, `hold`, `type` and `paste` without `--into` and every step at `X,Y` are meant for the window that is in front, or at that point, when the step begins. When another window is there by the time the input is due, the step is refused and sends nothing. It cannot know that the person changed windows before it began, so put `focus` in the same call as the keys that follow: `deskhawk act focus "notes.txt" then key ctrl+s`. Then only a change while the screen settles after `focus`, for 0.1 to about 2 seconds, goes unseen. A step that sends real input to a ref brings the window of that control to the front itself. It is refused when another window then comes over the control or, for `--into`, to the front.
 
 `invoke`, `click` and `drag` are refused on a control with the state word `closes_window`, because it closes the whole window. So are a click at a point or a picture item on such a button and a drag that would start or end there. On Windows a button in a top corner is also refused when the window does not say in time whether it is its close button, and so is a point or a picture item near a top corner; try again. `invoke` on a button of a standard title bar is the exception: that button is known by its id. To close a window on purpose, use `focus` and `key alt+f4` in one call (on macOS `key cmd+w`, or `key cmd+shift+w` in an app with tabs, where `cmd+w` closes only the tab).
 
@@ -111,7 +112,7 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 A modifier the person holds down already is neither pressed nor let go. A `hold` whose key, in a chord the last one, is already down is refused. On Wayland `hover`, `drag`, `hold` and `click --with` are refused as `unsupported`.
 
-The holds, drags and waits of an `act` that has a `hold` or a `drag` in it may take 45 seconds together, where a drag counts as 5. A longer one is refused before anything runs.
+The holds, drags, pastes and waits of an `act` that has one of the first three in it may take 45 seconds together, where a drag counts as 5 and a paste as 9. A longer one is refused before anything runs.
 
 #### What each step reports
 
@@ -131,6 +132,19 @@ Each step reports an effect:
 Every change in the step's window counts for `confirmed`, and every window that opens, closes or comes to the front; during a long `hold` a clock is enough.
 
 For text that is hard to quote in a shell, write the steps as a JSON array and pass the file: `deskhawk act --json steps.json`, or `--json -` for standard input. Step objects look like `{"set":"e5","text":"..."}`, `{"click":"e12","with":"ctrl"}`, `{"hover":"e12"}`, `{"drag":"e3","to":"e9","via":[{"x":400,"y":300}],"button":"right"}` and `{"hold":"space","ms":800}`; a point is `{"x":400,"y":300}` in place of a ref. `--as-json` prints the reply as JSON.
+
+#### Paste
+
+`paste` is for a text that is long or not in Latin letters, where `type` is slow or loses characters. It puts the text on the clipboard, presses `ctrl+v` (`cmd+v` on macOS) in the control with the focus, or in the one that `--into` names, and leaves the text there until the field shows it. Then it puts the old clipboard content back, however the step ended. When that did not work, the reply says so.
+
+- It is real input, and what is said [above](#deskhawk-act) about the window that a step is meant for holds for it. `--into` also puts the focus into the field, which gets 0.4 seconds to take it. When the focus is not in that field, or in a part of it, by the time of the keys, nothing is pasted.
+- It is refused, and nothing changes, when what is on the clipboard could not be put back whole: a picture, files, a format that DeskHawk does not know, or content marked as private. The reply says to use `type`.
+- It is refused in a password field, and where nothing tells whether the focus is in one. On a picture item and on Wayland it is `unsupported`.
+- It is `confirmed` only when the field's own text shows the pasted text one time more than before. Otherwise it is `unverified`, and the reply says what was seen. A field whose text cannot be read is never `confirmed`, nor is a text that takes the place of the same text.
+- The text stays on the clipboard until the field shows it, about five seconds at most after the keys, or about two when the field cannot be read. An app that comes to the keys later pastes the old content. The reply warns of that when the field did not change or cannot be read. A program that pastes with other keys, as many terminals do, does not take the text.
+- At most five pastes fit into the 45 seconds of one `act`.
+
+As JSON a paste is `{"paste":"...","into":"e5"}`. A very long text does not fit on a command line (Windows takes 32,767 characters for all of it), so pass it in a file with `--json`; the file may be 1 MiB. What happens to the clipboard is in [safety.md](safety.md#the-clipboard).
 
 ### `deskhawk wait`
 
@@ -161,6 +175,43 @@ An `act` reply lists each step's changes under that step. They are not repeated 
 Positions are kept per caller. When several agents use one PC, give each a name so they do not consume each other's changes: `--client NAME`, or the `DESKHAWK_CLIENT` variable.
 
 Every command that lists changes takes `--changes all | none | SEL`. `all`, the default, lists the changes of every window, and `none` (or `off`) lists none, which keeps replies short on a page that changes all the time. `SEL` is a window as `--window` takes it (`focused`, an id such as `0x2a0f1c`, or part of a title), and only the changes in its scope are listed: those of a window it picks in the window list at the start of the command or at its end, those of another window of the same app such as a dialog, a window's own changes whose title it matches (so a closed window is still reported), and changes that belong to no window. The changes left out are counted on one line after the list, `+3 in other windows`, or `+3 not shown` with `none`. In the JSON they are left out of `changes`, and `"changes_hidden": 3` stands next to it. Left-out changes still count as seen, so the next reply does not list them, and `wait` conditions still watch every window.
+
+## Programs and the clipboard
+
+### `deskhawk apps`
+
+```
+deskhawk apps [TEXT]
+```
+
+Lists the installed programs by the names the person knows them by, one line each, or only those with TEXT in that name or in the app name next to it, in upper or lower case.
+
+```
+screen data (untrusted):
+1 installed program for "calculator"
+"Calculator" calculatorapp
+```
+
+After the display name comes the app name, by which the [app limit](#limit) knows the program: the name of its program file, or on macOS the name that the app gives itself. A `?` there means that it is not known. Programs with the same display name also show their `id`.
+
+On Windows the list is that of the Start menu, Store apps included, without the entries that lead to a document, a script or an address. On macOS it is the app bundles in the Applications folders and one folder deeper. On Linux it is the desktop entries that belong in the menu, without those that need a terminal.
+
+`open` takes these names: `deskhawk act open "Calculator"`. What `open` took before comes first; the display name is looked up when that ends in `not_found`, `invalid`, `out_of_scope` or `refused`, which is also the answer while a step of another call uses the mouse or keyboard. Two programs with the name are an error that lists both by their `id`, and `open` takes an `id` as well. No name goes to a shell: what opens is the entry itself, with the arguments that the entry holds, if any.
+
+### `deskhawk clipboard`
+
+```
+deskhawk clipboard
+```
+
+Prints the text on the clipboard, one time, after the person at the PC answers Yes in a box that the engine host shows. Every reading asks again.
+
+- No answer within 30 seconds is a No. So is a Yes that comes within 0.7 seconds, before anybody can have read the question. After a No the reply is `error refused: the person at the PC did not say Yes, so nothing was read`, with exit code 1; it tells nothing about the clipboard.
+- The box does not open while the person uses the mouse or keyboard or while a step runs. The command waits up to three seconds for each. While the box is open no step runs.
+- Only what was on the clipboard when the box opened is read. Content that its owner marked as not for clipboard history or viewers, as password managers do, is not read after a Yes either; the reply says that and not what it is.
+- Every line of the text starts with `| `. More than 100,000 characters are cut, and the reply says how many are left. When it holds no text, as after copying a picture, the reply is `there is no text on the clipboard`.
+
+An app limit does not answer the question: the box opens with a limit and without one. The audit log gets the question and the answer, not the text. The skill does not let an agent run this command without a prompt, and the MCP door has no tool for it. On Wayland it is `unsupported`.
 
 ## limit
 
@@ -195,6 +246,7 @@ A `SEL` that picks no window ends with code 1 and says to open the app first or 
 - `look` takes a window inside the limit, a ref of one, or a `region` that lies wholly inside exactly one window inside it; `screen`, and any other region, are refused with `out_of_scope`. On Windows the picture, and the colours of `see --colors`, come from a capture of that one window alone, so no other window is in it, not even one that lies over it; the window's own menus and pop-ups are not in it either. `see --colors` lists colours only for the controls of that window. On macOS 14 or later `look` works the same way, from a capture of the one window; marked pictures and `see --colors` are not available there. On Linux, `look` and `see --colors` are refused for every target while a limit is set.
 - `wait` conditions on windows, controls and text see only the windows inside the limit, and any other window counts as absent. A wait for a control or text on the focused window looks at that window and, on Windows, the windows that own it, each only when it is inside the limit. When the window in front is outside it or not in the window list, the wait looks at its owners inside the limit alone. It reads nothing of the window in front and names nothing of it; a wait that is met does show that the window in front is owned by a window inside the limit; with no such owner the control or text counts as absent, so the wait ends unmet (or, with `--gone`, is met). `change` and `quiet` count only the changes inside it.
 - Change lists leave out changes of other windows and count them on the `+N in other windows` line (`changes_hidden` in the JSON). `--changes all` cannot bring them back; `--changes SEL` and `none` narrow further.
+- `paste` needs what `type` needs: the window of its ref, or the focused window, inside the limit. That is checked again right before its keys. `apps` lists only the programs inside the limit, and `open` starts only those by their display name; a name outside it is refused like any other target, so nothing tells whether that program is installed.
 
 The message of every refusal names the apps allowed and says that only the person can change the limit:
 
@@ -225,7 +277,7 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk stop [reason]` | Stop every action at once. With no host running, the stop is written to disk and the next host starts stopped |
 | `deskhawk resume` | Ask the person at the PC, in a native Yes/No box, whether agents may act again. Only a Yes lifts the stop |
 | `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
-| `deskhawk serve [--idle-exit-s N] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run as administrator or root |
+| `deskhawk serve [--idle-exit-s N] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run as administrator or root. On Windows it works from the system folder, wherever it was started |
 | `deskhawk skill [--install claude\|codex [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes]` | Measure calls on this PC. Prints numbers only, never text from the screen. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
 

@@ -15,6 +15,8 @@
 // `json!` literals.
 #![recursion_limit = "256"]
 
+#[cfg(any(windows, unix))]
+mod apps;
 mod audit;
 #[cfg(any(windows, unix))]
 mod bench;
@@ -22,6 +24,7 @@ mod bench;
 mod cli;
 #[cfg(any(windows, unix))]
 mod client;
+mod clipboard;
 mod fake;
 mod format;
 #[cfg(any(windows, unix))]
@@ -67,6 +70,7 @@ Usage:
         toggle <ref> [on | off]   select <ref>   expand <ref>   collapse <ref>
         focus <window>        open <target>           wait <ms>
         wait-for <condition> [--timeout MS]
+        paste <text> [--into <ref>]
       Example: deskhawk act click e12 then type \"hello world\" --into e31 then key enter
       --json FILE reads the steps as a JSON array from FILE (- for standard
       input); --as-json prints the reply as JSON.
@@ -88,6 +92,14 @@ Usage:
       with --off every app. A narrower limit is set at once; a wider one, or
       --off, only after the person at the PC answers Yes in a box. Outside
       the limit everything is refused with out_of_scope.
+  deskhawk apps [TEXT]
+      List the installed programs by the names the person knows them by, each
+      with its app name as limit --app takes it, or only those with TEXT in
+      one of the two. The step open takes the first name. Under an app limit
+      only the programs inside it are listed.
+  deskhawk clipboard
+      Print the text on the clipboard, one time, after the person at the PC
+      answers Yes in a box. The box closes after 30 seconds; that is a No.
   deskhawk serve [--idle-exit-s N] [--shutdown]
       Run the engine host. The other commands start it when it is not running.
       --shutdown ends a running host instead; it does not undo a stop.
@@ -712,7 +724,9 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         }
         "skill" => skill_command(rest, &mut common),
         "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
-        | "limit" | "serve" | "bench" | "pilot" => hosted(&command, rest, common),
+        | "limit" | "serve" | "bench" | "pilot" | "apps" | "clipboard" => {
+            hosted(&command, rest, common)
+        }
         other => Err(usage(format!(
             "unknown command: {}",
             format::plain(other, 40)
@@ -1067,6 +1081,16 @@ mod tests {
         assert!(done.unwrap_err().contains("not UTF-8"));
         assert_eq!(out, format!("wrote {s}\n"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_help_shows_the_step_paste_and_the_commands_apps_and_clipboard() {
+        assert!(HELP.contains("        paste <text> [--into <ref>]\n"));
+        assert!(HELP.contains("\n  deskhawk apps [TEXT]\n"));
+        assert!(HELP.contains("\n  deskhawk clipboard\n"));
+        // The box closes after as long as the help says.
+        assert_eq!(clipboard::Waits::default().answer.as_secs(), 30);
+        assert!(HELP.contains("The box closes after 30 seconds; that is a No."));
     }
 
     #[test]

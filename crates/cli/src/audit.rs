@@ -3,7 +3,8 @@
 //! A line holds the time, the step echo the backend marked safe to log, the
 //! effect, the route, the error code and the duration. Nothing else from the
 //! screen is written: no reasons, no changes, no titles. Every change of the
-//! app limit, and every question about one with its answer, is a line too.
+//! app limit, and every question about one with its answer, is a line too,
+//! and so is every question about reading the clipboard, without the text.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -50,7 +51,7 @@ impl Audit {
     pub fn from_env(fake: bool) -> Self {
         let dir = resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake);
         Self {
-            dir,
+            dir: dir.map(crate::state::whole),
             reported: false,
         }
     }
@@ -77,8 +78,9 @@ impl Audit {
         self.append(&stamp, &text);
     }
 
-    /// Append one line about the app limit: the time, then `fields`, which
-    /// name apps and never a window's title. Never fails the caller.
+    /// Append one line about the app limit or a question: the time, then
+    /// `fields`, which name apps and never a window's title or a copied text.
+    /// Never fails the caller.
     pub fn note(&mut self, fields: Value) {
         let stamp = Utc::now();
         let mut line = serde_json::Map::new();

@@ -237,10 +237,45 @@ and `status` lists neither capability.
 
 `open https://example.org`, `open /tmp`, `open /no/such/file`. Expected: the
 first two open in the default apps with `route shell` (and `Confirmed` when
-a window appeared within 5 s); the third prints `Refused` with xdg-open's
-exit code. `open "-x"` prints `Invalid`. No shell is involved: a target such
-as `a; touch /tmp/pwned` must be handed to xdg-open as one argument and
-create no file.
+a window appeared within 5 s); the third prints `Failed` with
+`Some(NotFound)`, and xdg-open is not started. So does a plain word such as
+`gedit`. `open "-x"` prints `Invalid`. No shell is involved: `a; touch
+/tmp/pwned` is not found either and creates no file. Make a file with the name
+`/tmp/a; touch pwned.txt`: `open` with that name must hand it to xdg-open as
+one argument.
+
+## 11. Paste, the clipboard and the installed programs
+
+`linux_probe` has no commands for these. Check them with the `deskhawk`
+program, with a text editor open and your hands off after Return. `deskhawk
+see` gives the refs. Copy a word that is not private first, in a program that
+is no GTK 3 text view: that is the old content below.
+
+X11:
+
+| Command | Expected |
+|---|---|
+| `deskhawk act paste "Grüße, 世界" --into <the text field>` | exactly that text appears; `confirmed`, `paste <9 chars>`. Ctrl+V by hand then gives the old content, not the pasted text |
+| the same after you copied a picture | refused, says to use `type`; Ctrl+V by hand still gives the picture |
+| the same after you copied from a GTK 3 text view, such as Mousepad's | refused is expected. Say what happened |
+| `deskhawk act paste abc --into <a password field>` | refused; the field stays empty |
+| `deskhawk limit <the editor>`, another app in front, `deskhawk act paste abc` | refused with `out_of_scope`. `deskhawk limit --off` and Yes end that |
+| a paste, then close the program that you copied from, then Ctrl+V by hand | the old content still comes: the engine host hands it out |
+| the same, then copy something else and press Ctrl+V | what you copied last |
+| `deskhawk clipboard` | a box asks. No: the reply says that nothing was read. Yes: it shows the word you copied. With no answer the box closes after 30 s, as a No |
+
+To check with a clipboard manager running (KDE's Klipper for one): the pasted
+text must not be in its list.
+
+Wayland: `deskhawk act paste abc` and `deskhawk clipboard` print
+`unsupported`, and no box opens.
+
+Both: `deskhawk apps` lists the programs of the desktop's menu by their names
+in your language, without the ones that need a terminal. `deskhawk act open
+"<one of them>"` starts it. Then, with a window of that program open,
+`deskhawk limit <its window>` and `deskhawk apps`: the program is in the list.
+If it is not, send the `Exec` line of its desktop entry and the app name that
+`deskhawk windows` prints.
 
 ## What is known to be missing
 
@@ -257,3 +292,9 @@ create no file.
 - A window is matched to its X window by process id and title. Where that
   fails, the window is still read through AT-SPI but cannot be brought to
   the front, so input steps aimed at it are refused.
+- `paste` and `clipboard` on Wayland (the Clipboard portal is not built).
+- Clipboard content that its program hands over in parts (`INCR`), as it does
+  with a long text: `paste` is refused over it, and `clipboard` does not read
+  it.
+- After a `paste` no clipboard manager is asked to keep the old content
+  (`SAVE_TARGETS`). It is there for as long as the engine host runs.

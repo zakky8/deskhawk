@@ -7,8 +7,10 @@
 //! access list names the current user only, and a client checks that the
 //! pipe it reached belongs to that same user before it sends anything.
 
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -48,6 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetAncestor, GetForegroundWindow, MessageBoxW, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, IDYES,
     MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
 };
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostQuitMessage, SetTimer};
 
 /// Every DeskHawk pipe name starts with this.
 pub const PREFIX: &str = r"\\.\pipe\deskhawk-";
@@ -619,6 +622,42 @@ pub fn ask_yes_no(title: &str, question: &str) -> bool {
     answer == IDYES
 }
 
+thread_local! {
+    /// The box of this thread was open for as long as it may be.
+    static LATE: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn too_late(_: HWND, _: u32, _: usize, _: u32) {
+    LATE.set(true);
+    // SAFETY: a plain call. It ends the box, whose message loop runs this.
+    unsafe { PostQuitMessage(0) };
+}
+
+/// [`ask_yes_no`] with a box that closes by itself after `wait`. That is a
+/// No, and so is anything that goes wrong.
+pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> bool {
+    let (title, question) = (title.to_string(), question.to_string());
+    let ms = wait.as_millis().min(i32::MAX as u128) as u32;
+    // A thread of its own: the timer and the end of the message loop are
+    // this box's alone.
+    let asking = std::thread::Builder::new()
+        .name("deskhawk-question".into())
+        .spawn(move || {
+            // SAFETY: no window; the timer calls a function of this program
+            // on this thread.
+            let timer = unsafe { SetTimer(None, 0, ms, Some(too_late)) };
+            // Without it the box could stay open for ever.
+            if timer == 0 {
+                return false;
+            }
+            let yes = ask_yes_no(&title, &question);
+            // SAFETY: this thread's own timer.
+            let _ = unsafe { KillTimer(None, timer) };
+            yes && !LATE.get()
+        });
+    asking.is_ok_and(|asking| asking.join().unwrap_or(false))
+}
+
 /// The top-level window under a screen point, as the system hit-tests it,
 /// and the top of its owner chain (a menu's or a dialog's main window), as
 /// window ids. 0 when there is none.
@@ -758,5 +797,15 @@ mod tests {
         let mut text = String::new();
         BufReader::new(reader).read_to_string(&mut text).unwrap();
         assert_eq!(text, "last words\n");
+    }
+
+    #[test]
+    #[ignore = "opens a question box on the desktop for a second"]
+    fn a_box_that_nobody_answers_is_closed() {
+        let begun = std::time::Instant::now();
+        let wait = Duration::from_secs(1);
+        let question = "This box closes by itself after a second. Please leave it.";
+        assert!(!ask_yes_no_within("DeskHawk: a test", question, wait));
+        assert!(begun.elapsed() > wait / 2 && begun.elapsed() < wait * 10);
     }
 }

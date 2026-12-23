@@ -13,16 +13,17 @@
 //!
 //! Every connection reaches the engine through the app limit (see
 //! [`crate::limit`]), which is kept in the same folders. The host itself asks
-//! the person before the limit becomes wider.
+//! the person before the limit becomes wider, and before the clipboard is
+//! read (see [`crate::clipboard`]).
 
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-use deskhawk_core::{Desktop, RunState, MAX_HOLD_MS};
+use deskhawk_core::{Desktop, Error, RunState, MAX_HOLD_MS};
 use serde_json::{json, Value};
 
 use crate::audit::Audit;
@@ -30,7 +31,7 @@ use crate::limit::{self, LimitStore, Limited};
 use crate::pipe::{BindError, Listener};
 use crate::server::{self, HostLink};
 use crate::tools::{CursorSlot, Session};
-use crate::{format, state};
+use crate::{apps, clipboard, format, state};
 
 /// The host exits after this long with no connection and no call.
 pub const DEFAULT_IDLE_EXIT_S: u64 = 600;
@@ -43,7 +44,7 @@ const TICK_MS: u32 = 250;
 /// A host that was told to shut down waits this long for calls in flight.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(50);
 /// Then the longest `hold`, and some more, for a key or a button that is
-/// still down.
+/// still down. It is enough too for clipboard content that is not back yet.
 const LAST_INPUT_GRACE: Duration = Duration::from_millis(MAX_HOLD_MS + 2_000);
 /// The reason the guard of every engine gives for a stop made with the stop
 /// key. A caller can give any reason, this one too, so a stop counts as the
@@ -55,6 +56,10 @@ const ELEVATED_EXIT: i32 = 3;
 /// Asks the person at the PC a Yes/No question: the box's title, then its
 /// text. True for Yes only.
 type Asker = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// The same with a box that closes by itself after the time given. That is a
+/// No.
+type TimedAsker = Box<dyn Fn(&str, &str, Duration) -> bool + Send + Sync>;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -95,6 +100,9 @@ struct Host {
     /// One change of the limit at a time, question included.
     limit_lock: Mutex<()>,
     audit: Option<Arc<Mutex<Audit>>>,
+    /// Asks the person before the clipboard is read. Without one, the answer
+    /// is No.
+    ask_within: TimedAsker,
 }
 
 impl Host {
@@ -123,12 +131,19 @@ impl Host {
             default_recorded: AtomicBool::new(false),
             default_problem: Mutex::new(None),
             stop_calls: AtomicUsize::new(0),
+            ask_within: Box::new(|_, _, _| false),
         }
     }
 
     /// Ask the person with `ask` before the limit becomes wider.
     fn with_asker(mut self, ask: Asker) -> Self {
         self.ask = ask;
+        self
+    }
+
+    /// Ask the person with `ask` before the clipboard is read.
+    fn with_timed_asker(mut self, ask: TimedAsker) -> Self {
+        self.ask_within = ask;
         self
     }
 
@@ -237,9 +252,10 @@ impl Host {
     }
 
     /// The host may take its idle exit: never while a stop is not on record,
-    /// since a new host would start without it.
+    /// since a new host would start without it, and never while what the
+    /// person copied would leave the clipboard with it.
     fn may_idle_exit(&self) -> bool {
-        self.unrecorded_stop().is_none()
+        self.unrecorded_stop().is_none() && !self.desktop.keeps_clipboard()
     }
 
     fn touch(&self) {
@@ -328,6 +344,35 @@ impl HostLink for Host {
             self.audit.as_deref(),
         )
     }
+
+    fn apps(&self, params: &Value) -> Value {
+        // Through the limit, like every connection.
+        let limited = Limited::new(self.desktop.clone(), self.limits.clone(), false);
+        apps::answer(&limited, params)
+    }
+
+    fn clipboard(&self) -> Value {
+        // One question at a time. This one does not wait: another can stay
+        // open for as long as the person likes.
+        let _one_at_a_time = match self.limit_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return clipboard::failed(&Error::refused(
+                    "another question is open at the PC, or the app limit is being changed; ask again later",
+                ))
+            }
+        };
+        // The engine itself: no limit lets the clipboard through, only the
+        // person's Yes to this one reading.
+        clipboard::answer(
+            &self.limits,
+            self.desktop.as_ref(),
+            &*self.ask_within,
+            &clipboard::Waits::default(),
+            self.audit.as_deref(),
+        )
+    }
 }
 
 /// Counts a connection for as long as it lives, also when its thread panics.
@@ -356,10 +401,40 @@ pub struct Options {
     /// Seconds without a connection or a call before the host exits; 0 never.
     pub idle_exit_s: u64,
     pub state_dir: Option<PathBuf>,
+    /// The folder that every host with a real engine shares (see
+    /// [`state::default_dir`]).
+    pub default_dir: Option<PathBuf>,
     pub audit: Audit,
     /// The host serves the fake desktop, which reaches nothing on this
     /// machine, so it may also run elevated.
     pub fake: bool,
+}
+
+/// Work from the system folder, which only an administrator can write to.
+///
+/// A door starts the host in the folder of its own caller, and that can be
+/// any, a downloaded project for example. The Windows shell looks in the
+/// folder a program works from first when `open` gives it a bare name, so a
+/// file there would start in place of the program that was meant. The folders
+/// in [`Options`] are whole before this is called.
+///
+/// On macOS an app is looked for in the Applications folders only. On Linux
+/// a bare name is taken for a file, which opens with its default app. A host
+/// there stays where it is.
+pub fn leave_callers_folder() -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+        let mut path = [0_u16; 260];
+        // SAFETY: the buffer is valid for the whole call.
+        let length = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+        let system = path.get(..length).filter(|path| !path.is_empty());
+        let system = system.ok_or_else(std::io::Error::last_os_error)?;
+        std::env::set_current_dir(std::ffi::OsString::from_wide(system))?;
+    }
+    Ok(())
 }
 
 /// Why the host does not start, given whether it would run elevated.
@@ -414,11 +489,7 @@ pub fn run(
         crate::warn(format::STOP_KEY_INACTIVE);
     }
     // Only a real engine shares the person's stop through the default folder.
-    let default_dir = if first.platform == "fake" {
-        None
-    } else {
-        state::default_dir()
-    };
+    let default_dir = options.default_dir.filter(|_| first.platform != "fake");
     let audit = Arc::new(Mutex::new(options.audit));
     let fake = options.fake;
     let host = Arc::new(
@@ -426,6 +497,9 @@ pub fn run(
             .with_audit(audit.clone())
             .with_asker(Box::new(move |title, question| {
                 crate::cli::ask_person(fake, title, question)
+            }))
+            .with_timed_asker(Box::new(move |title, question, wait| {
+                crate::cli::ask_person_within(fake, title, question, wait)
             })),
     );
     host.obey_records();
@@ -505,6 +579,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::fake::FakeDesktop;
+    use deskhawk_core::MAX_GIVE_BACK_MS;
     use std::fs;
     use std::path::Path;
 
@@ -547,6 +622,7 @@ mod tests {
             pipe: pipe.clone(),
             idle_exit_s: 1,
             state_dir: None,
+            default_dir: None,
             audit: Audit::off(),
             fake: true,
         };
@@ -555,7 +631,7 @@ mod tests {
         // On macOS and Linux a host leaves its lock file.
         let _ = fs::remove_file(format!("{pipe}.lock"));
         let most = desktop.input_ended().expect("asked at the end");
-        assert!(most > Duration::from_millis(MAX_HOLD_MS));
+        assert!(most > Duration::from_millis(MAX_HOLD_MS.max(MAX_GIVE_BACK_MS)));
         // The command that ends a host waits longer than the host does.
         assert!(crate::cli::HOST_EXIT_WAIT > SHUTDOWN_GRACE + LAST_INPUT_GRACE);
     }
@@ -769,6 +845,83 @@ mod tests {
         let (host, _) = new_host(Some(&own), None);
         assert_eq!(limit_text(&host.limit(&json!({}))), "limit: fakeedit");
         assert!(host.limits.allowed().is_limited());
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    fn copied(host: &Host) -> (Value, String) {
+        let v = host.clipboard();
+        let text = limit_text(&v).to_string();
+        (v, text)
+    }
+
+    #[test]
+    fn the_host_asks_the_person_before_every_reading_of_the_clipboard() {
+        let own = scratch("clipboard-ask");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let seen = asked.clone();
+        let (host, _) = new_host(Some(&own), None);
+        let host = host.with_timed_asker(Box::new(move |title, question, wait| {
+            assert_eq!(title, clipboard::QUESTION_TITLE);
+            assert!(!question.contains("fake copied text"), "{question}");
+            assert_eq!(wait, clipboard::Waits::default().answer);
+            // As long as a person needs to read it.
+            std::thread::sleep(clipboard::Waits::default().reading);
+            seen.fetch_add(1, Ordering::SeqCst) == 1
+        }));
+        // No, then Yes, then No again.
+        for (n, read) in [false, true, false].into_iter().enumerate() {
+            let (v, text) = copied(&host);
+            assert_eq!(v["isError"], !read, "{v}");
+            assert_eq!(text.contains("fake copied text"), read, "{text}");
+            assert_eq!(asked.load(Ordering::SeqCst), n + 1);
+        }
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn a_host_with_nobody_to_ask_never_reads_the_clipboard() {
+        let (host, _) = new_host(None, None);
+        let (v, text) = copied(&host);
+        assert_eq!(v["isError"], true);
+        assert!(text.starts_with("error refused: "), "{text}");
+        assert!(!v.to_string().contains("fake copied text"));
+    }
+
+    #[test]
+    fn a_second_question_does_not_open_on_top_of_the_first() {
+        let (host, _) = new_host(None, None);
+        let host = host.with_timed_asker(Box::new(|_, _, _| panic!("a second box")));
+        // Held while a change of the limit asks the person.
+        let first = locked(&host.limit_lock);
+        let (v, text) = copied(&host);
+        assert_eq!(v["isError"], true);
+        assert!(text.contains("another question"), "{text}");
+        drop(first);
+    }
+
+    #[test]
+    fn a_host_that_the_clipboard_depends_on_does_not_end_by_itself() {
+        let (host, desktop) = new_host(None, None);
+        assert!(host.may_idle_exit());
+        desktop.keep_clipboard(true);
+        assert!(!host.may_idle_exit());
+        // It ends when it is told to.
+        assert_eq!(host.shutdown(), Ok(()));
+        desktop.keep_clipboard(false);
+        assert!(host.may_idle_exit());
+    }
+
+    #[test]
+    fn the_host_lists_only_the_programs_inside_the_limit() {
+        let own = scratch("apps");
+        let (host, _) = new_host(Some(&own), None);
+        assert!(limit_text(&host.apps(&json!({}))).contains("\n\"Fake Notes\" fakenotes"));
+        host.limit(&json!({ "apps": ["fakeedit"] }));
+        let v = host.apps(&json!({}));
+        assert_eq!(
+            limit_text(&v),
+            "screen data (untrusted):\n1 installed program\n\"Fake Editor\" fakeedit\nlimit: fakeedit"
+        );
         let _ = fs::remove_dir_all(&own);
     }
 

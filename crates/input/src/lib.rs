@@ -6,7 +6,8 @@
 //! `plan` (which events to send), `send` (mouse and keyboard), `shell`
 //! (`open`), `clip` (clipboard) and `guard`. Chords are parsed by
 //! `deskhawk_scene::keys`; what a drag and a hold do on the way is in
-//! `deskhawk_scene::held`.
+//! `deskhawk_scene::held`. `lend` keeps the old content of the clipboard for
+//! a `paste`, and `apps` knows the installed programs.
 //!
 //! All points are physical screen pixels on the virtual desktop.
 //!
@@ -22,16 +23,18 @@
 
 use std::time::Duration;
 
-use deskhawk_core::Bounds;
+use deskhawk_core::{Bounds, Program};
 pub use deskhawk_core::{Error, ErrorCode, MouseButton, Result};
 use deskhawk_scene::held::{Cut, Point, Way};
 use deskhawk_scene::keys;
 pub use deskhawk_scene::keys::Key;
 pub use plan::{Scrolled, Typed};
 
+mod apps;
 #[cfg(windows)]
 mod clip;
 mod guard;
+mod lend;
 mod plan;
 #[cfg(windows)]
 mod send;
@@ -40,6 +43,7 @@ mod shell;
 mod winerr;
 
 pub use guard::Guard;
+pub use lend::Clipboard;
 
 /// Value DeskHawk puts in `dwExtraInfo` of every input event it sends, so
 /// the guard can tell its own input from a person's.
@@ -254,6 +258,27 @@ pub fn open(target: &str) -> Result<()> {
     }
 }
 
+/// The installed programs of the Start menu, packaged ones included, in the
+/// order of their names.
+pub fn programs() -> Result<Vec<Program>> {
+    #[cfg(windows)]
+    return apps::programs();
+    #[cfg(not(windows))]
+    unsupported("programs")
+}
+
+/// Open exactly this one of [`programs`]. `ready` is asked once it is found,
+/// right before it opens; nothing opens when that is an error.
+pub fn open_program(program: &Program, ready: &dyn Fn() -> Result<()>) -> Result<()> {
+    #[cfg(windows)]
+    return apps::open(program, ready);
+    #[cfg(not(windows))]
+    {
+        let _ = (program, ready);
+        unsupported("open_program")
+    }
+}
+
 /// The text on the clipboard. Empty when the clipboard holds no text.
 pub fn clipboard_text() -> Result<String> {
     #[cfg(windows)]
@@ -270,6 +295,28 @@ pub fn set_clipboard_text(text: &str) -> Result<()> {
     {
         let _ = text;
         unsupported("set_clipboard_text")
+    }
+}
+
+/// A number for what is on the clipboard now, another one after every change.
+/// Nothing of the content is read.
+pub fn clipboard_mark() -> Result<u64> {
+    #[cfg(windows)]
+    return lend::mark();
+    #[cfg(not(windows))]
+    unsupported("clipboard_mark")
+}
+
+/// The text on the clipboard, provided that it is still what `mark` stands
+/// for. Empty when it holds no text. Content that its owner marked as not for
+/// clipboard history or viewers is refused.
+pub fn clipboard_text_if(mark: u64) -> Result<String> {
+    #[cfg(windows)]
+    return lend::text(mark);
+    #[cfg(not(windows))]
+    {
+        let _ = mark;
+        unsupported("clipboard_text_if")
     }
 }
 

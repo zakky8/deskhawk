@@ -6,6 +6,7 @@
 //! `TESTING.md` lists the checks a tester has to make on a real Mac.
 
 mod ax;
+mod board;
 mod capture;
 mod events;
 mod input;
@@ -21,7 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use deskhawk_core::{Error, ErrorCode, Rect, Result, WindowInfo};
+use deskhawk_core::{Error, ErrorCode, Program, Rect, Result, WindowInfo};
+use deskhawk_scene::paste::Clipboard;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_graphics::{CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
@@ -233,5 +235,37 @@ impl Sys for MacSys {
         if let Some(events) = lock(&self.events).take() {
             events.stop();
         }
+    }
+
+    fn focused(&self) -> Option<Handle> {
+        read::focused()
+    }
+
+    fn holds_focus(&self, handle: &Handle) -> bool {
+        read::holds_focus(handle)
+    }
+
+    fn field_text(&self, handle: &Handle) -> Option<String> {
+        read::field_text(handle)
+    }
+
+    fn answers(&self, pid: u32) -> bool {
+        read::answers(pid)
+    }
+
+    fn clipboard(&self) -> &dyn Clipboard {
+        &board::General
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        board::mark()
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        board::text(mark)
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        open::programs()
     }
 }

@@ -6,7 +6,8 @@
 
 use deskhawk_core::{
     LookTarget, MouseButton, Query, Rect, Step, Target, WaitUntil, WindowInfo, WindowSel,
-    MAX_DRAG_MS, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_TYPE_CHARS, MAX_WAIT_MS, MIN_HOLD_MS,
+    MAX_DRAG_MS, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_PASTE_CHARS, MAX_PASTE_MS, MAX_STEPS,
+    MAX_TYPE_CHARS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
 use serde_json::{Map, Value};
 
@@ -60,10 +61,13 @@ pub const DEFAULT_WAIT_FOR_MS: u64 = 5_000;
 
 /// Why a `type` step longer than [`MAX_TYPE_CHARS`] is refused.
 const TYPE_TOO_LONG: &str = "text is longer than 10000 characters; send it in several steps";
+/// Why a `paste` step longer than [`MAX_PASTE_CHARS`] is refused.
+const PASTE_TOO_LONG: &str = "text is longer than 100000 characters; send it in several steps";
 
 /// Check steps that did not come through [`step`] (the engine's own door
 /// takes them as core types): every `type` text must be at most
-/// [`MAX_TYPE_CHARS`] characters. The error is the message to return.
+/// [`MAX_TYPE_CHARS`] characters, and every `paste` text at most
+/// [`MAX_PASTE_CHARS`]. The error is the message to return.
 pub fn check_type_lengths(steps: &[Step]) -> Result<(), String> {
     let too_long = steps.iter().any(|s| match s {
         Step::Type { text, .. } => text.chars().count() > MAX_TYPE_CHARS,
@@ -71,35 +75,39 @@ pub fn check_type_lengths(steps: &[Step]) -> Result<(), String> {
     });
     if too_long {
         Err(format!("type: {TYPE_TOO_LONG}"))
+    } else if steps
+        .iter()
+        .any(|s| matches!(s, Step::Paste { text, .. } if text.chars().count() > MAX_PASTE_CHARS))
+    {
+        Err(format!("paste: {PASTE_TOO_LONG}"))
     } else {
         Ok(())
     }
 }
 
-/// In a call that holds something down, its holds, its drags and its waits
-/// together stay within [`MAX_WAIT_MS`], each counted with the longest it may
-/// take. In a call without a `hold` or a `drag` every wait has that time for
-/// itself. The error is the message to return.
+/// In a call that holds something down or pastes, its holds, its drags, its
+/// pastes and its waits together stay within [`MAX_WAIT_MS`], each counted
+/// with the longest it may take. In a call without a `hold`, a `drag` or a
+/// `paste` every wait has that time for itself. The error is the message to
+/// return.
 pub fn check_time(steps: &[Step]) -> Result<(), String> {
     let mut held = false;
     let mut most: u64 = 0;
     for step in steps {
-        most += match step {
-            Step::Hold { ms, .. } => {
-                held = true;
-                (*ms).min(MAX_HOLD_MS)
-            }
-            Step::Drag { .. } => {
-                held = true;
-                MAX_DRAG_MS
-            }
+        let waits = matches!(step, Step::Wait { .. } | Step::WaitFor { .. });
+        let longest = match step {
+            Step::Hold { ms, .. } => (*ms).min(MAX_HOLD_MS),
+            Step::Drag { .. } => MAX_DRAG_MS,
+            Step::Paste { .. } => MAX_PASTE_MS,
             Step::Wait { ms } | Step::WaitFor { timeout_ms: ms, .. } => (*ms).min(MAX_WAIT_MS),
-            _ => 0,
+            _ => continue,
         };
+        held |= !waits;
+        most += longest;
     }
     if held && most > MAX_WAIT_MS {
         return Err(format!(
-            "the holds, drags and waits of one act may take {MAX_WAIT_MS} ms together (a drag counts as {MAX_DRAG_MS}), not {most}; send them in several calls"
+            "the holds, drags, pastes and waits of one act may take {MAX_WAIT_MS} ms together (a drag counts as {MAX_DRAG_MS}, a paste as {MAX_PASTE_MS}), not {most}; send them in several calls"
         ));
     }
     Ok(())
@@ -107,7 +115,7 @@ pub fn check_time(steps: &[Step]) -> Result<(), String> {
 
 const VERBS: &[&str] = &[
     "click", "invoke", "set", "type", "key", "hover", "drag", "hold", "scroll", "toggle", "select",
-    "expand", "collapse", "focus", "open", "wait", "wait_for",
+    "expand", "collapse", "focus", "open", "wait", "wait_for", "paste",
 ];
 
 /// A malformed argument: which field, what is wrong, and one correct example.
@@ -833,6 +841,25 @@ pub fn step(v: &Value, index: usize) -> Parsed<Step> {
             let ms = int_in(val, &field, 0, MAX_WAIT_MS as i64, EX)?;
             Ok(Step::Wait { ms: ms as u64 })
         }
+        "paste" => {
+            const EX: &str = r#"{"paste":"a long text","into":"e5"}"#;
+            keys(&["paste", "into"], EX)?;
+            let text = string(val, &field, EX)?;
+            if text.is_empty() {
+                return Err(ArgError::new(&field, "must not be empty", EX));
+            }
+            if text.chars().count() > MAX_PASTE_CHARS {
+                return Err(ArgError::new(&field, PASTE_TOO_LONG, EX));
+            }
+            let into = match opt(map, "into") {
+                Some(r) => Some(element_ref(r, &format!("{at}.into"), EX)?),
+                None => None,
+            };
+            Ok(Step::Paste {
+                text: text.to_string(),
+                into,
+            })
+        }
         _ => {
             const EX: &str = r#"{"wait_for":{"text":"Saved"},"timeout_ms":5000}"#;
             keys(&["wait_for", "timeout_ms"], EX)?;
@@ -1193,6 +1220,24 @@ mod tests {
                 target: Target::Point { x: 100, y: 200 },
                 dx: -2,
                 dy: 0
+            }
+        );
+    }
+
+    #[test]
+    fn paste_forms() {
+        assert_eq!(
+            ok(json!({"paste": "a\nb", "into": "e5"})),
+            Step::Paste {
+                text: "a\nb".into(),
+                into: Some("e5".into())
+            }
+        );
+        assert_eq!(
+            ok(json!({"paste": " then ", "into": null})),
+            Step::Paste {
+                text: " then ".into(),
+                into: None
             }
         );
     }
@@ -1583,6 +1628,68 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_text_is_at_most_100000_characters() {
+        assert_eq!(bad(json!({"paste": ""})).field, "steps[2].paste");
+        assert_eq!(bad(json!({"paste": ["a"]})).field, "steps[2].paste");
+        assert_eq!(
+            bad(json!({"paste": "x", "into": "Name"})).field,
+            "steps[2].into"
+        );
+        assert_eq!(
+            bad(json!({"paste": "x", "text": "y"})).field,
+            "steps[2].text"
+        );
+        assert!(PASTE_TOO_LONG.contains(&MAX_PASTE_CHARS.to_string()));
+        let longest = "\u{4F60}".repeat(MAX_PASTE_CHARS);
+        ok(json!({"paste": longest.clone()}));
+        let e = bad(json!({"paste": format!("{longest}x")}));
+        assert_eq!(
+            (e.field.as_str(), e.problem.as_str()),
+            ("steps[2].paste", PASTE_TOO_LONG)
+        );
+        // The same limit for steps that come as core types.
+        let pasted = |n: usize| Step::Paste {
+            text: "a".repeat(n),
+            into: None,
+        };
+        assert_eq!(check_type_lengths(&[pasted(MAX_PASTE_CHARS)]), Ok(()));
+        assert_eq!(
+            check_type_lengths(&[pasted(1), pasted(MAX_PASTE_CHARS + 1)]),
+            Err("paste: text is longer than 100000 characters; send it in several steps".into())
+        );
+    }
+
+    #[test]
+    fn a_call_that_pastes_ends_within_45_seconds() {
+        let paste = || json!({"paste": "x"});
+        let taken = |list: Vec<Value>| steps(Some(&Value::Array(list)));
+        // Five pastes are 45 s, and so are four with 9 s of waits.
+        assert!(taken(vec![paste(); 5]).is_ok());
+        assert!(taken([vec![paste(); 4], vec![json!({"wait": 9_000})]].concat()).is_ok());
+        for more in [
+            paste(),
+            json!({"wait": 1}),
+            json!({"wait_for": {"text": "x"}, "timeout_ms": 1}),
+        ] {
+            let e = taken([vec![paste(); 5], vec![more]].concat()).unwrap_err();
+            assert_eq!(e.field, "steps");
+            assert!(e.problem.contains("several calls"), "{}", e.problem);
+        }
+        // Clicks count for nothing, and waits alone each have their own
+        // time, as ever.
+        assert!(taken([vec![paste(); 5], vec![json!({"click": "e1"})]].concat()).is_ok());
+        assert!(taken(vec![json!({"wait": 45_000}); 32]).is_ok());
+        // Core types from the engine's own door are counted the same way.
+        let core = Step::Paste {
+            text: "x".into(),
+            into: None,
+        };
+        assert_eq!(check_time(&vec![core.clone(); 5]), Ok(()));
+        assert!(check_time(&vec![core; 6]).unwrap_err().contains("54000"));
+        assert_eq!(check_time(&[]), Ok(()));
+    }
+
+    #[test]
     fn scroll_mistakes() {
         assert_eq!(bad(json!({"scroll": "e9"})).field, "steps[2].dy");
         assert_eq!(
@@ -1724,6 +1831,7 @@ mod tests {
             r#"{"open":"notepad"}"#,
             r#"{"wait":500}"#,
             r#"{"wait_for":{"text":"Saved"},"timeout_ms":5000}"#,
+            r#"{"paste":"a long text","into":"e5"}"#,
         ] {
             let v: Value = serde_json::from_str(example).unwrap();
             step(&v, 0).unwrap_or_else(|e| panic!("{example}: {}", e.message()));

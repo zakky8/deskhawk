@@ -26,6 +26,7 @@ mod imp {
     use std::time::Duration;
 
     use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
@@ -87,7 +88,15 @@ mod imp {
         }
         result.map_err(|e| {
             debug(|| format!("open: ShellExecuteExW failed: {:#010x}", e.code().0 as u32));
-            winerr::os("open failed", &e)
+            let failed = winerr::os("open failed", &e);
+            // Nothing of that name is told apart from a thing that is there
+            // and did not open, such as one that the person said no to.
+            match winerr::win32_code(&e) {
+                Some(code) if [ERROR_FILE_NOT_FOUND.0, ERROR_PATH_NOT_FOUND.0].contains(&code) => {
+                    Error::not_found(failed.message)
+                }
+                _ => failed,
+            }
         })
     }
 }

@@ -21,6 +21,7 @@
 //!   the events to post.
 //! - `windows` joins the Quartz window list with what apps say about their
 //!   windows and turns two lists into timeline entries.
+//! - `board` lends the pasteboard to `paste` and reads it for `clipboard`.
 //! - `signals` holds the dirty marks; `guard` tells the person's input from
 //!   the engine's and knows the stop key; `open` decides what a target is.
 //! - `engine`, `actions` and `look` are the behaviour, written against the
@@ -36,6 +37,7 @@
 
 mod actions;
 mod axnames;
+mod board;
 mod down;
 mod engine;
 mod find;
@@ -61,8 +63,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deskhawk_core::{
-    Bounds, Change, Desktop, FindHit, Look, LookTarget, Query, SeeOptions, Snapshot, Status, Step,
-    StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    Bounds, Change, Desktop, FindHit, Look, LookTarget, Program, Query, SeeOptions, Snapshot,
+    Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 pub use deskhawk_core::{Error, ErrorCode, Result};
 pub use deskhawk_scene::keys::Key;
@@ -231,6 +233,22 @@ impl Desktop for MacDesktop {
 
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most)
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        self.engine.programs()
+    }
+
+    fn open_program(&self, program: &Program, bounds: &dyn Bounds) -> Result<StepResult> {
+        Ok(self.engine.open_program(program, bounds))
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        self.engine.sys.clipboard_mark()
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        self.engine.sys.clipboard_text(mark)
     }
 }
 

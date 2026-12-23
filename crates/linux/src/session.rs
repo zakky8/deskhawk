@@ -71,6 +71,14 @@ pub fn no_look_reason(kind: SessionKind) -> &'static str {
     }
 }
 
+/// The sentence for the clipboard where it cannot be reached.
+pub fn no_clipboard_reason(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Wayland => "on Wayland only the app with the keyboard focus gets the clipboard, and another program needs the Clipboard portal; that route is not built",
+        _ => "there is no X11 display whose clipboard could be used",
+    }
+}
+
 // ----------------------------------------------------------------- open
 
 /// Check and tidy a target for `open` with the shared rules for Linux (see
@@ -80,6 +88,15 @@ pub fn no_look_reason(kind: SessionKind) -> &'static str {
 /// schemes and script files `Refused`.
 pub fn clean_target(target: &str) -> Result<&str> {
     deskhawk_scene::open::clean_target(target, Platform::Linux)
+}
+
+/// Is there anything for the opener in a checked target: a file that
+/// `exists`, an address, or what may be the name of a site? A plain word is
+/// none of these, and some openers would look for a site of that name.
+pub fn may_open(target: &str, exists: bool) -> bool {
+    let site = target.contains('.') && !target.starts_with('/');
+    let site = site && !target.contains(char::is_whitespace);
+    exists || site || deskhawk_scene::open::scheme(target).is_some()
 }
 
 // --------------------------------------------------------------- pixels
@@ -212,6 +229,20 @@ mod tests {
         assert!(no_input_reason(SessionKind::Wayland).contains("not built"));
         assert!(no_look_reason(SessionKind::Wayland).contains("portal"));
         assert!(no_input_reason(SessionKind::Unknown).contains("X11"));
+        assert!(no_clipboard_reason(SessionKind::Wayland).contains("not built"));
+        assert!(no_clipboard_reason(SessionKind::Unknown).contains("X11"));
+    }
+
+    #[test]
+    fn the_opener_gets_no_plain_word() {
+        for target in ["https://example.org", "mailto:a@example.org", "file:///a"] {
+            assert!(may_open(target, false), "{target}");
+        }
+        assert!(may_open("www.example.org/a", false));
+        for target in ["Text Editor", "gedit", "/no/such.file", "v 1.2"] {
+            assert!(!may_open(target, false), "{target}");
+            assert!(may_open(target, true), "{target}");
+        }
     }
 
     #[test]

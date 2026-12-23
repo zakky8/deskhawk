@@ -22,6 +22,8 @@
 //!   timeline entries; `signals` holds the dirty marks; `guard` is the stop
 //!   latch and the person's-input clock; `keysyms` and `plan` work out X11
 //!   input events; `session` tells X11 from Wayland.
+//! - `selection` lends the clipboard to `paste` and reads it for
+//!   `clipboard`; `entries` reads the desktop entries of installed programs.
 //! - `os` (Linux only) implements `System`: `bus` and `reader` speak AT-SPI
 //!   through `zbus`, `x11` and `xwatch` speak X11 through `x11rb`.
 //!
@@ -44,8 +46,12 @@ pub mod winlog;
 
 mod actions;
 mod engine;
+#[cfg(any(target_os = "linux", test))]
+mod entries;
 mod find;
 mod look;
+#[cfg(any(target_os = "linux", test))]
+mod selection;
 
 #[cfg(target_os = "linux")]
 mod os;
@@ -57,8 +63,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deskhawk_core::{
-    Bounds, Change, Desktop, FindHit, Look, LookTarget, Query, SeeOptions, Snapshot, Status, Step,
-    StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    Bounds, Change, Desktop, FindHit, Look, LookTarget, Program, Query, SeeOptions, Snapshot,
+    Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 
 pub use deskhawk_core::{Error, ErrorCode, Result};
@@ -218,5 +224,25 @@ impl Desktop for LinuxDesktop {
 
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most)
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        self.engine.programs()
+    }
+
+    fn open_program(&self, program: &Program, bounds: &dyn Bounds) -> Result<StepResult> {
+        Ok(self.engine.open_program(program, bounds))
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        self.engine.sys.clipboard_mark()
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        self.engine.sys.clipboard_text(mark)
+    }
+
+    fn keeps_clipboard(&self) -> bool {
+        self.engine.sys.keeps_clipboard()
     }
 }

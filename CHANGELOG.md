@@ -4,6 +4,25 @@ All notable changes to this project are recorded in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The step `paste <text> [--into <ref>]` puts a text of up to 100,000 characters into a field over the clipboard, for long or non-Latin text. The old clipboard content comes back however the step ends, and the step is refused when that content could not be put back whole. It is `confirmed` only when the field's own text shows what was pasted. It has been tested with a pretend clipboard only. See "The clipboard" in `docs/safety.md`.
+- `deskhawk clipboard` prints the text on the clipboard once, after a Yes from the person at the PC in a box that closes as a No after 30 seconds. Content marked as not for clipboard history or viewers is not read.
+- `deskhawk apps [TEXT]` lists the installed programs by their display names, under an app limit only those inside it.
+- `open` also takes such a display name. Two programs with one name are an error that lists both.
+
+### Changed
+
+- `open` reports `not_found` when there is nothing of that name: on Windows in place of `os`, and on Linux, for a plain word or a full path, at once and without starting `xdg-open`.
+- What a step has to say is cut at 300 characters instead of 200, on its line and in the JSON, so that an error can name two programs.
+- For programs that use the crates: `Step` has a new variant, `Paste`, and `Desktop` has new optional methods for the clipboard and the installed programs.
+
+### Fixed
+
+- Windows: the engine host works from the system folder. It used to stay in the folder of the command that started it, where `open` with a bare name such as `notepad` could find another file of that name. A file or folder of your own needs its full path in `open`.
+
 ## [0.1.6] - 2026-12-23
 
 ### Added

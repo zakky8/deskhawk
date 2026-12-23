@@ -2738,3 +2738,6 @@ fn the_new_steps_are_refused_like_all_real_input() {
     });
     refused(&sys, &desk, ErrorCode::NoAccess);
 }
+
+#[path = "paste_tests.rs"]
+mod paste;

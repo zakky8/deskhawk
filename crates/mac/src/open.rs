@@ -5,7 +5,7 @@
 //! never split into a program and arguments and never passed to a shell, so
 //! `open` cannot run a command line.
 
-use deskhawk_core::{Error, Result};
+use deskhawk_core::{Error, Program, Result};
 use deskhawk_scene::open::Platform;
 
 /// What kind of thing a target names.
@@ -98,6 +98,37 @@ pub fn bundle_file_name(name: &str) -> String {
     } else {
         format!("{lower}.app")
     }
+}
+
+/// Is this the path of an app bundle?
+pub fn is_bundle(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    name.len() > ".app".len() && name.ends_with(".app")
+}
+
+/// The app at this path as the person knows it. `shown` is what Finder writes
+/// under it, with or without ".app"; `called` is what the app calls itself,
+/// by which the window list names it.
+pub fn program(path: &str, shown: &str, called: Option<String>) -> Option<Program> {
+    let bare = |name: &str| {
+        let name = name.trim();
+        let end = name.len().saturating_sub(".app".len());
+        match name.get(end..) {
+            Some(kind) if kind.eq_ignore_ascii_case(".app") => name[..end].to_string(),
+            _ => name.to_string(),
+        }
+    };
+    let file = bare(path.rsplit('/').next()?);
+    let name = match bare(shown) {
+        name if name.is_empty() => file.clone(),
+        name => name,
+    };
+    Some(Program {
+        app: called.unwrap_or(file).trim().to_lowercase(),
+        id: path.to_string(),
+        name,
+    })
+    .filter(|program| !program.name.is_empty())
 }
 
 #[cfg(test)]
@@ -246,5 +277,32 @@ mod tests {
         assert_eq!(app_folders("").len(), 4);
         assert_eq!(bundle_file_name("TextEdit"), "textedit.app");
         assert_eq!(bundle_file_name(" Safari.APP "), "safari.app");
+    }
+
+    #[test]
+    fn an_app_has_the_name_that_is_shown_and_the_one_its_windows_go_by() {
+        let one = |path: &str, shown: &str, called: Option<&str>| {
+            let p = program(path, shown, called.map(str::to_string)).unwrap();
+            assert_eq!(p.id, path);
+            (p.name, p.app)
+        };
+        let pair = |name: &str, app: &str| (name.to_string(), app.to_string());
+        let path = "/Applications/Visual Studio Code.app";
+        assert_eq!(
+            one(path, "Visual Studio Code", Some("Code")),
+            pair("Visual Studio Code", "code")
+        );
+        // Finder shows the ending when it is told to.
+        assert_eq!(
+            one("/System/Applications/Notes.app", "Notizen.app", None),
+            pair("Notizen", "notes")
+        );
+        assert_eq!(one("/Applications/A.app", " ", None), pair("A", "a"));
+        for path in ["/Applications/A.app", "/x/B.APP"] {
+            assert!(is_bundle(path), "{path}");
+        }
+        for path in ["/Applications", "/x/.app", "/x/A.apps", "/A.app/Contents"] {
+            assert!(!is_bundle(path), "{path}");
+        }
     }
 }

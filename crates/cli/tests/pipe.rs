@@ -146,8 +146,12 @@ impl Bed {
     fn start_host(&mut self, extra: &[&str]) -> u32 {
         let mut args = vec!["--fake", "serve"];
         args.extend_from_slice(extra);
-        let child = self
-            .command(&args)
+        self.start_host_as(self.command(&args))
+    }
+
+    /// The same with the test's own command.
+    fn start_host_as(&mut self, mut serve: Command) -> u32 {
+        let child = serve
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -269,6 +273,8 @@ fn version_and_help() {
         &["mcp", "--help"],
         &["skill", "--help"],
         &["bench", "--help"],
+        &["apps", "--help"],
+        &["clipboard", "--help"],
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
@@ -298,6 +304,8 @@ fn version_and_help() {
             "DESKHAWK_STATE_DIR",
             "DESKHAWK_PIPE",
             "DESKHAWK_NO_AUTOSTART",
+            "deskhawk apps [TEXT]",
+            "deskhawk clipboard",
         ] {
             assert!(out.contains(word), "{word} is missing from the help");
         }
@@ -375,6 +383,10 @@ fn mistakes_end_with_code_2_before_anything_is_sent() {
         &["--fake", "skill", "--install", "codex", "--prefer=yes"],
         &["--fake", "bench", "--runs", "0"],
         &["--fake", "bench", "--runs"],
+        &["--fake", "apps", "a", "b"],
+        &["--fake", "clipboard", "now"],
+        &["--fake", "clipboard", "--yes"],
+        &["--fake", "act", "paste"],
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!(code, 2, "{args:?}: {err}");
@@ -420,6 +432,8 @@ fn with_no_host_and_starting_turned_off_the_exit_code_is_3() {
         &["--fake", "wait", "change"],
         &["--fake", "look"],
         &["--fake", "bench"],
+        &["--fake", "apps"],
+        &["--fake", "clipboard"],
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!((code, out.as_str()), (3, ""), "{args:?}: {err}");
@@ -551,12 +565,21 @@ fn skill_prints_the_file_and_installs_it_only_where_told() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(out, text);
     assert!(out.starts_with("---\nname: deskhawk\ndescription: "));
-    // Reading and acting are approved ahead; `resume`, `serve`, `skill`,
-    // `bench` and `pilot` are not, and neither is every command at once.
+    // Reading and acting are approved ahead; the commands listed below are
+    // not, and neither is every command at once.
     assert!(out.contains("\nallowed-tools:\n  - Bash(deskhawk see*)\n"));
     assert!(out.contains("\n  - Bash(deskhawk stop*)\n---\n"));
     assert!(!out.contains("Bash(deskhawk *)"));
-    for held in ["resume", "limit", "serve", "skill", "bench", "pilot"] {
+    for held in [
+        "resume",
+        "limit",
+        "serve",
+        "skill",
+        "bench",
+        "pilot",
+        "apps",
+        "clipboard",
+    ] {
         assert!(!out.contains(&format!("Bash(deskhawk {held}")), "{held}");
     }
 
@@ -1744,6 +1767,101 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
         let (code, _, err) = bed.run(args);
         assert_eq!(code, 2, "{args:?}: {err}");
     }
+}
+
+/// The fake desktop has a pretend clipboard and pretend programs, and nobody
+/// to ask: nothing here reaches the person's own.
+#[test]
+fn programs_a_paste_and_the_clipboard_through_the_command_line() {
+    let mut bed = Bed::new("apps");
+    bed.start_host(&[]);
+    let (code, out, err) = bed.run(&["--fake", "apps", "player"]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(
+        out,
+        "screen data (untrusted):\n2 installed programs for \"player\"\n\
+         \"Fake Player\" fakeplayer id fake/player-1\n\
+         \"Fake Player\" fakeplayer id fake/player-2\n"
+    );
+    let (code, out, _) = bed.run(&["--fake", "act", "open", "Fake Player"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("fake/player-1 or fake/player-2"), "{out}");
+    let (code, out, _) = bed.run(&["--fake", "act", "open", "fake/player-2"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out, _) = bed.run(&["--fake", "act", "open", "Fake Players"]);
+    assert_eq!(code, 0, "the fake desktop opens any other name: {out}");
+
+    bed.run(&["--fake", "see", "--window", "0x1001"]);
+    let (code, out, _) = bed.run(&["--fake", "act", "paste", "Grüße", "--into", "e3"]);
+    assert_eq!(code, 0, "{out}");
+    let text = untimed(&out);
+    assert!(
+        text.contains("1. paste <5 chars> into e3 -> confirmed (clipboard, N ms)"),
+        "{text}"
+    );
+    let steps = json!([{ "paste": "Grüße", "into": "e6" }]).to_string();
+    let (code, out, _) = bed.run_with_input(&["--fake", "act", "--json", "-"], &steps);
+    assert_eq!(code, 1);
+    assert!(out.contains("a password field"), "{out}");
+
+    // With nobody to ask the answer is No, and nothing is told.
+    let (code, out, err) = bed.run(&["--fake", "clipboard"]);
+    assert_eq!((code, err.as_str()), (1, ""));
+    assert_eq!(
+        out,
+        "error refused: the person at the PC did not say Yes, so nothing was read\n"
+    );
+    let (_, out, _) = bed.run(&["--fake", "clipboard", "--json"]);
+    let data = json_of(&out);
+    assert_eq!(data["error"]["code"], "refused");
+    assert!(data.get("text").is_none());
+
+    // Under a limit only the programs inside it are listed and opened.
+    bed.run(&["--fake", "limit", "--app", "fakeedit"]);
+    let (_, out, _) = bed.run(&["--fake", "apps", "--json"]);
+    assert_eq!(
+        json_of(&out)["programs"],
+        json!([{ "name": "Fake Editor", "app": "fakeedit", "id": "fake/editor" }])
+    );
+    let (code, out, _) = bed.run(&["--fake", "act", "open", "Fake Notes"]);
+    assert_eq!(code, 1);
+    assert!(out.contains("out_of_scope"), "{out}");
+}
+
+/// A command starts the host in the folder it was run in, which can be any.
+/// The Windows shell looks in the host's folder first for a program to open,
+/// so the host leaves it there. State and audit folders that were given in
+/// part are still meant from where the command was run.
+#[test]
+fn a_host_leaves_the_folder_it_was_started_in_and_keeps_its_records_there() {
+    let mut bed = Bed::new("folder");
+    let work = bed.dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut serve = bed.command(&["--fake", "serve"]);
+    serve
+        .current_dir(&work)
+        .env("DESKHAWK_STATE_DIR", "some state")
+        .env("DESKHAWK_AUDIT_DIR", "some audit");
+    let pid = bed.start_host_as(serve);
+
+    assert_eq!(bed.run(&["--fake", "act", "wait", "1"]).0, 0);
+    assert_eq!(bed.run(&["--fake", "stop", "asked"]).0, 0);
+    assert!(work.join("some state").join("stopped").is_file());
+    let audit = std::fs::read_dir(work.join("some audit")).unwrap();
+    assert!(audit.count() > 0, "no audit log");
+
+    #[cfg(windows)]
+    {
+        // Windows lets nobody move a folder that a program works from.
+        let moved = bed.dir.join("moved");
+        std::fs::rename(&work, moved).expect("the host works from elsewhere");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let folder = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
+        assert_eq!(folder, work.canonicalize().unwrap(), "it stays there");
+    }
+    assert_eq!(bed.host_pid_now(), Some(u64::from(pid)), "it still runs");
 }
 
 #[test]

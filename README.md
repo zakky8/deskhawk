@@ -47,7 +47,7 @@ Codex, untested: `deskhawk skill --install codex --prefer`
 The engine reads controls through the system's accessibility API, so the agent gets exact names, values, states and pixel positions instead of guessing them from a picture.
 
 - `see`, `find`, `act` and `wait` return text. A `see` reply for the repository's test window is 1,099 bytes.
-- The skill adds a 275-character description to every session. The 6,497-byte skill file loads only when a task needs the desktop.
+- The skill adds a 275-character description to every session. The 6,499-byte skill file loads only when a task needs the desktop.
 - On one Windows 11 PC, a `see` of the focused window took 1.490 ms at the median ([benchmarks](docs/benchmarks.md)).
 - One `act` call runs up to 32 steps, and each step reports what it changed.
 - In a test in the Claude desktop app, an agent finished a Calculator task in four `deskhawk` commands when the request named DeskHawk.
@@ -72,13 +72,15 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 | `deskhawk see` | Lists the controls of a window as text: role, name, value, position, state. Starts with what changed since the caller last looked. |
 | `deskhawk windows` | Lists the open windows, front to back. |
 | `deskhawk find TEXT` | Searches controls by text in every window, or in one. |
-| `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `hover`, `drag`, `type`, `key`, `hold`, `scroll`, `focus`, `open`, `wait`, `wait-for`. Each step reports what it changed. |
+| `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `hover`, `drag`, `type`, `key`, `hold`, `scroll`, `focus`, `open`, `wait`, `wait-for`, `paste`. Each step reports what it changed. |
 | `deskhawk wait` | Waits on the PC until something changes or a condition holds, then prints what changed. |
 | `deskhawk look` | Prints the rectangle and main colours of a control, a window or a region, and saves a PNG only when asked with `--out`. |
 | `deskhawk status`, `stop`, `resume` | Show the engine's state, stop every action, and ask the person at the PC to lift a stop. |
+| `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. |
+| `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. |
 | `deskhawk limit` | Run by the person: lets agents see and use only the apps named. The engine refuses everything else. |
 
-Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `hover`, `drag`, `type`, `key`, `hold` and `scroll` send real input.
+Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input.
 
 Every reply starts with what changed on screen since the agent's last command, in every window. Add `--changes <window>` to a command to list only the changes of that window's app: changes in other windows are then reported as a count, such as `+3 in other windows`, without their titles or text.
 
@@ -94,6 +96,7 @@ All commands, options, exit codes and environment variables: [docs/commands.md](
 - The engine host refuses to run as administrator (Windows) or as root (macOS, Linux).
 - The engine and the `deskhawk` command open no network connection and send no telemetry. Only the voice pilot connects to the network, to the provider you configure.
 - Password fields are listed without their values.
+- `paste` puts your old clipboard content back, and refuses when it could not. `deskhawk clipboard` reads the clipboard only after your Yes in a box on the PC, once for each Yes. An agent can still see what you copied without that question: `key ctrl+v` in a text field pastes it, and `see` then shows the field.
 - DeskHawk is not a sandbox. An agent that can also run shell commands can do whatever your account can.
 
 Read [docs/safety.md](docs/safety.md) and [SECURITY.md](SECURITY.md).
@@ -156,4 +159,4 @@ How to build, test and send changes: [CONTRIBUTING.md](CONTRIBUTING.md). Platfor
 
 MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23

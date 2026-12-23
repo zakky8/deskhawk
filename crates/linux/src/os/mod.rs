@@ -15,6 +15,8 @@
 //! | real mouse and keyboard input | XTEST | no: `Unsupported` |
 //! | the person's input, the stop key | XInput 2 raw events, key grab | no |
 //! | the screen's pixels | root window | no: `Unsupported` |
+//! | the clipboard | selection `CLIPBOARD` | no: `Unsupported` |
+//! | installed programs | desktop entries | desktop entries |
 //!
 //! On Wayland a client may not send input to other apps, see input meant
 //! for them, hold a key for itself or read the screen. The portals for it
@@ -24,17 +26,21 @@
 mod bus;
 mod checks;
 mod events;
+mod programs;
 mod reader;
+mod selection;
 mod x11;
 mod xwatch;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use deskhawk_core::{Bounds, Error, ErrorCode, MouseButton, Rect, Result, WindowInfo};
+use deskhawk_core::{Bounds, Error, ErrorCode, MouseButton, Program, Rect, Result, WindowInfo};
 use deskhawk_scene::held::{Cut, Point, Way};
+use deskhawk_scene::paste::{Clipboard, Lent};
 
 use self::bus::{A11y, Args, Call, ObjectRef, Speed};
 use self::events::Events;
@@ -44,7 +50,7 @@ use crate::engine::{lock, Hub};
 use crate::guard;
 use crate::roles::{
     self, ActionWant, Ifaces, ROLE_PASSWORD_TEXT, STATE_ACTIVE, STATE_CHECKED, STATE_EXPANDED,
-    STATE_HORIZONTAL, STATE_ICONIFIED, STATE_PRESSED, STATE_SHOWING,
+    STATE_FOCUSED, STATE_HORIZONTAL, STATE_ICONIFIED, STATE_PRESSED, STATE_SHOWING,
 };
 use crate::session::{self, SessionKind};
 use crate::system::{Caps, ElementOp, Handle, ReadOut, System};
@@ -65,6 +71,8 @@ const MAX_ACTIONS: i32 = 16;
 const SCROLL_ANYWHERE: u32 = 6;
 /// How long `open` watches the opener for an early failure.
 const OPEN_WATCH: Duration = Duration::from_millis(800);
+/// The text of a longer field, in characters, is not compared.
+const MOST_FIELD: i32 = 1_000_000;
 
 /// What `NoAccess` says when the desktop's accessibility switch is off.
 /// The command sets the same `org.a11y.Status.IsEnabled` property this
@@ -414,14 +422,17 @@ impl LinuxSystem {
         ))
     }
 
+    fn parent_of(&self, object: &Handle) -> Result<Option<Handle>> {
+        let call = Call::get(object, bus::ACCESSIBLE, "Parent");
+        let parent = self.a11y.call(Speed::Fast, &call)?;
+        let parent = bus::property::<ObjectRef>(&Some(parent)).map(|p| bus::handle_of(&p));
+        Ok(parent.filter(|p| p.path != NULL_PATH))
+    }
+
     /// Select an element: its parent is asked to select it; a radio button,
     /// whose parent has no selection, is pressed instead.
     fn select(&self, object: &Handle) -> Result<()> {
-        let parent = self
-            .a11y
-            .call(Speed::Fast, &Call::get(object, bus::ACCESSIBLE, "Parent"))?;
-        let parent = bus::property::<ObjectRef>(&Some(parent)).map(|p| bus::handle_of(&p));
-        if let Some(parent) = parent.filter(|p| p.path != NULL_PATH) {
+        if let Some(parent) = self.parent_of(object)? {
             if self.ifaces(&parent)?.has(Ifaces::SELECTION) {
                 let index = self.a11y.call(
                     Speed::Fast,
@@ -507,6 +518,18 @@ impl LinuxSystem {
         self.x
             .as_ref()
             .ok_or_else(|| Error::unsupported(session::no_look_reason(self.missing())))
+    }
+
+    fn clipboard_display(&self) -> Result<&X> {
+        self.x
+            .as_ref()
+            .ok_or_else(|| Error::unsupported(session::no_clipboard_reason(self.missing())))
+    }
+}
+
+impl Clipboard for LinuxSystem {
+    fn lend(&self, text: &str) -> Result<Box<dyn Lent + '_>> {
+        Ok(Box::new(selection::lend(self.clipboard_display()?, text)?))
     }
 }
 
@@ -772,6 +795,9 @@ impl System for LinuxSystem {
     /// argument. No shell is involved.
     fn open(&self, target: &str) -> Result<()> {
         let target = session::clean_target(target)?;
+        if !session::may_open(target, Path::new(target).exists()) {
+            return Err(Error::not_found("open: there is no such file"));
+        }
         let mut child = Command::new("xdg-open")
             .arg(target)
             .stdin(Stdio::null())
@@ -835,5 +861,72 @@ impl System for LinuxSystem {
         if let (Some(watch), Some(x)) = (&self.watch, &self.x) {
             watch.shutdown(x);
         }
+    }
+
+    fn focused(&self, window: u64) -> Option<Handle> {
+        // Known only through focus events; with none seen, nobody can say.
+        let focused = self.events.as_ref()?.focus()?;
+        let frame = lock(&self.ids).handle(window)?;
+        (focused.bus == frame.bus && self.has_focus(&focused)).then_some(focused)
+    }
+
+    fn has_focus(&self, handle: &Handle) -> bool {
+        self.states(handle)
+            .is_ok_and(|states| states & STATE_FOCUSED != 0)
+    }
+
+    fn parent(&self, handle: &Handle) -> Option<Handle> {
+        self.parent_of(handle).ok().flatten()
+    }
+
+    fn hides_text(&self, handle: &Handle) -> Option<bool> {
+        let call = Call::method(handle, bus::ACCESSIBLE, "GetRole", Args::None);
+        let reply = self.a11y.call(Speed::Fast, &call).ok()?;
+        bus::body::<u32>(&Some(reply)).map(|role| role == ROLE_PASSWORD_TEXT)
+    }
+
+    fn field_text(&self, handle: &Handle) -> Option<String> {
+        if self.hides_text(handle) != Some(false) {
+            return None;
+        }
+        let call = Call::get(handle, bus::TEXT, "CharacterCount");
+        let count = self.a11y.call(Speed::Fast, &call).ok()?;
+        let count = bus::property::<i32>(&Some(count))?;
+        if count > MOST_FIELD {
+            return None;
+        }
+        let call = Call::method(handle, bus::TEXT, "GetText", Args::Pair(0, count));
+        bus::body::<String>(&Some(self.a11y.call(Speed::Fast, &call).ok()?))
+    }
+
+    fn answers(&self, handle: &Handle) -> bool {
+        // One that did not is left alone for a while.
+        !self.a11y.penalised(&handle.bus)
+    }
+
+    fn clipboard(&self) -> &dyn Clipboard {
+        self
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        self.clipboard_display()?;
+        selection::mark()
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        self.clipboard_display()?;
+        selection::text(mark)
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        programs::list()
+    }
+
+    fn open_program(&self, program: &Program, ready: &dyn Fn() -> Result<()>) -> Result<()> {
+        programs::open(program, ready)
+    }
+
+    fn keeps_clipboard(&self) -> bool {
+        crate::selection::hands_out()
     }
 }

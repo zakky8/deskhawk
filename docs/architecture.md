@@ -28,21 +28,25 @@ The cargo feature `engine`, on by default, builds the backend of the target syst
 
 All rectangles and points in the contract are physical screen pixels. The macOS backend uses screen points instead, the unit its system APIs share, and on Wayland the Linux backend reports element positions relative to their window.
 
+More optional methods carry the clipboard and the installed programs; a backend that lacks them answers `unsupported`. `programs` and `open_program` list the installed programs and open one of them. `clipboard_mark` and `clipboard_text` read the clipboard; only the question of `deskhawk clipboard` in the engine host calls these two, and no connection reaches them through the app limit. `act_within` runs one step and asks the app limit again right before it acts. `keeps_clipboard` tells the host to stay for as long as the person's old clipboard content is handed out from it (X11).
+
+The order of a `paste`, its waits and the way the old content comes back are written once, in `crates/scene` (`paste.rs` and `lend.rs`), which has the code that the three backends share. How a system keeps the content and puts it back is in `crates/input/src/lend.rs` for Windows, `crates/mac/src/board.rs` for macOS and `crates/linux/src/selection.rs` for X11.
+
 ## One command, end to end
 
 1. The agent runs `deskhawk act invoke e32` in its shell.
 2. The program parses the command line. A mistake ends it with exit code 2 before anything is sent.
 3. It connects to the engine host. If no host is running, it starts one in the background and waits up to 5 seconds for it. With `DESKHAWK_NO_AUTOSTART=1` it does not start one. A host that cannot be reached ends the command with exit code 3. So does a host that would run as administrator (Windows) or root (macOS, Linux): it refuses to start.
 4. It sends one call with the caller's name (`--client`, default `cli`).
-5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `hover`, `drag`, `type`, `key` and `hold` are real input. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input, and all through a `drag` or a `hold`, the guard checks that the person is not using the mouse or keyboard. Right before the input goes out the engine also checks that the window which gets it is still the one the step was meant for. After the step the engine waits for the screen to settle and collects the changes the step caused.
+5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `hover`, `drag`, `type`, `key` and `hold` are real input. So is `paste`, which presses the paste keys with its text on the clipboard. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input, and all through a `drag` or a `hold`, the guard checks that the person is not using the mouse or keyboard. Right before the input goes out the engine also checks that the window which gets it is still the one the step was meant for. After the step the engine waits for the screen to settle and collects the changes the step caused.
 6. The host writes one audit line per step, then replies with the changes since this caller's last call and the result of each step.
 7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error.
 
-The host exits after 600 seconds with no connection and no call (`--idle-exit-s`, `DESKHAWK_IDLE_EXIT_S`; `0` is never). Refs, the timeline and each caller's position live in the host, so they outlive a single command.
+The host exits after 600 seconds with no connection and no call (`--idle-exit-s`, `DESKHAWK_IDLE_EXIT_S`; `0` is never). On X11 it stays longer when it hands out what the person had copied before a `paste`. Refs, the timeline and each caller's position live in the host, so they outlive a single command.
 
 ## The engine host and its transport
 
-There is one host per desktop session. Every client talks to the same engine, so the stop key stops everything at once.
+There is one host per desktop session. Every client talks to the same engine, so the stop key stops everything at once. The first command starts the host in the folder it was run in, which can be any. On Windows the host then moves to the system folder: when `open` names a program without its folder, the shell looks first where the host works. See [safety.md](safety.md#limits-on-what-an-agent-can-ask-for).
 
 | System | Transport | How it is kept private |
 |---|---|---|
@@ -99,7 +103,7 @@ Every step of `act` returns one effect:
 
 A `set` is judged by the value of its control, not by what else changed: it is `confirmed` when that value is now the wanted text (case and spaces may differ, and in a text of one line also a slash at the end, the format of a number and the digits a float adds to it; line breaks inside the text must be the same), `no_change` when it stayed, and `unverified` when it is something else or cannot be read, as in a password field. The detail names the value the control has. The value of a password field is not read, and is never quoted.
 
-Each result also names its route (`pattern`, `input`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
+Each result also names its route (`pattern`, `input`, `clipboard`, `shell`, `wait` or `none`), the error code when there is one, the changes the step caused and its duration.
 
 ## The pilot and the overlay
 

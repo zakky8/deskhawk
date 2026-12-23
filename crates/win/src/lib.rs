@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(windows)]
-use deskhawk_core::Bounds;
+use deskhawk_core::{Bounds, Program};
 use deskhawk_core::{
     Change, Desktop, ElementColors, FindHit, Look, LookTarget, MarkedLook, Query, Result,
     SeeOptions, Snapshot, Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
@@ -205,6 +205,22 @@ impl Desktop for WinDesktop {
 
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most)
+    }
+
+    fn programs(&self) -> Result<Vec<Program>> {
+        deskhawk_input::programs()
+    }
+
+    fn open_program(&self, program: &Program, bounds: &dyn Bounds) -> Result<StepResult> {
+        Ok(self.engine.open_program(program, bounds))
+    }
+
+    fn clipboard_mark(&self) -> Result<u64> {
+        deskhawk_input::clipboard_mark()
+    }
+
+    fn clipboard_text(&self, mark: u64) -> Result<String> {
+        deskhawk_input::clipboard_text_if(mark)
     }
 }
 

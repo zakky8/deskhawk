@@ -27,6 +27,9 @@ use crate::surface::{self, Spot};
 use crate::uia;
 use crate::winlist;
 
+mod paste;
+mod programs;
+
 /// A pattern call gets this long. An invoke that opens a modal dialog does
 /// not return until the dialog closes, so a call that runs out of time is
 /// treated as done and left to the settle step.
@@ -306,6 +309,11 @@ pub(crate) fn echo(step: &Step, masked: bool) -> String {
         Step::WaitFor { until, timeout_ms } => {
             format!("wait_for {} {timeout_ms}ms", until_text(until))
         }
+        // The text can be long and is never shown.
+        Step::Paste { text, into } => match into {
+            Some(r) => format!("paste {} into {}", shown(text, true), clip(r)),
+            None => format!("paste {}", shown(text, true)),
+        },
     }
 }
 
@@ -833,6 +841,10 @@ impl Engine {
                     }
                 }
                 return result;
+            }
+            Step::Paste { text, into } => {
+                result.step = echo(step, true);
+                return self.paste(result, text, into.as_deref(), bounds);
             }
             _ => {}
         }
@@ -1902,6 +1914,10 @@ impl Engine {
             Step::Wait { .. } | Step::WaitFor { .. } => Err(Stop::refused(
                 ErrorCode::Invalid,
                 "waits are handled before this point",
+            )),
+            Step::Paste { .. } => Err(Stop::refused(
+                ErrorCode::Invalid,
+                "a paste is handled before this point",
             )),
         }
     }

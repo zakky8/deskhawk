@@ -7,11 +7,15 @@
 
 use std::time::Duration;
 
-use deskhawk_core::{Bounds, MouseButton, Rect, Result, WindowInfo};
+use deskhawk_core::{Bounds, MouseButton, Program, Rect, Result, WindowInfo};
 use deskhawk_scene::held::{Cut, Point, Way};
+use deskhawk_scene::paste::Clipboard;
 use deskhawk_scene::scene::RawNode;
 
 use crate::Key;
+
+/// How many parents of the element with the focus are looked at.
+const FOCUS_PARENTS: usize = 8;
 
 /// One accessible object: the D-Bus name of its app and its object path.
 /// Plain data, so a model can hold thousands of them and drop them freely.
@@ -157,4 +161,61 @@ pub trait System: Send + Sync {
 
     /// End the system's threads. Called once.
     fn shutdown(&self) {}
+
+    /// The element that took the keyboard focus last, when it is one of this
+    /// window's app and says that it still has the focus.
+    fn focused(&self, window: u64) -> Option<Handle>;
+
+    /// Does this element say that it has the keyboard focus now?
+    fn has_focus(&self, handle: &Handle) -> bool;
+
+    /// The element that this one is a part of.
+    fn parent(&self, handle: &Handle) -> Option<Handle>;
+
+    /// Is the keyboard focus in this element of `window` now, or in a part of
+    /// it, as in the entry of a combo box? No when the app does not say.
+    fn holds_focus(&self, window: u64, handle: &Handle) -> bool {
+        if self.has_focus(handle) {
+            return true;
+        }
+        let mut at = self.focused(window);
+        for _ in 0..FOCUS_PARENTS {
+            at = at.and_then(|at| self.parent(&at));
+            if at.as_ref() == Some(handle) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Does this element hide its text, as a password field does? `None`
+    /// when that cannot be told.
+    fn hides_text(&self, handle: &Handle) -> Option<bool>;
+
+    /// All text of a field, asked from its app. `None` when it cannot be
+    /// read, and for a field that hides its text or may do so.
+    fn field_text(&self, handle: &Handle) -> Option<String>;
+
+    /// Does the app of this element answer? One that is busy does not.
+    fn answers(&self, handle: &Handle) -> bool;
+
+    /// The clipboard, to lend to a paste.
+    fn clipboard(&self) -> &dyn Clipboard;
+
+    /// As in [`deskhawk_core::Desktop`].
+    fn clipboard_mark(&self) -> Result<u64>;
+
+    /// As in [`deskhawk_core::Desktop`].
+    fn clipboard_text(&self, mark: u64) -> Result<String>;
+
+    /// The installed programs, in any order. The id of each is that of its
+    /// desktop entry.
+    fn programs(&self) -> Result<Vec<Program>>;
+
+    /// Start an installed program. Finding it again takes a while, so
+    /// `ready` is asked right before the start.
+    fn open_program(&self, program: &Program, ready: &dyn Fn() -> Result<()>) -> Result<()>;
+
+    /// As in [`deskhawk_core::Desktop`].
+    fn keeps_clipboard(&self) -> bool;
 }

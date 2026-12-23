@@ -13,6 +13,7 @@
 //! toggle <ref> [on | off] select <ref>            expand <ref>    collapse <ref>
 //! focus <window>          open <target>           wait <ms>
 //! wait-for <condition> [--timeout MS]
+//! paste <text> [--into <ref>]
 //!
 //! condition: change | quiet <ms> | element <text> [--role R] [--gone] [--window SEL]
 //!          | text <text> [--window SEL] | window <title> [--gone]
@@ -26,7 +27,7 @@ use serde_json::{json, Map, Value};
 
 use crate::steps;
 
-pub const VERBS: &str = "click, invoke, set, type, key, hover, drag, hold, scroll, toggle, select, expand, collapse, focus, open, wait, wait-for";
+pub const VERBS: &str = "click, invoke, set, type, key, hover, drag, hold, scroll, toggle, select, expand, collapse, focus, open, wait, wait-for, paste";
 pub const CONDITIONS: &str = "change, quiet, element, text, window";
 
 /// Options of the command itself, which may stand before the first step and
@@ -349,6 +350,11 @@ fn step(c: &mut Cursor) -> Result<Value, String> {
                 m.insert("timeout_ms".into(), json!(ms));
             }
         }
+        "paste" => {
+            let text = c.fixed("paste", "the text to paste", "paste hello --into e5")?;
+            m.insert("paste".into(), json!(text));
+            own = &["--into"];
+        }
         other => {
             return Err(format!(
             "`{other}` is not a step; use one of: {VERBS}. Example: act click e12 then key enter"
@@ -573,6 +579,14 @@ mod tests {
             one(&["wait-for", "text", "Saved", "--timeout", "5000"]),
             json!({"wait_for": {"text": "Saved"}, "timeout_ms": 5000})
         );
+        assert_eq!(
+            one(&["paste", "two\nlines"]),
+            json!({"paste": "two\nlines"})
+        );
+        assert_eq!(
+            one(&["paste", "then", "--into", "e5"]),
+            json!({"paste": "then", "into": "e5"})
+        );
     }
 
     #[test]
@@ -773,6 +787,13 @@ mod tests {
             .flatten()
             .collect();
         assert!(mistake(&holds[..holds.len() - 1]).contains("not 50000"));
+        assert!(mistake(&["paste"]).starts_with("paste needs the text to paste"));
+        assert!(mistake(&["paste", "hi", "--into", "Name"]).starts_with("step 1: steps[0].into"));
+        // Together they may take too long.
+        let pastes: Vec<&str> = std::iter::repeat_n(["paste", "x", "then"], 6)
+            .flatten()
+            .collect();
+        assert!(mistake(&pastes[..pastes.len() - 1]).contains("not 54000"));
         // Two steps without `then`, and a text of several words without quotes.
         assert!(mistake(&["click", "e1", "key", "enter"])
             .starts_with("unexpected `key` after the click step"));

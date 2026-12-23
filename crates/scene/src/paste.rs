@@ -1,0 +1,974 @@
+//! `paste`: a text goes over the clipboard into the field with the focus.
+//!
+//! What was on the clipboard before is kept by a [`Lent`] meanwhile, and
+//! [`Kept`], whose drop puts it back, holds that. So every way out does: the
+//! end, an error, a stop, the person's own input, the time limit and a panic.
+//! A system only says how content is kept and put back ([`Clipboard`]), and
+//! its engine what the app shows ([`App`]). The order, the waits and the
+//! questions on the way are here, once, and are tested without a desktop.
+
+use std::time::{Duration, Instant};
+
+use deskhawk_core::{Error, Result, MAX_PASTE_CHARS};
+
+/// How long the clipboard gets to take our text: other programs hold it for
+/// a moment at a time, and the program that owns the old content may have to
+/// be asked for it.
+pub const LEND_WAIT: Duration = Duration::from_millis(1500);
+/// How long the clipboard gets to take the old content back.
+pub const BACK_WAIT: Duration = Duration::from_millis(2000);
+
+/// Said when the old content could not be put back whole. It does not say
+/// why, which would tell what is on the clipboard.
+pub const NOT_WHOLE: &str = "what is on the clipboard now could not be put back whole, so it was left alone and nothing was pasted; use `type` instead";
+
+/// Said for a password field.
+pub const PASSWORD: &str = "this is a password field, and a paste into it would leave the text on the clipboard for a moment; use `type`";
+
+/// Said when the focus is not in the field that the paste names: the keys
+/// would go somewhere else.
+pub const NOT_IN_FIELD: &str = "this field does not have the keyboard focus, or its app does not say so, and nothing was pasted; click it, then paste without `into`";
+
+/// Said when the keys may still be waiting in the app.
+const LATE: &str =
+    "if the app comes to the keys later, it pastes what is on the clipboard then, such as the old content";
+
+/// Said in place of content whose owner marked it as not for viewers. It
+/// does not say what the content is.
+pub const MARKED: &str = "the program that put this on the clipboard marked it as not for clipboard history and viewers, as password managers do, so it is not read";
+/// Said when the clipboard holds something else than what the person said Yes
+/// to.
+pub const CHANGED: &str =
+    "the clipboard changed after the question, so nothing was read; ask again";
+
+/// The clipboard of one system.
+pub trait Clipboard {
+    /// Put `text` in the place of what is on the clipboard, with the
+    /// system's mark that keeps it out of clipboard history and sync, and
+    /// keep the old content. Refused with [`NOT_WHOLE`], and nothing is
+    /// changed, when that content could not be put back whole. After any
+    /// other error the old content is there again, or the error says that it
+    /// is not.
+    fn lend(&self, text: &str) -> Result<Box<dyn Lent + '_>>;
+}
+
+/// The clipboard with our text on it, and the old content.
+pub trait Lent {
+    /// Is our text still what is on the clipboard?
+    fn ours(&self) -> bool;
+    /// Put the old content back. What another program has put there since is
+    /// newer and is left alone.
+    fn give_back(&mut self) -> Result<Back>;
+}
+
+/// What is on the clipboard after [`Lent::give_back`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Back {
+    Old,
+    Newer,
+}
+
+/// The app that takes the text. Every question is about this moment.
+pub trait App {
+    /// Does the control with the focus hide its text, as a password field
+    /// does? `None` when that cannot be told.
+    fn hides(&self) -> Option<bool>;
+    /// Is the focus in the field that the paste names, or in a part of it?
+    /// Always yes for a paste that names none, and no when it cannot be told.
+    fn in_field(&self) -> bool;
+    /// Does the app limit allow the window that has the keyboard?
+    fn allowed(&self) -> Result<()>;
+    /// Is the window that the paste began with still the one in front?
+    fn in_front(&self) -> bool;
+    /// Do the person and the stop leave the way clear?
+    fn clear(&self) -> Result<()>;
+    /// Press the paste keys. An error can come after some of them went out.
+    fn press(&self) -> Result<()>;
+    /// All text of the field, `None` when it cannot be read. Never the text
+    /// of a password field.
+    fn text(&self) -> Option<String>;
+    /// Is the app too busy to have come to the keys?
+    fn busy(&self) -> bool {
+        false
+    }
+}
+
+/// The waits of a paste. The text has to stay on the clipboard until the app
+/// has read it: an app that comes to the keys later finds the old content.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// How long the named field gets to take the focus: some apps move it a
+    /// moment after they were asked to.
+    pub focus: Duration,
+    /// Between two looks at the field.
+    pub look: Duration,
+    /// A field that changed and then stays as it is for this long has taken
+    /// what it takes, but not before `blind` is over: it may have changed for
+    /// another reason.
+    pub settled: Duration,
+    /// How long the text stays when the field does not tell.
+    pub blind: Duration,
+    /// How long it stays at most.
+    pub most: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            focus: Duration::from_millis(400),
+            look: Duration::from_millis(40),
+            settled: Duration::from_millis(400),
+            blind: Duration::from_millis(2000),
+            most: Duration::from_millis(5000),
+        }
+    }
+}
+
+/// A paste whose keys went out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pasted {
+    /// The field's own text shows what was pasted.
+    pub shown: bool,
+    /// What there is to say about it; empty when it went as it should.
+    pub detail: String,
+}
+
+/// Puts the old content back when it is dropped.
+struct Kept<'a>(Option<Box<dyn Lent + 'a>>);
+
+impl Kept<'_> {
+    /// Refuse when another program has changed the clipboard. Giving back
+    /// tells that too, and then says so.
+    fn ours(&self) -> Result<()> {
+        if self.0.as_ref().is_some_and(|lent| lent.ours()) {
+            Ok(())
+        } else {
+            Err(Error::refused("nothing was pasted"))
+        }
+    }
+
+    fn give_back(mut self) -> Result<Back> {
+        match self.0.take() {
+            Some(mut lent) => lent.give_back(),
+            None => Ok(Back::Old),
+        }
+    }
+}
+
+impl Drop for Kept<'_> {
+    fn drop(&mut self) {
+        if let Some(mut lent) = self.0.take() {
+            let _ = lent.give_back();
+        }
+    }
+}
+
+/// Refuse a text that one step does not take. Asked before anything is done.
+pub fn check(text: &str) -> Result<()> {
+    let n = text.chars().count();
+    if n == 0 {
+        return Err(Error::invalid("there is no text to paste"));
+    }
+    if n > MAX_PASTE_CHARS {
+        return Err(Error::invalid(format!(
+            "the text is {n} characters long; one paste step takes at most {MAX_PASTE_CHARS}"
+        )));
+    }
+    if text.contains('\0') {
+        return Err(Error::invalid("a text to paste cannot contain NUL"));
+    }
+    Ok(())
+}
+
+/// Wait until the field that the paste names has the focus. What comes in the
+/// meantime is found by [`may_go_on`].
+fn await_focus(app: &dyn App, pace: &Pace) {
+    let begun = Instant::now();
+    while !app.in_field() && begun.elapsed() < pace.focus {
+        std::thread::sleep(pace.look);
+    }
+}
+
+/// May the keys go out now? The answers that take longest come first, so
+/// that the window in front, the person and the stop are the last looked at.
+fn may_go_on(app: &dyn App) -> Result<()> {
+    let hides = app.hides();
+    let in_field = app.in_field();
+    app.allowed()?;
+    if !app.in_front() {
+        return Err(Error::refused("another window has the keyboard now"));
+    }
+    // The focus may have been in that other window, so these come second.
+    if !in_field {
+        return Err(Error::refused(NOT_IN_FIELD));
+    }
+    match hides {
+        Some(false) => app.clear(),
+        Some(true) => Err(Error::refused(PASSWORD)),
+        None => Err(Error::refused(
+            "it cannot be told whether the focus is in a password field, so nothing was pasted; use `type`",
+        )),
+    }
+}
+
+/// One paste. An error means that no key went out, except where
+/// [`App::press`] says otherwise. Whichever way it ends, what comes back says
+/// so when the old content is not on the clipboard again.
+pub fn paste(text: &str, clipboard: &dyn Clipboard, app: &dyn App, pace: &Pace) -> Result<Pasted> {
+    await_focus(app, pace);
+    may_go_on(app)?;
+    let before = app.text();
+    let kept = Kept(Some(clipboard.lend(text)?));
+    // Once more: reading the field and lending took their time.
+    let ready = may_go_on(app).and_then(|()| kept.ours());
+    let done = ready.and_then(|()| {
+        let pressed = app.press();
+        // Some keys may have gone out before an error.
+        let seen = watch(text, before.as_deref(), pressed.is_ok(), app, pace);
+        pressed.map(|()| seen)
+    });
+    let back = kept.give_back();
+    match done {
+        Ok(seen) => Ok(Pasted {
+            shown: matches!(seen, Seen::Shown),
+            detail: joined(&seen.says(), &about_the_old(back)),
+        }),
+        Err(e) => Err(with_the_old(e, back)),
+    }
+}
+
+/// The error, with what there is to say about the old content.
+pub fn with_the_old(e: Error, back: Result<Back>) -> Error {
+    Error::new(e.code, joined(&e.message, &about_the_old(back)))
+}
+
+/// What there is to say about the old content.
+fn about_the_old(back: Result<Back>) -> String {
+    match back {
+        Ok(Back::Old) => String::new(),
+        Ok(Back::Newer) => {
+            "another program changed the clipboard meanwhile; that newer content was left alone"
+                .into()
+        }
+        Err(e) => format!("the old clipboard content is not back: {}", e.message),
+    }
+}
+
+/// Both in one line, when both say something.
+fn joined(said: &str, about_the_old: &str) -> String {
+    let between = if said.is_empty() || about_the_old.is_empty() {
+        ""
+    } else {
+        "; "
+    };
+    format!("{said}{between}{about_the_old}")
+}
+
+/// What the field did after the keys.
+enum Seen {
+    /// It shows the text.
+    Shown,
+    /// It changed to something else.
+    Other,
+    /// It is as it was.
+    Same,
+    /// Its text could not be read before or after the keys.
+    Unread,
+    /// The app did not come to the keys in the time it had.
+    Busy,
+}
+
+impl Seen {
+    fn says(&self) -> String {
+        let said = match self {
+            Seen::Shown => return String::new(),
+            Seen::Other => {
+                return "the field changed, but it does not show the text one time more than before"
+                    .into()
+            }
+            Seen::Same => "the field was read and has not changed",
+            Seen::Unread => "the field cannot be read, so nothing says whether the text arrived",
+            Seen::Busy => "the app was too busy to come to the keys",
+        };
+        format!("{said}; {LATE}")
+    }
+}
+
+/// Leave the text on the clipboard until the field shows it, or for as long
+/// as the app may need to read it. Neither a stop nor the person ends this:
+/// the keys are with the app already.
+fn watch(text: &str, before: Option<&str>, sent: bool, app: &dyn App, pace: &Pace) -> Seen {
+    let begun = Instant::now();
+    let mut last: Option<String> = None;
+    let mut since = begun;
+    loop {
+        std::thread::sleep(pace.look);
+        let now = app.text();
+        if let (Some(before), Some(now)) = (before, &now) {
+            if shows(before, now, text) {
+                return Seen::Shown;
+            }
+        }
+        if now != last {
+            since = Instant::now();
+            last = now;
+        }
+        let changed = matches!((before, &last), (Some(before), Some(now)) if before != now);
+        if changed && since.elapsed() >= pace.settled && begun.elapsed() >= pace.blind {
+            return Seen::Other;
+        }
+        // A field that answered before and does not now has a busy app, and
+        // one that shows no change may only be slow.
+        let busy = app.busy() || (before.is_some() && last.is_none());
+        let most = if sent && (busy || before.is_some()) {
+            pace.most
+        } else {
+            pace.blind
+        };
+        if begun.elapsed() >= most {
+            return match (before, &last) {
+                _ if busy => Seen::Busy,
+                (Some(_), Some(_)) if changed => Seen::Other,
+                (Some(_), Some(_)) => Seen::Same,
+                _ => Seen::Unread,
+            };
+        }
+    }
+}
+
+/// Does the field show the text now, one time more than before or as all it
+/// holds? Line ends count as the same however they are written. Where the
+/// text took its own place nothing shows, and this says no.
+fn shows(before: &str, now: &str, text: &str) -> bool {
+    let (before, now, text) = (lines(before), lines(now), lines(text));
+    let times = |field: &str| field.matches(text.as_str()).count();
+    now != before && (now == text || times(&now) > times(&before))
+}
+
+fn lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// A clipboard in memory for the tests of every backend.
+#[doc(hidden)]
+pub mod pretend {
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    use super::*;
+
+    /// What is on it.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Content {
+        pub text: String,
+        /// It could be put back whole.
+        pub whole: bool,
+        /// Marked as not for clipboard history and viewers.
+        pub private: bool,
+    }
+
+    /// Content like that of any copied text.
+    pub fn plain(text: &str) -> Content {
+        Content {
+            text: text.into(),
+            whole: true,
+            private: false,
+        }
+    }
+
+    #[derive(Default)]
+    struct State {
+        now: Content,
+        /// Goes up with every change.
+        count: u64,
+        /// The clipboard cannot be opened to give the old content back.
+        stuck: bool,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct Pretend(Arc<Mutex<State>>);
+
+    impl Pretend {
+        pub fn with(content: Content) -> Self {
+            let clipboard = Self::default();
+            clipboard.put(content);
+            clipboard
+        }
+
+        fn state(&self) -> MutexGuard<'_, State> {
+            self.0.lock().unwrap_or_else(|p| p.into_inner())
+        }
+
+        /// Some program copies this.
+        pub fn put(&self, content: Content) {
+            let mut state = self.state();
+            state.now = content;
+            state.count += 1;
+        }
+
+        /// What a program that pastes now would get.
+        pub fn now(&self) -> Content {
+            self.state().now.clone()
+        }
+
+        pub fn count(&self) -> u64 {
+            self.state().count
+        }
+
+        /// From now on the old content cannot be put back.
+        pub fn stick(&self) {
+            self.state().stuck = true;
+        }
+    }
+
+    struct Loan {
+        clipboard: Pretend,
+        old: Content,
+        change: u64,
+    }
+
+    impl Clipboard for Pretend {
+        fn lend(&self, text: &str) -> Result<Box<dyn Lent + '_>> {
+            let old = self.now();
+            if !old.whole || old.private {
+                return Err(Error::refused(NOT_WHOLE));
+            }
+            self.put(Content {
+                text: text.into(),
+                whole: true,
+                private: true,
+            });
+            Ok(Box::new(Loan {
+                clipboard: self.clone(),
+                old,
+                change: self.count(),
+            }))
+        }
+    }
+
+    impl Lent for Loan {
+        fn ours(&self) -> bool {
+            self.clipboard.count() == self.change
+        }
+
+        fn give_back(&mut self) -> Result<Back> {
+            if !self.ours() {
+                return Ok(Back::Newer);
+            }
+            if self.clipboard.state().stuck {
+                return Err(Error::os("the clipboard is in use by another program"));
+            }
+            self.clipboard.put(self.old.clone());
+            Ok(Back::Old)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use deskhawk_core::ErrorCode;
+
+    use super::pretend::{plain, Content, Pretend};
+    use super::*;
+
+    const OLD: &str = "what the person copied";
+
+    /// Short waits, so that no test takes long.
+    const QUICK: Pace = Pace {
+        focus: Duration::from_millis(30),
+        look: Duration::from_millis(1),
+        settled: Duration::from_millis(15),
+        blind: Duration::from_millis(30),
+        most: Duration::from_millis(90),
+    };
+
+    /// An app whose field takes what is on the clipboard `after` that many
+    /// looks at it, as an app does that comes to the keys a little later.
+    struct Editor<'a> {
+        clipboard: &'a Pretend,
+        field: RefCell<Option<String>>,
+        after: usize,
+        looks: Cell<usize>,
+        log: RefCell<Vec<&'static str>>,
+        /// The questions that are answered with no, each from the round on
+        /// that has this number: 1 before the clipboard is touched, 2 after.
+        no: Vec<(&'static str, usize)>,
+        /// The field has the focus only after this many looks for it.
+        focus_after: Cell<usize>,
+        press_error: Option<Error>,
+        busy: Cell<bool>,
+        /// What the field makes of a text.
+        takes: fn(&str) -> String,
+        /// Called at every question, with what is asked.
+        meanwhile: Box<dyn Fn(&'static str) + 'a>,
+    }
+
+    impl<'a> Editor<'a> {
+        fn new(clipboard: &'a Pretend, field: Option<&str>) -> Self {
+            Self {
+                clipboard,
+                field: RefCell::new(field.map(str::to_string)),
+                after: 2,
+                looks: Cell::new(0),
+                log: RefCell::default(),
+                no: Vec::new(),
+                focus_after: Cell::new(0),
+                press_error: None,
+                busy: Cell::new(false),
+                takes: str::to_string,
+                meanwhile: Box::new(|_| {}),
+            }
+        }
+
+        fn note(&self, what: &'static str) {
+            (self.meanwhile)(what);
+            self.log.borrow_mut().push(what);
+        }
+
+        /// Is this question answered with yes, this time?
+        fn yes(&self, what: &'static str) -> bool {
+            self.note(what);
+            let asked = self.log.borrow().iter().filter(|w| **w == what).count();
+            let no = |(no, from): &(&str, usize)| *no == what && asked >= *from;
+            !self.no.iter().any(no)
+        }
+
+        fn pressed(&self) -> bool {
+            self.log.borrow().contains(&"press")
+        }
+
+        fn paste(&self) -> Result<Pasted> {
+            paste("a\nnew text", self.clipboard, self, &QUICK)
+        }
+    }
+
+    impl App for Editor<'_> {
+        fn hides(&self) -> Option<bool> {
+            let shows = self.yes("hides");
+            self.yes("tells").then_some(!shows)
+        }
+
+        fn in_field(&self) -> bool {
+            let has_it = self.yes("in_field");
+            let left = self.focus_after.get();
+            self.focus_after.set(left.saturating_sub(1));
+            has_it && left == 0
+        }
+
+        fn allowed(&self) -> Result<()> {
+            if self.yes("allowed") {
+                return Ok(());
+            }
+            Err(Error::new(ErrorCode::OutOfScope, "outside"))
+        }
+
+        fn in_front(&self) -> bool {
+            self.yes("in_front")
+        }
+
+        fn clear(&self) -> Result<()> {
+            for (what, code) in [("person", ErrorCode::Paused), ("stop", ErrorCode::Stopped)] {
+                if !self.yes(what) {
+                    return Err(Error::new(code, what));
+                }
+            }
+            Ok(())
+        }
+
+        fn press(&self) -> Result<()> {
+            self.note("press");
+            self.press_error.clone().map_or(Ok(()), Err)
+        }
+
+        fn text(&self) -> Option<String> {
+            self.note("text");
+            if self.pressed() {
+                self.looks.set(self.looks.get() + 1);
+                if self.looks.get() == self.after {
+                    let taken = (self.takes)(&self.clipboard.now().text);
+                    if let Some(field) = self.field.borrow_mut().as_mut() {
+                        field.push_str(&taken);
+                    }
+                }
+            }
+            self.field.borrow().clone()
+        }
+
+        fn busy(&self) -> bool {
+            self.busy.get()
+        }
+    }
+
+    /// Nothing that a paste says may tell what the old content was.
+    fn silent(text: &str) {
+        assert!(!text.contains(OLD), "{text}");
+        assert!(!text.contains(&OLD.len().to_string()), "{text}");
+    }
+
+    #[test]
+    fn the_field_takes_the_text_and_the_old_content_comes_back() {
+        let clipboard = Pretend::with(plain(OLD));
+        let app = Editor::new(&clipboard, Some("Dear all, "));
+        let done = app.paste().unwrap();
+        assert_eq!((done.shown, done.detail.as_str()), (true, ""));
+        assert_eq!(
+            app.field.borrow().as_deref(),
+            Some("Dear all, a\nnew text"),
+            "the app came to the keys while our text was there"
+        );
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    /// The questions in their order, asked twice.
+    const ASKED: [&str; 7] = [
+        "hides", "tells", "in_field", "allowed", "in_front", "person", "stop",
+    ];
+
+    #[test]
+    fn everything_is_asked_before_the_clipboard_is_touched_and_right_before_the_keys() {
+        let clipboard = Pretend::with(plain(OLD));
+        let at = RefCell::new(Vec::new());
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.meanwhile = Box::new(|_| at.borrow_mut().push(clipboard.count()));
+        app.paste().unwrap();
+        let log = app.log.borrow();
+        // First of all the field may take its time to take the focus.
+        assert_eq!(log[0], "in_field");
+        assert_eq!(log[1..8], ASKED);
+        assert_eq!(log[8], "text");
+        assert_eq!(log[9..16], ASKED);
+        assert_eq!(log[16], "press");
+        // Only between the two rounds does the clipboard change.
+        assert_eq!(at.borrow()[..16], [[1; 9].as_slice(), &[2; 7]].concat());
+    }
+
+    #[test]
+    fn a_field_that_takes_the_focus_a_little_later_gets_the_text() {
+        let clipboard = Pretend::with(plain(OLD));
+        let app = Editor::new(&clipboard, Some(""));
+        app.focus_after.set(5);
+        assert!(app.paste().unwrap().shown);
+
+        // One that never takes it gets nothing, and the clipboard is not even
+        // touched.
+        let app = Editor::new(&clipboard, Some(""));
+        app.focus_after.set(usize::MAX);
+        let changes = clipboard.count();
+        let begun = Instant::now();
+        let e = app.paste().unwrap_err();
+        assert!(begun.elapsed() >= QUICK.focus);
+        assert_eq!(e, Error::refused(NOT_IN_FIELD));
+        assert!(!app.pressed());
+        assert_eq!(clipboard.count(), changes);
+    }
+
+    #[test]
+    fn one_no_presses_nothing_and_leaves_the_old_content() {
+        for what in ASKED {
+            for from in [1, 2] {
+                let clipboard = Pretend::with(plain(OLD));
+                let mut app = Editor::new(&clipboard, Some(""));
+                app.no = vec![(what, nth(what, from))];
+                let e = app.paste().unwrap_err();
+                let code = match what {
+                    "allowed" => ErrorCode::OutOfScope,
+                    "person" => ErrorCode::Paused,
+                    "stop" => ErrorCode::Stopped,
+                    _ => ErrorCode::Refused,
+                };
+                assert_eq!(e.code, code, "{what} {from}");
+                assert!(!app.pressed(), "{what} {from}");
+                assert_eq!(clipboard.now(), plain(OLD), "{what} {from}");
+                // A paste that may not be does not even touch the clipboard.
+                let changes = if from == 1 { 1 } else { 3 };
+                assert_eq!(clipboard.count(), changes, "{what} {from}");
+            }
+        }
+    }
+
+    /// How many times this has been asked when round 1 or 2 asks it.
+    fn nth(what: &str, round: usize) -> usize {
+        // The focus was asked about once before the first round.
+        round + usize::from(what == "in_field")
+    }
+
+    #[test]
+    fn a_password_field_and_one_that_may_be_one_are_told_apart() {
+        for (what, says) in [("hides", PASSWORD), ("tells", "it cannot be told")] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some("s3cret"));
+            app.no = vec![(what, 1)];
+            let e = app.paste().unwrap_err();
+            assert!(e.message.starts_with(says), "{}", e.message);
+            assert!(e.message.ends_with("use `type`"), "{}", e.message);
+            // Its text is not even read.
+            assert!(!app.log.borrow().contains(&"text"));
+        }
+    }
+
+    /// "Use `type`" would send the text to that other window.
+    #[test]
+    fn another_window_is_the_reason_whatever_has_the_focus_there() {
+        for what in ["hides", "tells", "in_field"] {
+            for from in [1, 2] {
+                let clipboard = Pretend::with(plain(OLD));
+                let mut app = Editor::new(&clipboard, Some(""));
+                app.no = vec![(what, nth(what, from)), ("in_front", from)];
+                let e = app.paste().unwrap_err();
+                assert_eq!(e.message, "another window has the keyboard now");
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_that_no_step_takes_is_refused() {
+        assert!(check(&"\u{4F60}".repeat(MAX_PASTE_CHARS)).is_ok());
+        for text in [
+            String::new(),
+            "a\0b".to_string(),
+            "x".repeat(MAX_PASTE_CHARS + 1),
+        ] {
+            let e = check(&text).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Invalid);
+        }
+    }
+
+    #[test]
+    fn our_text_is_marked_as_not_for_history() {
+        let clipboard = Pretend::with(plain(OLD));
+        let marked = Cell::new(false);
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.meanwhile = Box::new(|what| {
+            if what == "press" {
+                marked.set(clipboard.now().private);
+            }
+        });
+        app.paste().unwrap();
+        assert!(marked.get());
+    }
+
+    #[test]
+    fn the_old_content_comes_back_after_an_error_of_the_keys() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.press_error = Some(Error::os("the keys were not taken"));
+        let begun = Instant::now();
+        let e = app.paste().unwrap_err();
+        assert_eq!(e.message, "the keys were not taken");
+        // Some of them may have gone out: the app gets the time to read it.
+        assert!(begun.elapsed() >= QUICK.look * 2);
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    #[test]
+    fn the_old_content_comes_back_when_the_field_never_shows_the_text() {
+        for (field, says) in [
+            (Some("x"), "the field was read and has not changed"),
+            (None, "the field cannot be read"),
+        ] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, field);
+            app.after = usize::MAX;
+            let done = app.paste().unwrap();
+            assert!(!done.shown);
+            assert!(done.detail.starts_with(says), "{}", done.detail);
+            warns(&done.detail);
+            silent(&done.detail);
+            assert_eq!(clipboard.now(), plain(OLD));
+        }
+    }
+
+    /// The keys may still be waiting in the app, which would paste the old
+    /// content then.
+    fn warns(detail: &str) {
+        assert!(detail.contains("such as the old content"), "{detail}");
+    }
+
+    #[test]
+    fn the_old_content_comes_back_after_a_panic() {
+        for at in [
+            "hides", "in_field", "allowed", "in_front", "stop", "press", "text",
+        ] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some(""));
+            app.meanwhile = Box::new(|what| {
+                if what == at && clipboard.now() != plain(OLD) {
+                    panic!("on purpose");
+                }
+            });
+            assert!(catch_unwind(AssertUnwindSafe(|| app.paste())).is_err());
+            assert_eq!(clipboard.count(), 3, "{at}: it was lent when that happened");
+            assert_eq!(clipboard.now(), plain(OLD), "{at}");
+        }
+    }
+
+    #[test]
+    fn what_another_program_copied_meanwhile_is_left_alone() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.after = usize::MAX;
+        app.meanwhile = Box::new(|what| {
+            if what == "press" {
+                clipboard.put(plain("newer"));
+            }
+        });
+        let done = app.paste().unwrap();
+        assert!(!done.shown);
+        assert!(done.detail.ends_with("left alone"), "{}", done.detail);
+        assert_eq!(clipboard.now(), plain("newer"));
+    }
+
+    #[test]
+    fn what_another_program_copied_before_the_keys_is_never_pasted() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.meanwhile = Box::new(|what| {
+            if what == "stop" && clipboard.now() != plain(OLD) {
+                clipboard.put(plain("newer"));
+            }
+        });
+        let e = app.paste().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused);
+        assert!(!app.pressed());
+        assert_eq!(clipboard.now(), plain("newer"));
+    }
+
+    #[test]
+    fn content_that_could_not_be_put_back_whole_is_refused_before_anything_changes() {
+        for content in [
+            Content {
+                whole: false,
+                ..plain(OLD)
+            },
+            Content {
+                private: true,
+                ..plain(OLD)
+            },
+        ] {
+            let clipboard = Pretend::with(content.clone());
+            let changes = clipboard.count();
+            let app = Editor::new(&clipboard, Some(""));
+            let e = app.paste().unwrap_err();
+            // One text for both, so it does not tell which it was.
+            assert_eq!(e.message, NOT_WHOLE);
+            assert!(e.message.contains("use `type`"));
+            assert!(!app.pressed());
+            assert_eq!((clipboard.now(), clipboard.count()), (content, changes));
+        }
+    }
+
+    #[test]
+    fn old_content_that_is_not_taken_back_is_told_whichever_way_a_paste_ends() {
+        let not_back = |said: &str| {
+            assert!(
+                said.contains("the old clipboard content is not back: "),
+                "{said}"
+            );
+            silent(said);
+        };
+        let stuck = || {
+            let clipboard = Pretend::with(plain(OLD));
+            clipboard.stick();
+            clipboard
+        };
+        let clipboard = stuck();
+        let done = Editor::new(&clipboard, Some("")).paste().unwrap();
+        assert!(done.shown);
+        not_back(&done.detail);
+        // Refused once our text was on the clipboard.
+        for what in ASKED {
+            let clipboard = stuck();
+            let mut app = Editor::new(&clipboard, Some(""));
+            app.no = vec![(what, nth(what, 2))];
+            let e = app.paste().unwrap_err();
+            assert!(!app.pressed(), "{what}");
+            not_back(&e.message);
+        }
+        // The keys were not taken.
+        let clipboard = stuck();
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.press_error = Some(Error::os("the keys were not taken"));
+        let e = app.paste().unwrap_err();
+        assert!(e.message.starts_with("the keys were not taken; "));
+        not_back(&e.message);
+    }
+
+    /// The longest of each, against the 300 characters of a step's line.
+    #[test]
+    fn whatever_a_paste_says_fits_the_line_of_its_step() {
+        let ends = [
+            Seen::Shown,
+            Seen::Other,
+            Seen::Same,
+            Seen::Unread,
+            Seen::Busy,
+        ];
+        let said = ends.iter().map(Seen::says);
+        let refused = [PASSWORD, NOT_IN_FIELD].map(str::to_string);
+        for said in said.chain(refused) {
+            for back in [Ok(Back::Newer), Err(crate::lend::late())] {
+                let line = joined(&said, &about_the_old(back));
+                assert!(line.chars().count() <= 300, "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_app_gets_all_the_time_there_is() {
+        let clipboard = Pretend::with(plain(OLD));
+        // It cannot be read, and is busy until its field has the text.
+        let mut app = Editor::new(&clipboard, None);
+        app.after = usize::MAX;
+        app.busy.set(true);
+        let begun = Instant::now();
+        let done = app.paste().unwrap();
+        assert!(begun.elapsed() >= QUICK.most);
+        assert!(done.detail.starts_with("the app was too busy"));
+        warns(&done.detail);
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    #[test]
+    fn a_field_that_makes_something_else_of_the_text_is_not_waited_for() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.takes = |text| text.replace('\n', " ");
+        let begun = Instant::now();
+        let done = app.paste().unwrap();
+        assert!(!done.shown);
+        assert!(done.detail.starts_with("the field changed"));
+        assert!(begun.elapsed() >= QUICK.blind && begun.elapsed() < QUICK.most);
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    #[test]
+    fn only_one_more_of_the_text_shows_that_it_arrived() {
+        for (before, now, shown) in [
+            ("", "a\nb", true),
+            ("", "a\r\nb", true),
+            ("x", "xa\rb", true),
+            ("a\nb", "a\nba\nb", true),
+            // It took the place of everything.
+            ("a\nb, x", "a\nb", true),
+            // It was there before, or part of it is missing.
+            ("a\nb", "a\nb", false),
+            ("a\nb", "a\r\nb", false),
+            ("a\nb, x, y", "a\nb, x", false),
+            ("", "a", false),
+            ("", "a b", false),
+            ("", "", false),
+        ] {
+            assert_eq!(shows(before, now, "a\nb"), shown, "{before:?} {now:?}");
+        }
+    }
+
+    #[test]
+    fn a_paste_with_every_wait_fits_the_time_it_is_counted_with() {
+        let pace = Pace::default();
+        let most = pace.focus + LEND_WAIT + pace.most + BACK_WAIT;
+        assert!(most.as_millis() < u128::from(deskhawk_core::MAX_PASTE_MS));
+        assert!(Pace::default().blind < Pace::default().most);
+    }
+}

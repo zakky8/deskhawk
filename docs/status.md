@@ -18,6 +18,10 @@ Built in CI on an Ubuntu runner, where the unit tests and the engine host with t
 
 Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop).
 
+## Paste, the clipboard and installed programs
+
+The step `paste`, the commands `deskhawk clipboard` and `deskhawk apps`, and `open` by a program's display name were built on 2026-12-23 for all three systems. Everything about them is tested with stand-ins only: a pretend clipboard, a stand-in for the question box, the fake desktop, and pretend desktops for the macOS and Linux backends. What the Windows engine itself does in a `paste` has no automatic test. Not run yet: a paste with real keys and a real clipboard, the real box of `deskhawk clipboard`, opening a program by its display name, and any of it on macOS or Linux. The list of `deskhawk apps` was read on one Windows 11 PC. What each system lacks is in [platforms.md](platforms.md).
+
 ## Voice pilot
 
 Tested only against local stand-ins that speak the providers' message formats. Never connected to a live provider (Google Live, OpenAI Realtime). Needs your own API key.
@@ -51,7 +55,7 @@ Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, 
 | What the agent reads | Size |
 |---|---|
 | Skill description, loaded in every session | 275 characters |
-| Skill file, loaded only when the skill is used | 6,497 bytes |
+| Skill file, loaded only when the skill is used | 6,499 bytes |
 | `see` reply for the repository's test window, as text | 1,099 bytes |
 
 A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The released program has no MCP server, so no tool list is loaded into a session that does not use it.
@@ -76,8 +80,9 @@ Each safety control and what has tested it. The full safety model and its table 
 - A mouse button or key that `drag`, `hold` or `click --with` holds goes up when the step ends, also after an error, a stop, your input, the time limit or a fault in the engine. Automatic tests check this with a pretend mouse and keyboard. On 2026-12-23 tests with real ones passed on Windows 11, among them a drag that ends early, a hold of a chord for its time and a click with a modifier; on macOS and Linux none has been run. A drag that ends early lets go where it began.
 - `deskhawk limit` keeps agents inside the apps you name. On 2026-12-18 it was run on Windows 11 with Windows Calculator as the only allowed app: the window list showed Calculator and a count of the others, a click and a scroll at a point outside Calculator were refused, opening another app was refused, and a second engine host started with its own state folder obeyed the same limit. CI jobs on hosted Windows, macOS and Linux machines repeat the check with a second app open and answer the real question box: a key press sent through DeskHawk while the box was open was refused, No kept the limit and Yes removed it. On Windows, `look` and `see --colors` under a limit take their picture from a capture of the one allowed window alone; in the Windows CI job a window of another app lying over Notepad did not appear in it. On macOS 14 or later `look` does the same, and in the macOS CI job a TextEdit window lying over Calculator did not appear in it; on Linux `look` stays refused under a limit. A running engine host keeps its limit when the `limit` file is deleted or widened, writes it back and logs it. It is still not a lock: an agent with an unrestricted shell can stop the host and delete the file. See [safety.md](safety.md#the-app-limit).
 - The engine host refuses to run as administrator (Windows) or as root (macOS, Linux) and exits with code 3. This refusal has not been tried with a real elevated process.
-- `open` refuses network and device paths, most URL schemes and script files.
+- `open` refuses network and device paths, most URL schemes and script files. On Windows the engine host works from the system folder, so `open` takes nothing from the folder that a command was run in.
 - Every step is written to a local audit log.
+- `paste` puts the old clipboard content back however it ends, and is refused when that content could not be put back whole. `deskhawk clipboard` prints the text on the clipboard only after a Yes from the person at the PC, for one reading. Both are tested with a pretend clipboard only. See [safety.md](safety.md#the-clipboard).
 - Screen text is marked as untrusted data in every reply. That lowers the risk of text on screen steering an agent; it does not remove it.
 
 Last updated: 2026-12-23

@@ -48,7 +48,7 @@ your own apps.
 cargo test
 ```
 
-Expect `test result: ok.` with 182 passed, 0 failed: 179 of the 180 tests
+Expect `test result: ok.` with 220 passed, 0 failed: 217 of the 218 tests
 that pass on Windows (one only exists off macOS) plus three that only exist
 on a Mac (`mac::tests`). Those three
 compare the accessibility names written out in `src/axnames.rs` with the ones
@@ -325,6 +325,39 @@ tree with `truncated=true`. The probe must not hang.
 tester typed stop`, and `effect=Refused error=Some(Stopped)`. Quit with `quit`; the probe must exit at once, which
 shows its three threads ended.
 
+### 17. Paste, the clipboard and the installed programs
+
+The probe has no commands for these. Check them with the `deskhawk` program,
+with TextEdit in front and your hands off the mouse and keyboard after
+Return. `deskhawk see --window TextEdit` gives the refs. Copy a word that is
+not private first: that is the old content below.
+
+- `deskhawk act paste "Grüße, 世界" --into <text area>`: the document shows
+  exactly that text, and the reply says `confirmed` and `paste <9 chars>`.
+  Press Cmd+V by hand: the old content comes, not the pasted text.
+- Copy a picture, and paste again: the step is refused and says to use
+  `type`. Cmd+V by hand still gives the picture.
+- Copy text with colours from a web page, paste a word into TextEdit through
+  `deskhawk`, then press Cmd+V in a document that takes rich text: the colours
+  are still there.
+- `deskhawk act paste abc --into <a password box>`: refused, and the box
+  stays empty.
+- `deskhawk limit TextEdit`, another app in front, `deskhawk act paste abc`:
+  refused with `out_of_scope`. `deskhawk limit --off` and Yes end that.
+- `deskhawk clipboard`: a box asks. No: the reply says that nothing was read.
+  Yes: it shows the word you copied. With no answer the box closes after 30
+  seconds, and the reply is that of a No.
+- `deskhawk apps` lists the apps of the Applications folders by the names that
+  Finder shows. `deskhawk act open "<one of them>"` starts it. Try one whose
+  file has another name than Finder shows.
+- With a window of that app open, `deskhawk limit <its window>` and then
+  `deskhawk apps`: the app is in the list. If it is not, send what its
+  `Info.plist` has for `CFBundleDisplayName` and `CFBundleName`, and the app
+  name that `deskhawk windows` prints.
+
+Say at which of these steps macOS itself asked you about the pasteboard, if
+at any, and what the reply was then.
+
 ## Where corrections are most likely
 
 None of these could be checked without a Mac.
@@ -359,6 +392,14 @@ None of these could be checked without a Mac.
 10. **Some accessibility names** not exported by the crates read on
     2026-12-18 (step 1 checks the others): `AXScrollToVisible`,
     `AXTextLink`, `AXTabButton`, and the web roles used by browsers.
+11. **The pasteboard** (step 17): it is used from a thread that is not the
+    main one, and the code expects the change count to stay the same when
+    this program writes after it has cleared the pasteboard.
+12. **The pasteboard from macOS 15.4 on**: whether the system asks the person
+    when `paste` keeps the old content or `clipboard` reads, how long the call
+    then takes, and what it returns after a no.
+13. **The name of an app under a limit** (step 17): the window list is
+    expected to use the name that the app's bundle gives.
 
 ## Known gaps
 

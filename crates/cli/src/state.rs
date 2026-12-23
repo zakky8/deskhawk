@@ -49,7 +49,14 @@ pub fn resolve_dir(
 }
 
 pub fn dir(fake: bool) -> Option<PathBuf> {
-    resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake)
+    resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake).map(whole)
+}
+
+/// The whole path of a folder. One that was given in part is meant from the
+/// folder that this program was started in, which an engine host leaves (see
+/// [`crate::host::leave_callers_folder`]).
+pub(crate) fn whole(dir: PathBuf) -> PathBuf {
+    std::path::absolute(&dir).unwrap_or(dir)
 }
 
 /// The default state folder: the one used when `DESKHAWK_STATE_DIR` is not
@@ -57,7 +64,7 @@ pub fn dir(fake: bool) -> Option<PathBuf> {
 /// and honours a stop recorded here, so the person's stop reaches every
 /// engine of this user whatever its own state folder is.
 pub fn default_dir() -> Option<PathBuf> {
-    resolve_dir(None, crate::data_home(), false)
+    resolve_dir(None, crate::data_home(), false).map(whole)
 }
 
 /// Remove the stop record from the host's own state folder `own` and from
@@ -191,6 +198,13 @@ mod tests {
         // The fake desktop never falls back to the person's folder.
         assert_eq!(resolve_dir(None, os("C:/local"), true), None);
         assert_eq!(resolve_dir(None, None, false), None);
+    }
+
+    #[test]
+    fn a_folder_given_in_part_is_meant_from_where_the_program_was_started() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(whole("some/state".into()), here.join("some").join("state"));
+        assert_eq!(whole(here.clone()), here);
     }
 
     #[test]

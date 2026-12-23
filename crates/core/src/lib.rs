@@ -13,8 +13,8 @@ use std::time::Duration;
 /// Most steps one `act` call may carry.
 pub const MAX_STEPS: usize = 32;
 /// Longest a single `wait` may block, so it fits every client's tool timeout.
-/// The steps of one `act` that hold something down, with its waits, keep
-/// within it together.
+/// The holds, drags and pastes of one `act`, with its waits, keep within it
+/// together.
 pub const MAX_WAIT_MS: u64 = 45_000;
 /// Most points a `drag` may pass on its way.
 pub const MAX_DRAG_VIA: usize = 8;
@@ -27,6 +27,17 @@ pub const MAX_HOLD_MS: u64 = 10_000;
 /// Most characters one `type` step may carry. Typing is slow and goes to
 /// whatever has focus, so a longer text is sent in several steps.
 pub const MAX_TYPE_CHARS: usize = 10_000;
+/// Most characters one `paste` step may carry.
+pub const MAX_PASTE_CHARS: usize = 100_000;
+/// Longest one `paste` keeps its text on the clipboard and waits for the
+/// clipboard before and after.
+pub const MAX_PASTE_MS: u64 = 9_000;
+/// Longest an engine goes on trying to put the old clipboard content back,
+/// which can be after its `paste` has ended.
+pub const MAX_GIVE_BACK_MS: u64 = 10_000;
+/// Longest an engine takes for [`Desktop::clipboard_mark`], and for
+/// [`Desktop::clipboard_text`].
+pub const MAX_CLIPBOARD_MS: u64 = 3_000;
 /// Default cap on elements returned by `see`.
 pub const DEFAULT_SEE_MAX: usize = 250;
 
@@ -488,6 +499,9 @@ pub enum Step {
     Wait { ms: u64 },
     /// Block on the PC until the condition holds or the timeout passes.
     WaitFor { until: WaitUntil, timeout_ms: u64 },
+    /// Put text on the clipboard, press the paste keys in `into` (focused
+    /// first) or the current focus, then put the old clipboard content back.
+    Paste { text: String, into: Option<String> },
 }
 
 /// The echo of a `drag`, from the echoes of its two ends.
@@ -531,7 +545,7 @@ pub struct StepResult {
     /// password field appears as its length only.
     pub step: String,
     pub effect: Effect,
-    /// "pattern", "input", "shell", "wait" or "none".
+    /// "pattern", "input", "clipboard", "shell", "wait" or "none".
     pub route: String,
     /// Reason or error text; empty on plain success.
     pub detail: String,
@@ -631,6 +645,53 @@ pub struct Status {
     pub tracked_windows: usize,
 }
 
+// ---------------------------------------------------------------- programs
+
+/// An installed program, as the system lists it for the person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// The name the person sees, such as "Visual Studio Code".
+    pub name: String,
+    /// The program it starts, as the app limit names it, such as "code".
+    /// Empty when that is not known: then it is outside every limit.
+    pub app: String,
+    /// What the system keeps it under. No two programs have the same.
+    pub id: String,
+}
+
+/// The one program with this display name, upper and lower case being the
+/// same, or else the one with this id. Two programs with the name are an
+/// error that gives the ids of both, so that one of them can be opened.
+pub fn program_named<'a>(programs: &'a [Program], name: &str) -> Result<&'a Program> {
+    let name = name.trim();
+    let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
+    let name = if quoted {
+        name[1..name.len() - 1].trim()
+    } else {
+        name
+    };
+    let lower = name.to_lowercase();
+    let named: Vec<&Program> = programs
+        .iter()
+        .filter(|p| !name.is_empty() && p.name.trim().to_lowercase() == lower)
+        .collect();
+    match named[..] {
+        [one] => Ok(one),
+        [] => programs
+            .iter()
+            .find(|p| !name.is_empty() && p.id == name)
+            .ok_or_else(|| Error::not_found("no installed program has this name")),
+        _ => {
+            let ids: Vec<&str> = named.iter().map(|p| p.id.as_str()).collect();
+            Err(Error::invalid(format!(
+                "{} programs have this name; open one of them by its id: {}",
+                named.len(),
+                ids.join(" or ")
+            )))
+        }
+    }
+}
+
 // ------------------------------------------------------------------- trait
 
 /// Where a step with real input may go. Every such step asks right before
@@ -642,6 +703,11 @@ pub trait Bounds: Sync {
     fn points(&self, points: &[(i32, i32)]) -> Result<()>;
     /// The window that has the keyboard must be one that may be used.
     fn keyboard(&self) -> Result<()>;
+    /// This program, by its name in the app limit, must be one that may be
+    /// used. Nothing is allowed that does not say so.
+    fn program(&self, _app: &str) -> Result<()> {
+        Err(Error::refused("nothing says that this program may start"))
+    }
 }
 
 /// No bounds: the whole desktop may be used.
@@ -652,6 +718,9 @@ impl Bounds for Anywhere {
         Ok(())
     }
     fn keyboard(&self) -> Result<()> {
+        Ok(())
+    }
+    fn program(&self, _app: &str) -> Result<()> {
         Ok(())
     }
 }
@@ -757,9 +826,44 @@ pub trait Desktop: Send + Sync {
     fn stop(&self, reason: &str);
 
     /// The program is about to end, and every step with it. Wait, at most
-    /// this long, until no step has a key or a button down, and let none send
-    /// input after that.
+    /// this long, until no step has a key or a button down or its own text on
+    /// the clipboard, and let none send input after that.
     fn end_input(&self, _most: Duration) {}
+
+    /// The installed programs, in the order of their names.
+    fn programs(&self) -> Result<Vec<Program>> {
+        Err(Error::unsupported(
+            "this backend cannot list the installed programs",
+        ))
+    }
+
+    /// Open exactly this program of [`Desktop::programs`], under the same
+    /// watch as the step `open`. `bounds` is asked about it once more right
+    /// before it starts.
+    fn open_program(&self, _program: &Program, _bounds: &dyn Bounds) -> Result<StepResult> {
+        Err(Error::unsupported(
+            "this backend cannot open a program by its display name",
+        ))
+    }
+
+    /// A number for what is on the clipboard now. It is another one after
+    /// every change. Reads nothing of the content.
+    fn clipboard_mark(&self) -> Result<u64> {
+        Err(Error::unsupported("this backend cannot read the clipboard"))
+    }
+
+    /// The text on the clipboard, provided that it is still what `mark`
+    /// stands for. Content that its owner marked as not for viewers is
+    /// refused.
+    fn clipboard_text(&self, _mark: u64) -> Result<String> {
+        Err(Error::unsupported("this backend cannot read the clipboard"))
+    }
+
+    /// Would what the person copied be gone from the clipboard if this
+    /// program ended now? One with nothing else to do then stays.
+    fn keeps_clipboard(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -924,6 +1028,72 @@ mod tests {
     fn a_call_can_hold_the_longest_drag_and_the_longest_hold() {
         const { assert!(MAX_DRAG_MS + MAX_HOLD_MS <= MAX_WAIT_MS) };
         const { assert!(MIN_HOLD_MS < MAX_HOLD_MS) };
+    }
+
+    #[test]
+    fn a_paste_travels_as_json_like_a_type() {
+        let into = Step::Paste {
+            text: "x".into(),
+            into: Some("e5".into()),
+        };
+        let v = serde_json::to_value(&into).unwrap();
+        assert_eq!(v, serde_json::json!({"paste": {"text": "x", "into": "e5"}}));
+        assert_eq!(serde_json::from_value::<Step>(v).unwrap(), into);
+        const { assert!(MAX_PASTE_CHARS > MAX_TYPE_CHARS && MAX_PASTE_MS < MAX_WAIT_MS) };
+    }
+
+    #[test]
+    fn a_program_is_found_by_its_whole_display_name_only() {
+        let program = |name: &str, id: &str| Program {
+            name: name.into(),
+            app: "x".into(),
+            id: id.into(),
+        };
+        let all = [
+            program("Paint", "id-1"),
+            program("Paint 3D", "id-2"),
+            program("Notes", "id-3"),
+            program("NOTES", "id-4"),
+            program(" Padded ", "id-5"),
+        ];
+        for name in ["Paint", "pAINT", " \"Paint\" ", "id-1"] {
+            assert_eq!(program_named(&all, name).unwrap().id, "id-1", "{name}");
+        }
+        assert_eq!(program_named(&all, " Padded ").unwrap().id, "id-5");
+        for name in ["Pain", "Paint 3", "", "\"\"", "\"", "ID-1"] {
+            let e = program_named(&all, name).unwrap_err();
+            assert_eq!(e.code, ErrorCode::NotFound, "{name}");
+        }
+    }
+
+    #[test]
+    fn two_programs_with_one_name_are_an_error_that_lists_both() {
+        let program = |name: &str, id: &str| Program {
+            name: name.into(),
+            app: "x".into(),
+            id: id.into(),
+        };
+        let all = [program("Notes", "id-3"), program("NOTES", "id-4")];
+        let e = program_named(&all, "notes").unwrap_err();
+        assert_eq!(e.code, ErrorCode::Invalid);
+        assert!(e.message.contains("id-3 or id-4"), "{}", e.message);
+        // Either of them can be opened by what the error gave.
+        assert_eq!(program_named(&all, "id-4").unwrap().name, "NOTES");
+    }
+
+    #[test]
+    fn bounds_that_say_nothing_about_programs_allow_none() {
+        struct Silent;
+        impl Bounds for Silent {
+            fn points(&self, _points: &[(i32, i32)]) -> Result<()> {
+                Ok(())
+            }
+            fn keyboard(&self) -> Result<()> {
+                Ok(())
+            }
+        }
+        assert!(Silent.program("notepad").is_err());
+        assert!(Anywhere.program("notepad").is_ok());
     }
 
     #[test]

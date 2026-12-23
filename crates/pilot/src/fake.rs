@@ -716,6 +716,12 @@ impl FakeDesktop {
                 };
                 ("wait_for".to_string(), "wait", r)
             }
+            // The pilot's tools have no such step.
+            Step::Paste { .. } => (
+                "paste".to_string(),
+                "none",
+                Err(Error::unsupported("the fake desktop has no clipboard")),
+            ),
         }
     }
 

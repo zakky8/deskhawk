@@ -14,7 +14,7 @@ use windows::Win32::System::Ole::SafeArrayDestroy;
 use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_I4, VT_R8};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SendMessageTimeoutW, HTCLOSE, SMTO_ABORTIFHUNG, WM_NCHITTEST,
+    SendMessageTimeoutW, HTCLOSE, SMTO_ABORTIFHUNG, WM_NCHITTEST, WM_NULL,
 };
 
 use crate::pool::{Mta, Uia};
@@ -260,6 +260,24 @@ pub(crate) fn hit_test(hwnd: HWND, x: i32, y: i32, wait_ms: u32) -> Option<usize
         )
     };
     (answered.0 != 0).then_some(at)
+}
+
+/// Does the window take messages now? A busy one does not within `wait_ms`.
+pub(crate) fn answers(hwnd: HWND, wait_ms: u32) -> bool {
+    // SAFETY: a message that does nothing and carries no pointer; the call
+    // ends after `wait_ms`.
+    let answered = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            wait_ms,
+            None,
+        )
+    };
+    answered.0 != 0
 }
 
 fn text(b: windows::core::Result<BSTR>, max: usize) -> String {
@@ -606,6 +624,66 @@ pub(crate) fn focused_is_password(uia: &Uia) -> Result<bool> {
             .map_err(|e| map_err("focused element", &e))?;
         Ok(password_or_unknown(focused.CurrentIsPassword()))
     }
+}
+
+/// The element that has keyboard focus.
+pub(crate) fn focused(uia: &Uia) -> Result<Mta<IUIAutomationElement>> {
+    // SAFETY: valid interface pointers.
+    unsafe { uia.automation.GetFocusedElement() }
+        .map(Mta)
+        .map_err(|e| map_err("focused element", &e))
+}
+
+/// How many parents of the element with the focus are looked at.
+const FOCUS_PARENTS: usize = 8;
+
+/// Is the keyboard focus in this element, or in a part of it, as in the edit
+/// of a combo box?
+pub(crate) fn holds_focus(uia: &Uia, element: &IUIAutomationElement) -> Result<bool> {
+    let mut at = focused(uia)?.0;
+    // SAFETY: valid interface pointers.
+    let walker = unsafe { uia.automation.RawViewWalker() }.map_err(|e| map_err("parents", &e))?;
+    for _ in 0..=FOCUS_PARENTS {
+        // SAFETY: two live elements.
+        let same = unsafe { uia.automation.CompareElements(&at, element) }
+            .map_err(|e| map_err("focused element", &e))?;
+        if same.as_bool() {
+            return Ok(true);
+        }
+        // SAFETY: a live element. The desktop has no parent, which is an error here.
+        match unsafe { walker.GetParentElement(&at) } {
+            Ok(parent) => at = parent,
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
+/// All text of a field, asked from the app. `None` when it cannot be read, is
+/// longer than `most` UTF-16 units, or belongs to what may be a password.
+pub(crate) fn field_text(element: &IUIAutomationElement, most: usize) -> Option<String> {
+    // SAFETY: a live element; the strings are owned here.
+    let text = unsafe {
+        if password_or_unknown(element.CurrentIsPassword()) {
+            return None;
+        }
+        let value = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|p| p.CurrentValue())
+            .ok();
+        match value {
+            Some(text) if !text.is_empty() => text,
+            // An editor for whole documents may have its text elsewhere.
+            empty => element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .and_then(|p| p.DocumentRange())
+                .and_then(|all| all.GetText(i32::try_from(most).map_or(-1, |n| n + 1)))
+                .ok()
+                .or(empty)?,
+        }
+    };
+    let units: &[u16] = &text;
+    (units.len() <= most).then(|| String::from_utf16_lossy(units))
 }
 
 /// The IsPassword property as read. A read that failed counts as a password

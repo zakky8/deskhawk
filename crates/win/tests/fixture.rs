@@ -2033,6 +2033,56 @@ fn real_key_press() {
     );
 }
 
+#[test]
+#[ignore = "pastes into the fixture over the person's clipboard"]
+fn real_paste_into_the_edit() {
+    let f = Fixture::start(&["--activate"]);
+    let d = guarded_desktop();
+    let s = see_all(&d, &f);
+    let edit = el(&s, "edit", "Name:").r.clone();
+    let secret = s
+        .elements
+        .iter()
+        .find(|e| e.password)
+        .expect("the password edit")
+        .r
+        .clone();
+    let text = "\u{4F60}\u{597D} ".repeat(1000);
+    let paste = |into: &str| Step::Paste {
+        text: text.clone(),
+        into: Some(into.to_string()),
+    };
+
+    clear_to_send(&d, &f);
+    let r = one(&d, paste(&edit));
+    if r.error == Some(ErrorCode::Refused) && r.detail == deskhawk_scene::paste::NOT_WHOLE {
+        println!("skipped: copy some plain text first");
+        return;
+    }
+    // The edit could have taken what the person copied. So its value is
+    // compared before anything prints the changes, and is not printed itself.
+    let after = see_all(&d, &f);
+    let value = el(&after, "edit", "Name:").value.as_deref();
+    let told = format!("{:?} {:?} {}", r.effect, r.error, r.detail);
+    assert!(
+        value == Some(text.as_str()),
+        "it holds something else: {told}"
+    );
+    assert_eq!(r.route, "clipboard", "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.effect, Effect::Confirmed, "{}", shown(&r, &[f.hwnd]));
+    assert_eq!(r.step, format!("paste <3000 chars> into {edit}"));
+
+    // Nothing is pasted into a password field.
+    clear_to_send(&d, &f);
+    let r = one(&d, paste(&secret));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Refused)),
+        "{}",
+        r.detail
+    );
+}
+
 // ---------------------------------------------------------------- timing
 
 /// Prints medians over 20 runs. Pattern actions and posted messages only;

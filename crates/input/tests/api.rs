@@ -1,6 +1,7 @@
 //! The public functions, as far as they can be checked without sending any
 //! input, taking the focus, starting a program or touching the clipboard.
-//! Everything here refuses before it reaches the desktop, or does nothing.
+//! Everything here refuses before it reaches the desktop, does nothing, or
+//! only reads the list of the Start menu.
 
 use deskhawk_input as input;
 use deskhawk_input::ErrorCode;
@@ -184,7 +185,7 @@ mod windows_only {
             std::env::temp_dir().join(format!("deskhawk-no-such-file-{}.none", std::process::id()));
         assert!(!missing.exists());
         let err = input::open(&missing.to_string_lossy()).unwrap_err();
-        assert_eq!(err.code, ErrorCode::Os);
+        assert_eq!(err.code, ErrorCode::NotFound);
         assert!(
             err.message.contains("code 2") || err.message.contains("code 3"),
             "{}",
@@ -198,5 +199,65 @@ mod windows_only {
             input::set_clipboard_text("a\0b").unwrap_err().code,
             ErrorCode::Invalid
         );
+    }
+
+    /// The list of this PC, asked for once more when it was late, as
+    /// `deskhawk apps` does.
+    fn programs() -> Vec<deskhawk_core::Program> {
+        match input::programs() {
+            Err(e) if e.code == ErrorCode::Timeout => input::programs().unwrap(),
+            listed => listed.unwrap(),
+        }
+    }
+
+    /// The real list. What it holds is this PC's own, so a failure says
+    /// numbers and no names.
+    #[test]
+    fn the_start_menu_is_listed_in_order_and_without_doubles() {
+        let begun = std::time::Instant::now();
+        let programs = programs();
+        println!(
+            "{} programs in {} ms, {} of them without a known program file",
+            programs.len(),
+            begun.elapsed().as_millis(),
+            programs.iter().filter(|p| p.app.is_empty()).count()
+        );
+        assert!(!programs.is_empty(), "the Start menu is never empty");
+        let names: Vec<String> = programs.iter().map(|p| p.name.to_lowercase()).collect();
+        assert!(names.is_sorted(), "not in the order of the names");
+        let ids: std::collections::HashSet<&str> = programs.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.len() == programs.len(), "two entries with one id");
+        let good = |app: &str| app == app.to_lowercase() && !app.contains(['\\', '/']);
+        assert!(programs.iter().all(|p| good(&p.app)), "a name with a path");
+    }
+
+    /// An entry that is there, and a last question that is answered with no:
+    /// this goes as far as it can without starting a program. If the question
+    /// ever stops being asked, it starts one, so it is run by hand only. The
+    /// order is tested without the shell in `apps.rs`.
+    #[test]
+    #[ignore = "starts a program of this PC when it fails"]
+    fn a_program_that_may_not_open_is_found_and_not_opened() {
+        let programs = programs();
+        let asked = std::cell::Cell::new(0);
+        let no = || {
+            asked.set(asked.get() + 1);
+            Err(input::Error::refused("not now"))
+        };
+        let e = input::open_program(&programs[0], &no).unwrap_err();
+        assert!(e.message == "not now" && asked.get() == 1, "{:?}", e.code);
+
+        // Neither another id nor an entry that starts something else.
+        for change in [true, false] {
+            let mut other = programs[0].clone();
+            if change {
+                other.id.push('x');
+            } else {
+                other.app.push('x');
+            }
+            let e = input::open_program(&other, &no).unwrap_err();
+            assert!(e.code == ErrorCode::NotFound, "{:?}", e.code);
+        }
+        assert_eq!(asked.get(), 1, "asked about something that is not there");
     }
 }

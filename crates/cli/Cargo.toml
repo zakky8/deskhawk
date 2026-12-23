@@ -50,7 +50,8 @@ deskhawk-linux = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 deskhawk-win = { workspace = true, optional = true }
-# The engine host's named pipe, the detached start and the resume box.
+# The engine host's named pipe and working folder, the detached start and the
+# resume box.
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -60,6 +61,7 @@ windows = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

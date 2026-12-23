@@ -635,6 +635,14 @@ impl X {
             .send_event(false, window, EventMask::NO_EVENT, event);
         let _ = self.conn.flush();
     }
+
+    /// The window that owns the clipboard, 0 for none.
+    pub fn clipboard_owner(&self) -> Result<u32> {
+        let clipboard = self.conn.intern_atom(false, b"CLIPBOARD");
+        let clipboard = clipboard.map_err(x_error)?.reply().map_err(x_error)?.atom;
+        let reply = self.conn.get_selection_owner(clipboard).map_err(x_error)?;
+        Ok(reply.reply().map_err(x_error)?.owner)
+    }
 }
 
 /// The mouse button of a drag.

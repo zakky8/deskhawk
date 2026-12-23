@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
 use crate::format::{
-    self, code_word, effect_word, plain, MAX_CHANGE_LINES, NAME_MAX, UNTRUSTED_HEADER,
+    self, code_word, effect_word, plain, DETAIL_MAX, MAX_CHANGE_LINES, NAME_MAX, UNTRUSTED_HEADER,
 };
 use crate::limit::{Allowed, Limited};
 use crate::steps::{self, ArgError};
@@ -126,7 +126,7 @@ pub fn definitions() -> Value {
                         "minItems": 1,
                         "maxItems": 32,
                         "items": { "type": "object" },
-                        "description": "One action per step: {\"click\":\"e12\"} (or a point {\"x\":10,\"y\":20}; optional \"button\":\"right\" or \"middle\", \"count\":2, \"with\":\"ctrl+shift\"), {\"hover\":\"e12\"}, {\"drag\":\"e3\",\"to\":\"e9\"} (refs or points; optional \"via\":[up to 8 points], \"button\":\"right\"), {\"invoke\":\"e3\"}, {\"set\":\"e5\",\"text\":\"hello\"}, {\"type\":\"hello\",\"into\":\"e5\"} (into is optional), {\"key\":\"ctrl+s\"}, {\"hold\":\"space\",\"ms\":800} (10 to 10000), {\"scroll\":\"e9\",\"dy\":3} (wheel notches, positive is down; also \"dx\"), {\"toggle\":\"e4\",\"to\":true} (without to it flips), {\"select\":\"e7\"}, {\"expand\":\"e8\"}, {\"collapse\":\"e8\"}, {\"focus\":\"Save As\"} (a window title or id), {\"open\":\"notepad\"} (an app, file or URL), {\"wait\":500} (ms), {\"wait_for\":{\"text\":\"Saved\"},\"timeout_ms\":5000} (a condition as in wait). In a call with a hold or a drag, the holds, drags (5 s each) and waits may take 45 s together."
+                        "description": "One action per step: {\"click\":\"e12\"} (or a point {\"x\":10,\"y\":20}; optional \"button\":\"right\" or \"middle\", \"count\":2, \"with\":\"ctrl+shift\"), {\"hover\":\"e12\"}, {\"drag\":\"e3\",\"to\":\"e9\"} (refs or points; optional \"via\":[up to 8 points], \"button\":\"right\"), {\"invoke\":\"e3\"}, {\"set\":\"e5\",\"text\":\"hello\"}, {\"type\":\"hello\",\"into\":\"e5\"} (into is optional), {\"key\":\"ctrl+s\"}, {\"hold\":\"space\",\"ms\":800} (10 to 10000), {\"scroll\":\"e9\",\"dy\":3} (wheel notches, positive is down; also \"dx\"), {\"toggle\":\"e4\",\"to\":true} (without to it flips), {\"select\":\"e7\"}, {\"expand\":\"e8\"}, {\"collapse\":\"e8\"}, {\"focus\":\"Save As\"} (a window title or id), {\"open\":\"notepad\"} (an app, file or URL, or a program's display name), {\"wait\":500} (ms), {\"wait_for\":{\"text\":\"Saved\"},\"timeout_ms\":5000} (a condition as in wait), {\"paste\":\"a long text\",\"into\":\"e5\"} (goes over the clipboard, whose content comes back; into is optional). In a call with a hold, a drag or a paste, the holds, drags (5 s each), pastes (9 s each) and waits may take 45 s together."
                     },
                     "stop_on_error": { "type": "boolean", "description": "Default true: skip the rest after a step fails or is refused." },
                     "since": since()
@@ -376,7 +376,7 @@ fn step_json(r: &StepResult, filter: &Filter) -> Value {
         m.insert("error".into(), json!(code_word(code)));
     }
     if !r.detail.is_empty() {
-        m.insert("detail".into(), json!(plain(&r.detail, 200)));
+        m.insert("detail".into(), json!(plain(&r.detail, DETAIL_MAX)));
     }
     let (changes, hidden) = filter.split(&r.changes);
     insert_changes(&mut m, &changes, hidden);
@@ -2416,6 +2416,33 @@ hint: that control is gone; call see or find again for fresh refs"
         assert!(v.get("window").is_none());
         assert_eq!(v["kind"], "note");
         assert_eq!(v["text"].as_str().unwrap().chars().count(), 81);
+    }
+
+    /// The longest that a paste has to say. The note on the old clipboard
+    /// content stands at its end.
+    #[test]
+    fn what_a_step_says_is_as_long_in_the_json_as_on_its_line() {
+        let said = "the field cannot be read, so nothing says whether the text arrived; \
+            if the app comes to the keys later, it pastes what is on the clipboard then, \
+            such as the old content; the old clipboard content is not back: \
+            the clipboard has not taken it yet; that is still being tried";
+        let mut r = StepResult {
+            index: 0,
+            step: "paste <9 chars>".into(),
+            effect: Effect::Unverified,
+            route: "input".into(),
+            detail: said.into(),
+            error: None,
+            changes: vec![],
+            ms: 1.0,
+        };
+        let all = filter("all", &[], &[]);
+        assert_eq!(step_json(&r, &all)["detail"], said);
+        assert!(format::step_line(1, &r).ends_with(said));
+        r.detail = "x".repeat(DETAIL_MAX + 1);
+        let cut = format!("{}…", "x".repeat(DETAIL_MAX));
+        assert_eq!(step_json(&r, &all)["detail"], cut);
+        assert!(format::step_line(1, &r).ends_with(&format!(": {cut}")));
     }
 
     // ------------------------------------------------------------ the limit

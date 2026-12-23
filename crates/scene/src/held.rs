@@ -45,8 +45,8 @@ const MODIFIER_REST: Duration = Duration::from_millis(15);
 /// How many [`Down`] live in this process.
 static DOWN: AtomicUsize = AtomicUsize::new(0);
 
-/// Is a key or a button down now because of a step? A program should not end
-/// while there is, see [`Turn::end`].
+/// Is a key or a button down now because of a step, or its text on the
+/// clipboard? A program should not end while there is, see [`Turn::end`].
 pub fn anything_down() -> bool {
     DOWN.load(Ordering::SeqCst) > 0
 }
@@ -151,7 +151,8 @@ impl Turn {
     }
 
     /// The program is about to end, and every step with it: let none begin
-    /// from now on, and wait, at most this long, until everything is up.
+    /// from now on, and wait, at most this long, until everything is up and
+    /// the clipboard has its old content back.
     pub fn end(&self, most: Duration) {
         self.over.store(true, Ordering::SeqCst);
         let until = Instant::now() + most;
@@ -728,14 +729,14 @@ fn keys_down<K: Keyboard, T>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use deskhawk_core::Anywhere;
     use std::sync::{Mutex, MutexGuard};
 
     /// The count of what is down belongs to the whole process, so a test that
     /// presses anything runs alone.
-    fn alone() -> MutexGuard<'static, ()> {
+    pub(crate) fn alone() -> MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }

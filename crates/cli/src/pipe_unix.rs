@@ -12,7 +12,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// The reading half of a connection.
 pub struct Reader(UnixStream);
@@ -286,9 +287,43 @@ fn applescript_string(text: &str) -> String {
 /// button. Returns true for Yes only; when no box can be shown the answer
 /// is No.
 pub fn ask_yes_no(title: &str, question: &str) -> bool {
+    ask(title, question, None)
+}
+
+/// The same with a box that closes by itself after `wait`, which is a No.
+pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> bool {
+    ask(title, question, Some(wait))
+}
+
+/// Run a program that shows a box, and take its answer. `None` when the box
+/// was still open after `wait`: the program is ended, and the box with it.
+/// An error means that the program did not start.
+fn answer_of(command: &mut Command, wait: Option<Duration>) -> io::Result<Option<Output>> {
+    let mut program = command.stdout(Stdio::piped()).spawn()?;
+    if let Some(wait) = wait {
+        let opened = Instant::now();
+        loop {
+            match program.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if opened.elapsed() < wait => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = program.kill();
+                    let _ = program.wait();
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(program.wait_with_output().ok())
+}
+
+fn ask(title: &str, question: &str, wait: Option<Duration>) -> bool {
     let quiet = |command: &mut Command| {
         command.stdin(Stdio::null()).stderr(Stdio::null());
     };
+    let yes = |out: Option<Output>| out.is_some_and(|out| out.status.success());
     if cfg!(target_os = "macos") {
         let script = format!(
             "display dialog {} with title {} buttons {{\"No\", \"Yes\"}} default button \"No\" with icon caution",
@@ -298,9 +333,11 @@ pub fn ask_yes_no(title: &str, question: &str) -> bool {
         let mut command = Command::new("osascript");
         command.arg("-e").arg(script);
         quiet(&mut command);
-        return command.output().is_ok_and(|out| {
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout).contains("button returned:Yes")
+        return answer_of(&mut command, wait).is_ok_and(|out| {
+            out.is_some_and(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).contains("button returned:Yes")
+            })
         });
     }
     let mut zenity = Command::new("zenity");
@@ -314,8 +351,8 @@ pub fn ask_yes_no(title: &str, question: &str) -> bool {
         question,
     ]);
     quiet(&mut zenity);
-    if let Ok(status) = zenity.stdout(Stdio::null()).status() {
-        return status.success();
+    if let Ok(out) = answer_of(&mut zenity, wait) {
+        return yes(out);
     }
     // kdialog shows text that contains a tag as rich text, and has no
     // switch for plain text; without angle brackets there is no tag.
@@ -323,8 +360,8 @@ pub fn ask_yes_no(title: &str, question: &str) -> bool {
     let mut kdialog = Command::new("kdialog");
     kdialog.args(["--title", title, "--warningyesno", plain.as_str()]);
     quiet(&mut kdialog);
-    match kdialog.stdout(Stdio::null()).status() {
-        Ok(status) => status.success(),
+    match answer_of(&mut kdialog, wait) {
+        Ok(out) => yes(out),
         Err(_) => {
             crate::warn("cannot show the question: neither zenity nor kdialog is installed");
             false
@@ -351,6 +388,25 @@ mod tests {
             .into_string()
             .expect("a text path");
         (dir, name)
+    }
+
+    /// With programs that show nothing in the place of the one that shows
+    /// the box.
+    #[test]
+    fn a_box_that_nobody_answers_is_closed() {
+        let begun = Instant::now();
+        let mut open = Command::new("sleep");
+        let late = answer_of(open.arg("60"), Some(Duration::from_millis(100)));
+        assert!(late.expect("a program").is_none());
+        assert!(begun.elapsed() < Duration::from_secs(30));
+
+        for wait in [None, Some(Duration::from_secs(30))] {
+            let mut answered = Command::new("echo");
+            let out = answer_of(answered.arg("Yes"), wait).expect("a program");
+            let out = out.expect("an answer");
+            assert!(out.status.success() && out.stdout == b"Yes\n");
+        }
+        assert!(answer_of(&mut Command::new("deskhawk-no-such-box"), None).is_err());
     }
 
     #[test]

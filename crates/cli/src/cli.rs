@@ -44,6 +44,8 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         // Only reached without `--fake`: a proxy to the host.
         #[cfg(feature = "mcp")]
         "mcp" => client::proxy(common.fake),
+        "apps" => apps(rest, common),
+        "clipboard" => clipboard(rest, common),
         other => Err(usage(format!("unknown command: {other}"))),
     }
 }
@@ -476,15 +478,25 @@ fn host_gone(fake: bool) -> Result<bool, Fail> {
     Ok(true)
 }
 
-/// Ask the person at the PC. This is the only place that opens the box:
-/// `resume` here, and in the engine host a wider `limit`. The fake desktop
-/// has no person to ask: with `--fake` the answer is No.
+/// Ask the person at the PC. Only this and [`ask_person_within`] open the
+/// box: `resume` here, and in the engine host a wider `limit`. The fake
+/// desktop has no person to ask: with `--fake` the answer is No.
 pub(crate) fn ask_person(fake: bool, title: &str, question: &str) -> bool {
     if fake {
         crate::warn("the fake desktop has nobody to ask: the answer is No");
         return false;
     }
     pipe::ask_yes_no(title, question)
+}
+
+/// The same for the `clipboard` of the engine host, with a box that closes
+/// by itself after `wait`. That is a No.
+pub(crate) fn ask_person_within(fake: bool, title: &str, question: &str, wait: Duration) -> bool {
+    if fake {
+        crate::warn("the fake desktop has nobody to ask: the answer is No");
+        return false;
+    }
+    pipe::ask_yes_no_within(title, question, wait)
 }
 
 fn ask_to_resume(fake: bool, question: &str) -> bool {
@@ -663,6 +675,40 @@ fn limit(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     Ok(show(&result, common.json))
 }
 
+/// `deskhawk apps [TEXT]`: the installed programs, by the names that the
+/// step `open` takes.
+fn apps(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    let p = parse("apps", rest, &[], &[], 1, &mut common)?;
+    if common.help {
+        return help();
+    }
+    let params = match p.positional.first() {
+        Some(text) => json!({ "text": text }),
+        None => json!({}),
+    };
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let result = door
+        .request("deskhawk/apps", params)
+        .map_err(Fail::Runtime)?;
+    Ok(show(&result, common.json))
+}
+
+/// `deskhawk clipboard`: the text on the clipboard, one time, after the
+/// person answered Yes in the box the host shows.
+fn clipboard(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    parse("clipboard", rest, &[], &[], 0, &mut common)?;
+    if common.help {
+        return help();
+    }
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let result = door
+        .request("deskhawk/clipboard", json!({}))
+        .map_err(Fail::Runtime)?;
+    Ok(show(&result, common.json))
+}
+
 /// Seconds for `--idle-exit-s`: the option, else the environment, else 600.
 fn idle_seconds(option: Option<u64>, env: Option<&str>) -> u64 {
     option
@@ -710,9 +756,15 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         pipe: client::pipe_name(common.fake)?,
         idle_exit_s,
         state_dir: state::dir(common.fake),
+        default_dir: state::default_dir(),
         audit: Audit::from_env(common.fake),
         fake: common.fake,
     };
+    host::leave_callers_folder().map_err(|e| {
+        Fail::Runtime(format!(
+            "the engine host cannot work from the system folder: {e}"
+        ))
+    })?;
     let fake = common.fake;
     Ok(host::run(options, move || crate::start_engine(fake)))
 }
@@ -940,6 +992,28 @@ mod tests {
                 other => panic!("{args:?}: {:?}", other.map(|(a, _)| a)),
             }
         }
+    }
+
+    #[test]
+    fn apps_takes_one_text_and_clipboard_takes_nothing_that_answers_for_the_person() {
+        for (command, args) in [
+            ("apps", &["a", "b"][..]),
+            ("apps", &["--all"]),
+            ("clipboard", &["now"]),
+            ("clipboard", &["--yes"]),
+            ("clipboard", &["--force"]),
+        ] {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let result = run(command, &args, Common::default());
+            assert!(matches!(result, Err(Fail::Usage(_))), "{command} {args:?}");
+        }
+        // The fake desktop has no person: no box opens, and the answer is No.
+        assert!(!ask_person_within(
+            true,
+            "title",
+            "question",
+            Duration::ZERO
+        ));
     }
 
     #[test]

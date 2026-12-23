@@ -2016,3 +2016,6 @@ fn the_question_waits_for_a_running_step_and_is_open_while_asked() {
     assert!(store.acting().is_some());
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[path = "limit_programs_tests.rs"]
+mod programs;
