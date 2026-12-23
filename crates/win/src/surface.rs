@@ -125,6 +125,9 @@ impl RefTable {
 pub(crate) struct Spot {
     pub window: u64,
     pub r: String,
+    /// Its role and name, as in [`element_of`].
+    pub role: String,
+    pub name: String,
     pub rect: Rect,
     pub colors: Colors,
 }
@@ -216,6 +219,8 @@ impl Surfaces {
         Ok(Spot {
             window,
             r: r.to_string(),
+            role: found.kind.as_str().to_string(),
+            name: found.text,
             rect: found.rect,
             colors: found.colors,
         })

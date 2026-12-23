@@ -2,8 +2,9 @@
 //! person's input, holds the stop key and notices when the window manager
 //! changes its list of windows.
 //!
-//! Run on 2026-12-22 and 2026-12-23 on a virtual display, with the mouse and
-//! the stop key of an X server around it: see TESTING.md, section 12.
+//! Run in the desktop jobs of CI, and on 2026-12-22 and 2026-12-23 on a
+//! virtual display, with the mouse and the stop key of an X server around it:
+//! see TESTING.md, section 12.
 //!
 //! Sources, read 2026-12-18: the XInput 2 protocol (raw
 //! events are delivered to clients that selected them on the root window;

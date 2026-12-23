@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::{
     listed_owners, Element, Error, ErrorCode, Query, Result, RunState, Scope, SeeOptions, Snapshot,
-    Status, WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    Status, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel, DEFAULT_SEE_MAX,
+    MAX_WAIT_MS,
 };
 use deskhawk_input::Guard;
 use deskhawk_scene::held::Turn;
@@ -103,9 +104,65 @@ pub(crate) struct Engine {
     pub turn: Turn,
     /// The windows whose picture is read because their tree says nothing.
     pub surfaces: Arc<Surfaces>,
+    /// Who is told what each step is about to do.
+    pub watcher: WatcherSlot,
     /// Stop reason when there is no guard to hold it.
-    halted: Mutex<Option<String>>,
+    pub halted: Arc<Mutex<Option<String>>>,
     uia_events: Mutex<Option<UiaEvents>>,
+    #[cfg(test)]
+    pub stand_in: StandIn,
+}
+
+/// What a unit test puts in the place of the real desktop.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct StandIn {
+    /// Instead of the wait for the person, given the longest it may last.
+    pub person: Option<Box<dyn Fn(u64) -> Result<()> + Send + Sync>>,
+    /// Does the control with the keyboard hide its text?
+    pub focus_hides: Option<bool>,
+    /// The look ahead takes every point for one on a screen. The input layer
+    /// does not.
+    pub any_point: bool,
+    /// The person is using mouse or keyboard at the last looks.
+    pub active: Arc<std::sync::atomic::AtomicBool>,
+    /// The windows and the app of a control that is clicked.
+    pub stage: Option<Arc<dyn Stage>>,
+    /// Brings a window to the front instead of the system. It asks the
+    /// question it is given before that.
+    pub brings: Option<Arc<Brings>>,
+    /// How often it was put together what the watcher is told.
+    pub notices: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+pub(crate) type Brings = dyn Fn(&dyn Fn() -> Result<()>) -> Result<()> + Send + Sync;
+
+/// What a click on a control asks of the desktop and of the app, and the
+/// input it sends there, for a unit test to answer.
+#[cfg(test)]
+pub(crate) trait Stage: Send + Sync {
+    /// The window in front, and the one at a point.
+    fn front(&self) -> u64;
+    fn window_at(&self, at: (i32, i32)) -> u64;
+    /// Is this the window of the control or one that it owns?
+    fn owned(&self, window: u64) -> bool;
+    /// An error while the person holds a mouse button.
+    fn no_button_down(&self) -> Result<()>;
+    /// Can the window be read right now?
+    fn reads(&self) -> bool;
+    /// Is the control one of Chromium?
+    fn chromium(&self) -> bool;
+    fn place(&self) -> Result<deskhawk_core::Rect>;
+    fn answer(&self, at: Option<(i32, i32)>) -> Result<crate::place::Answer>;
+    /// What the window says is at a point.
+    fn hit_test(&self) -> Option<usize>;
+    /// Look for the page of the control.
+    fn page(&self) -> Result<bool>;
+    /// Give the focus to the page, or to the control.
+    fn focus(&self, page: bool) -> Result<()>;
+    /// The click. `goes_out` as in [`deskhawk_input::click_telling`].
+    fn press(&self, at: (i32, i32), goes_out: &dyn Fn()) -> Result<()>;
 }
 
 /// The threads that end when the desktop is dropped.
@@ -128,8 +185,10 @@ impl Engine {
             turn: Turn::default(),
             surfaces: Surfaces::new(Arc::clone(&timeline)),
             timeline,
-            halted: Mutex::new(None),
+            watcher: WatcherSlot::default(),
+            halted: Arc::default(),
             uia_events: Mutex::new(None),
+            stand_in: StandIn::default(),
         }
     }
 }
@@ -174,8 +233,11 @@ impl Engine {
             guard,
             turn: Turn::default(),
             surfaces,
-            halted: Mutex::new(None),
+            watcher: WatcherSlot::default(),
+            halted: Arc::default(),
             uia_events: Mutex::new(uia_events),
+            #[cfg(test)]
+            stand_in: StandIn::default(),
         });
 
         let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -200,6 +262,7 @@ impl Engine {
 
     /// End the threads. Called once, when the desktop is dropped.
     pub fn shutdown(&self, threads: Option<Threads>) {
+        self.watcher.set(None);
         self.surfaces.shutdown();
         self.signals.close();
         self.timeline.wake_all();
@@ -836,11 +899,7 @@ impl Engine {
     }
 
     pub fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
-        if let WaitUntil::Text { contains, .. } = until {
-            if contains.is_empty() {
-                return Err(Error::invalid("wait for text needs some text"));
-            }
-        }
+        until.check()?;
         let started = Instant::now();
         let deadline = started + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
         let met = loop {

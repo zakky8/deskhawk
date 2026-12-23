@@ -1,3 +1,8 @@
+---
+title: "Status: what has been tested and what has not"
+description: The dated record of what was tested on Windows, macOS and Linux, on which machines, and what remains unverified.
+---
+
 # Status in detail
 
 This page holds the full dated record of what has been tested, where, and what has not; the README has a one-line summary of each part.
@@ -8,25 +13,45 @@ Built and tested on one PC. Automatic tests cover the engine, the command line, 
 
 ## macOS
 
-Built in CI on a macOS runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against the system Calculator on a GitHub-hosted macOS runner: it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours, and it checked the app limit and its question box with TextEdit as the app outside the limit ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-macos.yml)). On 2026-12-20 the same job clicked a button with the real pointer, was refused with `paused` while another program kept posting key presses, stopped on the stop key and resumed only after a Yes in the resume box; under a limit, a picture of Calculator showed Calculator alone while a TextEdit window lay over it. No person has used it on their own Mac yet, and the permission steps, scrolling and `open` are untested. `hover`, `drag`, `hold` and `click --with` have only been tested with a pretend desktop. `see --colors` and picture items are not implemented.
+Built in CI on a macOS runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against the system Calculator on a GitHub-hosted macOS runner: it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours, and it checked the app limit and its question box with TextEdit as the app outside the limit ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-macos.yml)). On 2026-12-20 the same job clicked a button with the real pointer, was refused with `paused` while another program kept posting key presses, stopped on the stop key and resumed only after a Yes in the resume box; under a limit, a picture of Calculator showed Calculator alone while a TextEdit window lay over it. No person has reported using it on their own Mac, and the permission steps, scrolling and `open` are untested. `hover`, `drag`, `hold` and `click --with` have only been tested with a pretend desktop. `see --colors` and picture items are not implemented.
 
 ## Linux
 
-Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against a GTK calculator on a virtual X11 desktop (Xvfb, Ubuntu 22.04): it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours, and it checked the app limit and its question box with a second app open. A second job ran the same calculator in a headless Wayland session (weston): reading and the buttons' own actions worked, and real input and `look` answered `unsupported`, as designed ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-linux.yml)). On 2026-12-20 the X11 job clicked a button with the real pointer (the display went from `17` to `179`), stopped on the stop key and resumed only after a Yes in the resume box. No person has used it on their own Linux desktop yet, and a full desktop environment and `open` are untested. A turn of the wheel and the pause on physical input were tried by hand on 2026-12-23, see [Monitors, windows and menus](#monitors-windows-and-menus). `hover`, `drag`, `hold` and `click --with` have only been tested with a pretend desktop.
+Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against a GTK calculator on a virtual X11 desktop (Xvfb, Ubuntu 22.04): it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours, and it checked the app limit and its question box with a second app open. A second job ran the same calculator in a headless Wayland session (weston): reading and the buttons' own actions worked, and real input and `look` answered `unsupported`, as designed ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-linux.yml)). On 2026-12-20 the X11 job clicked a button with the real pointer (the display went from `17` to `179`), stopped on the stop key and resumed only after a Yes in the resume box. No person has reported using it on their own Linux desktop, and a full desktop environment and `open` are untested. A turn of the wheel and the pause on physical input were tried by hand on 2026-12-23, see [Monitors, windows and menus](#monitors-windows-and-menus). `hover`, `drag`, `hold` and `click --with` have only been tested with a pretend desktop.
 
 ## Engine host transport
 
 Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop).
 
+## Presence
+
+Not in the 0.1.6 download.
+
+What the person sees while an agent acts: a badge, a pointer, an outline and a tray icon ([presence](presence.md)). Windows only. What is shown for each step, what is never shown, the times and the settings have automatic tests with a stand-in for the screen and the fake desktop. On the real screen of one Windows 11 PC it has been seen in trial recordings.
+
+Known limits: a 0.1.6 pilot with a newer engine host shows two pointers, so update both together. A step that still waits for the person or for its turn is not shown as pending. Names that suggest a secret are matched against a list of English words and the common words for a password in German, Spanish, French, Portuguese and Dutch. Other words of those languages, and names in any other language, are not recognised, and the list cannot be complete. Between reading a control's place and a real click on it the layout can shift inside the same window; the click then lands on what is there by then.
+
 ## Paste, the clipboard and installed programs
 
-The step `paste`, the commands `deskhawk clipboard` and `deskhawk apps`, and `open` by a program's display name were built on 2026-12-23 for all three systems. They are not in the 0.1.6 download. Everything about them is tested with stand-ins only: a pretend clipboard, a stand-in for the question box, the fake desktop, and pretend desktops for the macOS and Linux backends. What the Windows engine itself does in a `paste` has no automatic test. Not run yet: a paste with real keys and a real clipboard, the real box of `deskhawk clipboard`, opening a program by its display name, and any of it on macOS or Linux. The list of `deskhawk apps` was read on one Windows 11 PC. What each system lacks is in [platforms.md](platforms.md).
+The step `paste`, the commands `deskhawk clipboard` and `deskhawk apps`, and `open` by a program's display name were built on 2026-12-23 for all three systems. They are not in the 0.1.6 download.
+
+**Tests.** Almost everything about them is tested with stand-ins only: a pretend clipboard, a stand-in for the question box, the fake desktop, and pretend desktops for the macOS and Linux backends. For Windows, tests with stand-ins check that a stop, the person's input and the app limit are looked at last, right before a paste or an `open`.
+
+**Run on Windows 11.** On 2026-12-23, in an earlier copy of this code, `paste` put text into a field of the project's own test window over the real clipboard, with and without naming the field, and reported no trouble with giving the old content back. That content was not compared. In two earlier runs the paste was refused, because the clipboard held something that DeskHawk does not move. The list of `deskhawk apps` was read on one PC and had 170 programs. In this code `paste` has run as unit tests only.
+
+**Not run yet.** The clipboard has never been read for real by `deskhawk clipboard`. No program has been opened by its display name. None of it has run on macOS or Linux. What each system lacks is in [platforms.md](platforms.md).
+
+## The question box
+
+The box that asks for a wider app limit, for `resume` and for the clipboard was rebuilt after 0.1.6: a Yes needs a pause of one second, and the same question does not come back at once ([the rules](safety.md#the-question-box)). This is not in the 0.1.6 download. On Windows the rules and the box itself, kept hidden, have automatic tests. The new box has never been shown on a real screen. On macOS and Linux the rule that asks twice is tested, and the boxes themselves have not been run. The CI runs named on this page answered the plain box of the code before.
 
 ## Monitors, windows and menus
 
 This is about `displays`, `look screen N`, the steps `move`, `resize`, `maximize`, `minimize` and `restore`, and the step `menu`. They are not in the 0.1.6 download.
 
-**Tests.** The rules are the same code on every system (`crates/core`) and are tested without a desktop. Pretend desktops for macOS, Linux and the command line test the rest: monitors with different scales, one of them left of the main one, one unplugged before the step, the person starting and a stop coming right before the action, and the app limit. There is no pretend desktop for Windows, so no test runs the code that ties the rules to its calls there. Those of macOS and Linux stand in for the calls to the system as well. So what the Linux engine asks inside such a call, right before the request goes out, was tried by hand only.
+**In short.** They ran on a real Windows 11 desktop and on virtual Linux displays, against small test programs, and never on a Mac.
+
+**Tests.** The rules are the same code on every system (`crates/core`) and are tested without a desktop. Pretend desktops for macOS, Linux and the command line test the rest: monitors with different scales, one of them left of the main one, one unplugged before the step, the person starting and a stop coming right before the action, and the app limit. There is no pretend desktop for Windows; tests with stand-ins check there that a step is looked at again after it was held up, and that the system's own Close command is refused by its number. The pretend desktops of macOS and Linux stand in for the calls to the system as well. So what the Linux engine asks inside such a call, right before the request goes out, was tried by hand only.
 
 **Linux, X11.** On 2026-12-22 and 2026-12-23 all of it was run by hand and with the `#[ignore]` tests in a container with Ubuntu 24.04.5: Xvfb 21.1.12 with one screen set up as two monitors, the window manager openbox 3.6.1, at-spi2-core 2.52.0, and two small test programs, one made with GTK 3.24.41 and one with Qt 5.15.13. Both programs went through every step.
 
@@ -51,7 +76,15 @@ Not tried: a person at a real PC, a real monitor, the window managers of GNOME a
 - An app that calls itself by a name with capitals could be put in a limit, and its window was then listed and read.
 - In a program made with GTK 4 every control used to have the place of its window's corner. In one test window 18 of 20 clicks on a ref missed because of that, and 12 of these pressed another control. Now each click on a ref reached its control or was refused, with GTK 4.4.0, 4.6.9, 4.8.1, 4.10.4 and 4.12.3. In 4.14.5, 4.16.3, 4.18.5, 4.20.1, 4.22.4 and 4.24.1 the program itself tells wrong places, and every click on a ref was refused. The controls' own actions, the keyboard and clicks at a point worked there, tried with 4.22.4.
 
-**Windows and macOS.** Nothing of this has been run on either system. The code type-checks and passes clippy for both. `crates/win/tests/desktop.rs` and `crates/mac/tests/desktop.rs` hold tests for a real desktop, marked `#[ignore]`; nobody has run them.
+**Windows 11.** On 2026-12-23 all of it ran on a real desktop, on the project's own test window. That was an earlier copy of this code. In the code as it is now it has run as unit tests only.
+
+- `move`, `resize`, `maximize`, `minimize` and `restore` did what was asked, and the system's own answers agreed. A move that would hide the title bar was refused with the nearest place that is allowed.
+- `displays` and `look screen N` agreed with the system.
+- `menu` pressed items up to three menus deep, saw a check mark go on and off, refused a disabled item and three that close the window, and closed its menus again. Before a fix of that day it answered `no_change` when only the check mark had changed.
+
+Not tried on Windows: any other program, a menu that is not a classic menu bar (such as those of WPF, Qt and browsers), and a program that hangs. The tests are in `crates/win/tests/real_steps.rs` and `crates/win/tests/desktop.rs`, marked `#[ignore]`; those in `desktop.rs` have not been run.
+
+**macOS.** Nothing of this has been run on a Mac. The code type-checks and passes clippy. `crates/mac/tests/desktop.rs` holds tests for a real desktop, marked `#[ignore]`; nobody has run them.
 
 ## Voice pilot
 
@@ -89,7 +122,7 @@ Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, 
 | Skill file, loaded only when the skill is used | 6,499 bytes |
 | `see` reply for the repository's test window, as text | 1,099 bytes |
 
-A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The released program has no MCP server, so no tool list is loaded into a session that does not use it.
+A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The optional MCP server (not in the 0.1.6 download) adds its tool list only to an app that is set up to use it: 8,030 bytes, and 899 for the instructions, together 8,929.
 
 On one Windows 11 PC (AMD Ryzen 9 5980HX, release build, 30 runs, median, measured 2026-12-18 with `deskhawk bench`):
 
@@ -100,13 +133,17 @@ On one Windows 11 PC (AMD Ryzen 9 5980HX, release build, 30 runs, median, measur
 | `act invoke`, whole call, including a 120 ms quiet window | 142.085 ms |
 | A whole `deskhawk status`, process start to exit | 22.415 ms |
 
-The first read of a window took 21 to 57 ms for two of the windows measured and 646 ms for a third. On a window read from its picture, a painted change reached the timeline in 125 to 134 ms in 3 runs. These are the tool's own times; the time a model takes to decide is not included. macOS and Linux have not been measured. Conditions and all numbers: [benchmarks.md](benchmarks.md).
+The `see` times are medians for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest `see` took 21 to 57 ms for two of the windows measured and 646 ms for a third. On a window read from its picture, a painted change reached the timeline in 125 to 134 ms in 3 runs. These are the tool's own times; the time a model takes to decide is not included. macOS and Linux have not been measured. Conditions and all numbers: [benchmarks.md](benchmarks.md).
+
+## MCP
+
+`deskhawk mcp` is not in the 0.1.6 download. It has eleven tools. On 2026-12-23 its automatic tests passed on Windows 11, all against a built-in fake desktop: 20 that talk to the program over standard input and output, 3 that connect it to a running engine host, and unit tests of the stop, the app limit, the question box, the 32-step limit and the caller's name. It answers the protocol revisions 2025-06-18, 2025-11-25 and 2026-07-28. No real MCP app has used it yet, and the settings in [the MCP page](mcp.md) come from each app's documentation.
 
 ## Safety checks
 
 Each safety control and what has tested it. The full safety model and its table of checks are in [safety.md](safety.md).
 
-- `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. A stop is written to disk and survives a restart of the engine host. A stop made with the stop key reaches every engine host of your account, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and one started outside it may keep separate records, so a stop may not reach from one to the other (see [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md)). In the 0.1.6 download the stop key does not work on Linux while a menu is open. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it. On 2026-12-20 CI jobs on hosted Windows, macOS and Linux (X11) machines pressed the key from outside DeskHawk: the engine stopped, a step was refused, No in the resume box kept the stop and Yes lifted it.
+- `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. A stop is written to disk and survives a restart of the engine host. A stop made with the stop key reaches every engine host of your account, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and one started outside it may keep separate records of a stop and of an app limit ([details](privacy.md#what-it-keeps-on-your-pc), and [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md)). This was seen on 2026-12-23 in one direction only: a terminal outside the app did not see the folder made inside it. The other direction was not tested. In the 0.1.6 download the stop key does not work on Linux while a menu is open. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it. On 2026-12-20 CI jobs on hosted Windows, macOS and Linux (X11) machines pressed the key from outside DeskHawk: the engine stopped, a step was refused, No in the resume box kept the stop and Yes lifted it.
 - Steps that send real input wait while you use the mouse or keyboard, and are refused after three seconds. Your input or a stop cuts typing and scrolling short, and the step reports how far it got.
 - A mouse button or key that `drag`, `hold` or `click --with` holds goes up when the step ends, also after an error, a stop, your input, the time limit or a fault in the engine. Automatic tests check this with a pretend mouse and keyboard. On 2026-12-23 tests with real ones passed on Windows 11, among them a drag that ends early, a hold of a chord for its time and a click with a modifier; on macOS and Linux none has been run. A drag that ends early lets go where it began.
 - `deskhawk limit` keeps agents inside the apps you name. On 2026-12-18 it was run on Windows 11 with Windows Calculator as the only allowed app: the window list showed Calculator and a count of the others, a click and a scroll at a point outside Calculator were refused, opening another app was refused, and a second engine host started with its own state folder obeyed the same limit. CI jobs on hosted Windows, macOS and Linux machines repeat the check with a second app open and answer the real question box: a key press sent through DeskHawk while the box was open was refused, No kept the limit and Yes removed it. On Windows, `look` and `see --colors` under a limit take their picture from a capture of the one allowed window alone; in the Windows CI job a window of another app lying over Notepad did not appear in it. On macOS 14 or later `look` does the same, and in the macOS CI job a TextEdit window lying over Calculator did not appear in it; on Linux `look` stays refused under a limit. A running engine host keeps its limit when the `limit` file is deleted or widened, writes it back and logs it. It is still not a lock: an agent with an unrestricted shell can stop the host and delete the file. See [safety.md](safety.md#the-app-limit).
@@ -114,7 +151,7 @@ Each safety control and what has tested it. The full safety model and its table 
 - `open` refuses network and device paths, most URL schemes and script files. On Windows the engine host works from the system folder (not in the 0.1.6 download), so `open` takes nothing from the folder that a command was run in.
 - `move`, `resize`, `maximize`, `minimize`, `restore` and `menu` (not in the 0.1.6 download) are refused whenever real input is. A moved or resized window keeps part of its title bar on a monitor, and `menu` does not press an item that is known to close the window. See [monitors, windows and menus](#monitors-windows-and-menus).
 - Every step is written to a local audit log.
-- `paste` (not in the 0.1.6 download) puts the old clipboard content back however it ends, and is refused when that content could not be put back whole. `deskhawk clipboard` (not in the 0.1.6 download) prints the text on the clipboard only after a Yes from the person at the PC, for one reading. Both are tested with a pretend clipboard only. See [safety.md](safety.md#the-clipboard).
+- `paste` (not in the 0.1.6 download) puts the old clipboard content back however it ends, and is refused when that content could not be put back whole. `deskhawk clipboard` (not in the 0.1.6 download) prints the text on the clipboard only after a Yes from the person at the PC, for one reading. What has run is under [paste, the clipboard and installed programs](#paste-the-clipboard-and-installed-programs). See [safety.md](safety.md#the-clipboard).
 - Screen text is marked as untrusted data in every reply. That lowers the risk of text on screen steering an agent; it does not remove it.
 
 Last updated: 2026-12-23

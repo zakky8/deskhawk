@@ -27,6 +27,8 @@ struct Bar<'a> {
     bounds: &'a dyn Bounds,
     window: WindowInfo,
     began: Instant,
+    /// The way to the menu whose items were read last.
+    read: RefCell<Vec<Element>>,
     /// The object behind the item that was pressed.
     pressed: RefCell<Option<Handle>>,
     /// It was pressed with a key.
@@ -35,6 +37,14 @@ struct Bar<'a> {
 
 fn another_in_front() -> Error {
     Error::refused("another window came to the front")
+}
+
+/// What to do with a key for a menu after the last look at that menu.
+fn if_shown(shows: Result<bool>) -> Result<()> {
+    if shows? {
+        return Ok(());
+    }
+    Err(Error::refused("the menu closed, so no key was sent"))
 }
 
 impl Bar<'_> {
@@ -100,7 +110,9 @@ impl Bar<'_> {
             menu::in_time(self.began.elapsed())
         })?;
         self.by_key.set(true);
-        self.key("enter", front, &|| menu::in_time(self.began.elapsed()))
+        let menu = self.read.borrow().clone();
+        let in_time = || menu::in_time(self.began.elapsed());
+        self.key("enter", front, &menu, &in_time)
     }
 
     /// A key goes to the window in front, so that has to be the one with the
@@ -116,12 +128,20 @@ impl Bar<'_> {
         Ok(front)
     }
 
-    /// Press a key for the menu that was just seen open in the window
-    /// `front`. `Ok(true)` when the key went out and the server did not say
-    /// that it arrived.
-    fn key(&self, chord: &str, front: u32, in_time: &dyn Fn() -> Result<()>) -> Result<bool> {
+    /// Press a key for the menu that the last item of `opened` opened, in the
+    /// window `front`. `Ok(true)` when the key went out and the server did not
+    /// say that it arrived.
+    fn key(
+        &self,
+        chord: &str,
+        front: u32,
+        opened: &[Element],
+        in_time: &dyn Fn() -> Result<()>,
+    ) -> Result<bool> {
         let out = Cell::new(false);
         let now = || {
+            // This look takes the app some time, so the rest comes after it.
+            if_shown(self.shows(opened))?;
             if self.engine.sys.in_front() != front {
                 return Err(another_in_front());
             }
@@ -161,6 +181,7 @@ impl Bar<'_> {
 
 impl Menus for Bar<'_> {
     fn items(&self, opened: &[Element]) -> Result<Option<Vec<Element>>> {
+        *self.read.borrow_mut() = opened.to_vec();
         self.engine.force_read(self.window.id)?;
         let all = self.engine.elements_of(self.window.id).unwrap_or_default();
         match opened.last() {
@@ -251,7 +272,7 @@ impl Menus for Bar<'_> {
         if !self.shows(opened)? {
             return Ok(());
         }
-        self.key("escape", front, &|| Ok(())).map(|_| ())
+        self.key("escape", front, opened, &|| Ok(())).map(|_| ())
     }
 
     fn elapsed(&self) -> Duration {
@@ -415,6 +436,7 @@ impl Engine {
             bounds,
             window: info,
             began,
+            read: RefCell::default(),
             pressed: RefCell::new(None),
             by_key: Cell::new(false),
         };
@@ -439,5 +461,21 @@ impl Engine {
         result.route = route.to_string();
         result.changes = changes;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_for_a_menu_that_was_just_seen_open() {
+        assert_eq!(if_shown(Ok(true)), Ok(()));
+        let e = if_shown(Ok(false)).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused);
+        assert!(e.message.contains("no key was sent"));
+        // An app that does not say so gets no key either.
+        let mute = Error::timeout("the app did not answer");
+        assert_eq!(if_shown(Err(mute.clone())), Err(mute));
     }
 }

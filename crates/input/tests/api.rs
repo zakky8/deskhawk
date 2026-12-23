@@ -100,6 +100,21 @@ mod windows_only {
     }
 
     #[test]
+    fn a_click_that_a_check_ends_is_not_told() {
+        let ctrl = &input::parse_chord("ctrl+a").unwrap()[..1];
+        let told = || panic!("no press goes out");
+        for (x, count, with) in [
+            (1_000_000, 1, &[][..]),
+            (1_000_000, 2, ctrl),
+            (10, 0, &[]),
+            (10, 4, ctrl),
+        ] {
+            let done = input::click_telling(x, 5, MouseButton::Left, count, with, &told);
+            assert_eq!(done.unwrap_err().code, ErrorCode::Invalid, "{x} {count}");
+        }
+    }
+
+    #[test]
     fn a_hover_or_drag_with_a_point_on_no_screen_is_invalid_and_presses_nothing() {
         let far = (1_000_000, 1_000_000);
         assert_eq!(

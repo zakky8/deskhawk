@@ -10,9 +10,10 @@ Please include what you did, what happened, what you expected, your system and t
 
 ## What DeskHawk does to limit harm
 
-- **Stop key.** `Ctrl+Alt+Shift+X` stops every action at once, in every engine host of your account, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and a host started outside it may keep separate records, so a stop may not reach from one to the other. This was seen in one direction only: a terminal outside the app did not see the DeskHawk data folder made inside it. The other direction was not tested. In the 0.1.6 download the stop key does not work on Linux while a menu is open. A stop is written to disk and survives a restart. Only a Yes from the person at the computer, in the box `deskhawk resume` shows, lifts it; no flag skips the box.
-- **Hands off when you touch.** While you use the mouse or keyboard, steps that send real input are refused, and typing or scrolling under way stops part-way.
-- **Audit log.** Every step is written to a local file with its time, step, effect, route and duration. Text typed into a password field is logged as a length only.
+- **Stop key.** `Ctrl+Alt+Shift+X` stops every action at once, in every engine host of your account, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and a host started outside it may keep separate records, so a stop may not reach from one to the other ([details](docs/privacy.md#what-it-keeps-on-your-pc)). This was seen in one direction only: a terminal outside the app did not see the DeskHawk data folder made inside it. The other direction was not tested. In the 0.1.6 download the stop key does not work on Linux while a menu is open. A stop is written to disk and survives a restart. Only a Yes from the person at the computer, in the box `deskhawk resume` shows, lifts it; no flag skips the box.
+- **Hands off when you touch.** While you use the mouse or keyboard, steps that send real input wait up to three seconds and are then refused, and typing or scrolling under way stops part-way.
+- **Questions only you can answer.** A wider app limit, a lifted stop and a look at the clipboard each need your Yes in a box on the PC. A Yes counts only after a pause of one second, so that keys you were typing cannot give it, and an agent cannot put the box up over and over ([details](docs/safety.md#the-question-box)). In the 0.1.6 download the box is a plain Yes/No box without that pause.
+- **Audit log.** Every step is written to a local file with its time, the caller's name (not in the 0.1.6 download), step, effect, route, error code and duration. Text typed into a password field is logged as a length only.
 - **Password fields are never read back.**
 - **No shell tool, no network listener, no tracking.** The engine and the command line contain no network library. Only the voice pilot, a separate program, connects to the internet, to the AI provider you choose, with a key you create. It has never been connected to a live provider.
 - **Narrow `open` and `bench`.** `open` refuses network and device paths, URL schemes outside a short list, and script files. `bench` starts only the `deskhawk-fixture` test program next to `deskhawk`.
@@ -56,3 +57,5 @@ If check 1 or 2 says that the file does not match, do not run the file, and repo
 DeskHawk is not a sandbox. An agent that can run shell commands on your account can already do anything you can. The protections above keep a well-behaved agent safe and visible; they do not contain a hostile one. Run agents you do not trust in a separate account or a virtual machine.
 
 The full safety model, with what has and has not been tested, is in [docs/safety.md](docs/safety.md).
+
+What DeskHawk sends over the network and what it keeps on the PC is in [docs/privacy.md](docs/privacy.md).

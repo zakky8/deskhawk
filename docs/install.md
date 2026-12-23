@@ -1,6 +1,13 @@
+---
+title: Install on Windows, macOS and Linux
+description: Install DeskHawk with PowerShell, Scoop, cargo or a release archive, check the download, and connect Claude Code or another agent.
+---
+
 # Install
 
 There are six ways to install DeskHawk. On Windows, use the install script unless you have a reason not to. Each section says what is checked and what is not.
+
+If Windows says that `VCRUNTIME140.dll` is missing, see [the note below](#windows-from-a-release).
 
 ## With the install script
 
@@ -16,9 +23,9 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh
 ```
 
-Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners, with a wrong checksum as one of the cases ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below apply to these downloads too.
+Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below apply to these downloads too.
 
-From 0.1.5 on, every release archive has signed build provenance. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. This is not code signing: Windows and macOS still show their warnings.
+From 0.1.5 on, every release archive has signed build provenance. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub lists an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23). This is not code signing: Windows and macOS still show their warnings.
 
 After an upgrade, run `deskhawk serve --shutdown` once. An engine host of the old version that is still running does not know the new commands and answers them with `invalid`. On Windows the install script ends it by itself.
 
@@ -30,7 +37,7 @@ After an upgrade, run `deskhawk serve --shutdown` once. An engine host of the ol
 
 The programs are not code-signed, so Windows may show a warning the first time you run one.
 
-**Windows:** the 0.1.6 programs do not carry Microsoft's Visual C++ runtime themselves. If Windows says that `VCRUNTIME140.dll` is missing, install the X64 version of the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The install script, the zip and Scoop do not install it for you.
+**Visual C++ runtime:** the programs of the 0.1.6 download do not carry Microsoft's Visual C++ runtime themselves; those of later releases do. If Windows says that `VCRUNTIME140.dll` is missing, install the X64 version of the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The install script, the zip and Scoop do not install it for you.
 
 ## Windows, with Scoop
 
@@ -73,7 +80,7 @@ The program is `target/release/deskhawk`. Put it on your `PATH`.
 deskhawk skill --install claude
 ```
 
-This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the commands that read and act; `resume`, `serve`, `skill`, `bench` and `pilot` still ask you.
+This writes `~/.claude/skills/deskhawk/SKILL.md`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act (`displays` is one of them and not in the 0.1.6 download); `limit`, `apps`, `clipboard`, `resume`, `serve`, `skill`, `bench` and `pilot` still ask you (`apps` and `clipboard` are not in the 0.1.6 download).
 
 An agent can still reach for its own desktop tool first unless the request names DeskHawk. One standing line fixes that: "For anything in a desktop app or window on this computer, use the deskhawk skill." Putting that line in your `CLAUDE.md` is the way to make DeskHawk the default: `deskhawk skill --install claude --prefer` adds it in a marked block, only when you run it, and `--no-prefer` takes it out ([details](commands.md#skill)). Test results are on the [status page](status.md#claude-code).
 

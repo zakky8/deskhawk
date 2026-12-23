@@ -65,6 +65,15 @@ pub trait Menus {
     /// text of the refusal, which says how to do that on purpose.
     fn close_refusal(&self, item: &Element) -> Option<String>;
 
+    /// This item is about to be pressed: for a system that shows the person
+    /// where a step acts. It may take a moment, in which the menu can change,
+    /// so it comes before the last look and before the item is read for the
+    /// last time. `true` when it took such a moment: then
+    /// [`Self::close_refusal`] is asked once more as well.
+    fn about_to_press(&self, _item: &Element) -> bool {
+        false
+    }
+
     /// What there is to see now, with the menus as they are. Asked just
     /// before the last item is read for the last time and pressed.
     fn look(&self) -> View;
@@ -256,14 +265,22 @@ fn press(
     name: &str,
     found: &Element,
 ) -> std::result::Result<Pressed, Unpressed> {
-    if let Some(note) = menus.close_refusal(found) {
-        return Err(Unpressed::refused(ErrorCode::Refused, note));
+    let refusal = || match menus.close_refusal(found) {
+        Some(note) => Err(Unpressed::refused(ErrorCode::Refused, note)),
+        None => Ok(()),
+    };
+    refusal()?;
+    // Asked again after a wait: the shortcut can change while the name stays.
+    if menus.about_to_press(found) {
+        refusal()?;
     }
     let before = menus.look();
     // Both can take their time, and a program can change a menu that is
     // open: what is pressed is what was just read.
     let item = pick_enabled(menus, opened, name, Some(found))?;
-    if !is_same(&item, found) {
+    // By its id too an item can be one that closes the window, and that was
+    // asked about the item as it was found.
+    if !is_same(&item, found) || item.aid != found.aid {
         return Err(Unpressed::failed(
             ErrorCode::StaleRef,
             format!(

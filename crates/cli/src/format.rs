@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 
 use deskhawk_core::place::Display;
 use deskhawk_core::{
-    Change, ChangeKind, Effect, Element, ElementColors, ErrorCode, FindHit, Look, Rect, RunState,
-    SeeOptions, Snapshot, Status, StepResult, WindowInfo,
+    shown_as_space, Change, ChangeKind, Effect, Element, ElementColors, ErrorCode, FindHit, Look,
+    Rect, RunState, SeeOptions, Snapshot, Status, StepResult, WindowInfo,
 };
 
 /// First line of every reply that carries text read from the screen.
@@ -54,7 +54,8 @@ pub fn quote(text: &str) -> String {
 }
 
 /// A bare word or short phrase (role, app, step echo, error text): control
-/// characters become spaces and it is cut at `max` characters with `…`.
+/// characters, line ends and marks that are not seen become spaces, and it is
+/// cut at `max` characters with `…`.
 pub fn plain(text: &str, max: usize) -> String {
     let mut out = String::with_capacity(text.len().min(max * 2));
     for (n, c) in text.chars().enumerate() {
@@ -62,13 +63,77 @@ pub fn plain(text: &str, max: usize) -> String {
             out.push('…');
             break;
         }
-        if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+        if shown_as_space(c) {
             out.push(' ');
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// Can this character be read as a quote like the ones around a name, or as
+/// half of one?
+pub fn looks_like_a_quote(c: char) -> bool {
+    matches!(
+        c,
+        // Double ones.
+        '"' | '\u{2BA}'
+            | '\u{2DD}'
+            | '\u{2EE}'
+            | '\u{2F5}'
+            | '\u{2F6}'
+            | '\u{5F2}'
+            | '\u{5F4}'
+            | '\u{1CD3}'
+            | '\u{201C}'..='\u{201F}'
+            | '\u{2033}'
+            | '\u{2034}'
+            | '\u{2036}'
+            | '\u{2037}'
+            | '\u{2057}'
+            | '\u{275D}'
+            | '\u{275E}'
+            | '\u{2E42}'
+            | '\u{3003}'
+            | '\u{301D}'..='\u{301F}'
+            | '\u{309B}'
+            | '\u{FF02}'
+            | '\u{1F676}'..='\u{1F678}'
+            // Single ones.
+            | '\''
+            | '`'
+            | '\u{A8}'
+            | '\u{B4}'
+            | '\u{2B9}'
+            | '\u{2BB}'..='\u{2BF}'
+            | '\u{2C8}'
+            | '\u{2CA}'
+            | '\u{2CB}'
+            | '\u{2F4}'
+            | '\u{374}'
+            | '\u{384}'
+            | '\u{385}'
+            | '\u{55A}'
+            | '\u{5F3}'
+            | '\u{7F4}'
+            | '\u{7F5}'
+            | '\u{1FBD}'
+            | '\u{1FBF}'
+            | '\u{1FED}'..='\u{1FEF}'
+            | '\u{1FFD}'
+            | '\u{1FFE}'
+            | '\u{2018}'..='\u{201B}'
+            | '\u{2032}'
+            | '\u{2035}'
+            | '\u{275B}'
+            | '\u{275C}'
+            | '\u{A78B}'
+            | '\u{A78C}'
+            | '\u{FF07}'
+            | '\u{FF40}'
+            | '\u{FF9E}'
+    )
 }
 
 /// `[x,y wxh]`
@@ -126,7 +191,7 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
             "hint: this window belongs to a more privileged process and cannot be read or driven",
         ),
         ErrorCode::OutOfScope => Some(
-            "hint: this is outside the apps the person allowed; ask the person, who alone can change the limit",
+            "hint: this is outside the apps the person allowed; ask the person: only the person at the PC can widen the limit",
         ),
         ErrorCode::Refused | ErrorCode::Unsupported | ErrorCode::Invalid | ErrorCode::Os => None,
     }
@@ -565,16 +630,21 @@ pub fn state_word(state: RunState) -> &'static str {
     }
 }
 
+/// The stop key of every engine, as a person reads it.
+pub const STOP_KEY: &str = "Ctrl+Alt+Shift+X";
+
 /// The line that says the person's stop key does not work.
 pub const STOP_KEY_INACTIVE: &str =
-    "stop key: not active (another program holds Ctrl+Alt+Shift+X); use \"deskhawk stop\"";
+    "stop key: not active (another program holds Ctrl+Alt+Shift+X); use the stop command or the stop tool";
 
 /// A real engine (not the fake desktop) whose stop key is not registered.
 pub fn stop_key_inactive(st: &Status) -> bool {
     st.platform != "fake" && !st.capabilities.iter().any(|c| c == "stop_key")
 }
 
-pub fn status_text(st: &Status, audit_dir: Option<&str>) -> String {
+/// The state of the engine, and the folders its records are in: `None` when
+/// there is none.
+pub fn status_text(st: &Status, audit_dir: Option<&str>, state_dir: Option<&str>) -> String {
     let mut s = format!(
         "deskhawk {} on {}: {}",
         plain(&st.version, 24),
@@ -606,6 +676,7 @@ pub fn status_text(st: &Status, audit_dir: Option<&str>) -> String {
         }
     );
     let _ = write!(s, "\naudit log: {}", audit_dir.unwrap_or("off"));
+    let _ = write!(s, "\nstate folder: {}", state_dir.unwrap_or("none"));
     if stop_key_inactive(st) {
         let _ = write!(s, "\n{STOP_KEY_INACTIVE}");
     }
@@ -964,6 +1035,40 @@ window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused gen 7
         );
         assert_eq!(plain("a\nb\u{7}c", 10), "a b c");
         assert_eq!(plain("abcdef", 3), "abc…");
+    }
+
+    #[test]
+    fn a_bare_word_has_no_mark_that_is_not_seen() {
+        let ranges = [
+            (0x61C, 0x61C),
+            (0x180E, 0x180E),
+            (0x200B, 0x200F),
+            (0x202A, 0x202E),
+            (0x2060, 0x2064),
+            (0x2066, 0x2069),
+            (0xFEFF, 0xFEFF),
+        ];
+        for (first, last) in ranges {
+            for code in first..=last {
+                let mark = char::from_u32(code).unwrap();
+                let name = format!("note{mark}exe.txt");
+                assert_eq!(plain(&name, 20), "note exe.txt", "{code:X}");
+            }
+        }
+        // An id that a reply shows can be given back to `open`.
+        let program = deskhawk_core::Program {
+            name: "Notes".into(),
+            app: "notes".into(),
+            id: "C:\\a\u{200C}b\u{202E}c.exe".into(),
+        };
+        let shown = plain(&program.id, 400);
+        assert_ne!(shown, program.id);
+        let all = [program];
+        assert_eq!(deskhawk_core::program_named(&all, &shown), Ok(&all[0]));
+        // Letters of every direction, and what stands right beside those
+        // marks, stay as they are.
+        let seen = "\u{5D0}\u{61B}\u{61E}\u{4F60}\u{200A}\u{2010}\u{202F}\u{205F}\u{1F600}";
+        assert_eq!(plain(seen, 20), seen);
     }
 
     #[test]
@@ -1462,22 +1567,22 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             tracked_windows: 2,
         };
         assert_eq!(
-            status_text(&st, None),
-            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstop key: not active (another program holds Ctrl+Alt+Shift+X); use \"deskhawk stop\"\nstopped: every action is refused until the person at the PC resumes it\n"
+            status_text(&st, None, None),
+            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstate folder: none\nstop key: not active (another program holds Ctrl+Alt+Shift+X); use the stop command or the stop tool\nstopped: every action is refused until the person at the PC resumes it\n"
         );
         // With the stop key registered there is no such line.
         let mut keyed = st.clone();
         keyed.capabilities.push("stop_key".into());
         assert!(!stop_key_inactive(&keyed));
         assert_eq!(
-            status_text(&keyed, Some("C:\\audit")),
-            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act stop_key\naudit log: C:\\audit\nstopped: every action is refused until the person at the PC resumes it\n"
+            status_text(&keyed, Some("C:\\audit"), Some("C:\\state")),
+            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act stop_key\naudit log: C:\\audit\nstate folder: C:\\state\nstopped: every action is refused until the person at the PC resumes it\n"
         );
         // The fake desktop has no stop key to miss.
         let mut fake = st.clone();
         fake.platform = "fake".into();
         assert!(!stop_key_inactive(&fake));
-        assert!(!status_text(&fake, None).contains("stop key: not active"));
+        assert!(!status_text(&fake, None, None).contains("stop key: not active"));
         for platform in ["windows", "macos", "linux"] {
             let mut real = st.clone();
             real.platform = platform.into();

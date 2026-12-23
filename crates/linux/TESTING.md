@@ -1,7 +1,7 @@
 # Testing the Linux backend
 
-**Parts of it have run on Linux, on virtual displays only.** No section of this
-file reports a run on a person's own desktop.
+**Parts of it have run on Linux, in CI and on virtual displays only.** No person
+has reported using this backend on their own Linux desktop.
 
 What ran:
 
@@ -18,6 +18,24 @@ Sections 1 to 11 are written as a plan and report no run. So this file tells of
 no run of `hover`, `drag`, `hold`, `click --with`, `open`, `paste`, `clipboard`
 and `apps`, and of none on Wayland. What was added to section 12 later is marked
 there as not run, but for one row.
+
+On GitHub-hosted Ubuntu runners:
+
+- CI builds the crate and runs its unit tests (`.github/workflows/ci.yml`).
+- A separate job (`.github/workflows/desktop-linux.yml`) drives galculator, a
+  GTK calculator, through the `deskhawk` program on a virtual X11 desktop
+  (Xvfb with openbox): reading its window, pressing buttons through their own
+  actions and with the real pointer, a key press, `look`, the stop key, and the
+  app limit with Mousepad open as the app outside it.
+- A second job in that workflow drives galculator in a headless Wayland
+  session (weston): reading and the buttons' own actions work, and a key press
+  and `look` answer `unsupported`, as designed.
+
+`docs/platforms.md` has the dates and results. Those jobs did not try a full
+desktop environment (GNOME, KDE), other toolkits, scrolling, `open` or the
+pause on a person's input; section 12 says which of these were tried on a
+virtual display since. `hover`, `drag`, `hold` and `click --with` have been
+tested only with a pretend desktop.
 
 What is checked without a desktop, on Windows:
 
@@ -43,7 +61,8 @@ type (`echo $XDG_SESSION_TYPE`), the toolkit of the app and the exact output.
   LibreOffice Calc for a large tree, and `zenity --password` for a password
   field.
 
-Build and run the unit tests on the Linux machine first:
+Build and run the unit tests on the Linux machine first. They pass in CI on
+Ubuntu:
 
 ```
 cd crates/linux

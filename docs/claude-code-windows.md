@@ -1,0 +1,68 @@
+---
+title: Control Windows desktop apps from Claude Code
+description: How to let Claude Code control Windows desktop apps with a command-line tool that reads controls as text. Setup, an example, and what is untested.
+---
+
+# How to let Claude Code control Windows desktop apps
+
+Last updated: 2026-12-23.
+
+Install DeskHawk, run `deskhawk skill --install claude`, start a new session and ask Claude to use deskhawk for something in a desktop app. Claude then runs `deskhawk` commands that read the app's controls as text and act on them, with no screenshot needed at each step.
+
+**What is tested:** the Code tab of the Claude desktop app on Windows 11. **What is not:** Claude Code in a terminal. If you try it there, please [tell us what happened](https://github.com/zakky8/deskhawk/issues).
+
+## Does Claude Code have its own computer use on Windows?
+
+In the Claude desktop app, yes. In the terminal, no: Claude Code's documentation says computer use there needs macOS, and sends Windows users to the desktop app ([source](https://code.claude.com/docs/en/computer-use), read 2026-12-23).
+
+## Set it up
+
+1. Install DeskHawk. In PowerShell:
+
+   ```powershell
+   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
+   ```
+
+   [Other ways to install](install.md) include Scoop, cargo and building from source.
+
+2. Open a new terminal, so that `deskhawk` is on the PATH, and install the skill:
+
+   ```
+   deskhawk skill --install claude
+   ```
+
+   It writes one file, `~/.claude/skills/deskhawk/SKILL.md`.
+
+3. Start a new Claude Code session.
+
+To check DeskHawk by hand, run `deskhawk status` and `deskhawk see`.
+
+## Example: work out 127 times 46 in Calculator
+
+Ask:
+
+> Use deskhawk to open Calculator and work out 127 times 46.
+
+In a test on 2026-12-18, a fresh agent in the Claude desktop app loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The run took about 22 seconds, the model's own time included.
+
+A scripted run of a similar task on 2026-12-20 took 4 commands and 4,863 bytes of replies. That is an estimated 1,220 to 1,620 tokens, about what one screenshot costs. The skill file, read once in a session, is not counted; with it the estimate is 2,840 to 3,790 tokens, two to three times one 1280×800 screenshot ([how this was worked out](benchmarks.md#what-a-whole-task-costs-to-read)).
+
+## Why does Claude use its own tool instead?
+
+With the skill installed and a request that did not name DeskHawk, Claude chose its built-in computer-use tool in 2 of 2 runs. There are two ways around that:
+
+- Say "use deskhawk" in the request.
+- Run `deskhawk skill --install claude --prefer`. It adds one line to your `~/.claude/CLAUDE.md` that tells Claude to use the skill for desktop apps. With that line given to the agent, a plain request worked in 1 of 1 run. `--no-prefer` takes it out.
+
+## Can I keep Claude inside one app?
+
+Yes. Run `deskhawk limit Calculator` yourself with Calculator open. DeskHawk then shows and touches only that app, and widening the limit needs your Yes in a box on the PC. It is not a lock against an agent with a free shell; the [safety page](safety.md#the-app-limit) says what it does not cover. `Ctrl+Alt+Shift+X` stops every action.
+
+## When is the built-in tool the better choice?
+
+- When the task needs a judgement about a picture, such as a photo, a chart or a layout.
+- When you want something that comes with the app and needs no install.
+
+## Does it work in the chat of Claude Desktop, without the Code tab?
+
+Not tested. The program has an optional [MCP server](mcp.md), `deskhawk mcp`, for apps without a shell (not in the 0.1.6 download). It has not been tried with Claude Desktop.

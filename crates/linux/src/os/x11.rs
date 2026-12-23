@@ -1,9 +1,9 @@
 //! X11: the window manager's list of windows, real input through XTEST,
 //! and the pixels of the root window.
 //!
-//! Run on 2026-12-22 and 2026-12-23 on a virtual display: see TESTING.md,
-//! section 12. No run is noted there for a hover, a drag, a hold or a click
-//! with modifiers.
+//! Run in the desktop jobs of CI, and on 2026-12-22 and 2026-12-23 on a
+//! virtual display: see TESTING.md, section 12. No run is noted there for a
+//! hover, a drag, a hold or a click with modifiers.
 //!
 //! Sources, read 2026-12-18: the X Window System
 //! Protocol (requests, `GetImage`, client messages), the XTEST extension

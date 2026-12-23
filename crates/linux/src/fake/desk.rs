@@ -1202,6 +1202,44 @@ fn no_escape_is_sent_once_the_menu_is_closed() {
     assert_eq!(s.sent("escape"), 0);
 }
 
+/// The menu closes after the engine saw it open and is about to send the key,
+/// and before its last look.
+#[test]
+fn no_key_is_sent_when_the_menu_is_gone_at_the_last_look() {
+    let enter = "the menu closed, so no key was sent";
+    let escape = "; what was opened is closed again";
+    for (path, key, code, says) in [
+        (["File", "New"], "enter", ErrorCode::Refused, enter),
+        (["File", "Export"], "escape", ErrorCode::NotFound, escape),
+    ] {
+        let run = |closes: bool| {
+            let fake = notes(true);
+            let d = fake.desktop();
+            let then: Meanwhile = Box::new(move |_, s| {
+                if closes {
+                    s.desk.chosen = None;
+                    s.show_menu("/w1/File", false);
+                }
+            });
+            fake.state().desk.meanwhile = Some((When::Key, then));
+            let r = one(&d, menu(&path));
+            assert!(fake.state().desk.meanwhile.is_none(), "{key}: {r:?}");
+            (fake, r)
+        };
+        // With the menu still open, that moment is the one before this key.
+        let (fake, _) = run(false);
+        assert_eq!(fake.state().inputs, ["activate 1", key]);
+
+        let (fake, r) = run(true);
+        let s = fake.state();
+        assert_eq!(s.inputs, ["activate 1"], "no key: {r:?}");
+        assert_eq!(s.desk.astray, 0);
+        assert_eq!(s.pressed_items(), [""; 0]);
+        assert_eq!(r.error, Some(code), "{r:?}");
+        assert!(r.detail.contains(says), "{r:?}");
+    }
+}
+
 /// Run a menu step in an app like one made with GTK 3, let this happen while
 /// its `n`th question is answered, and tell how many it asked, as far as `n`.
 /// With no menu open Enter and Escape go to the window itself, and else to

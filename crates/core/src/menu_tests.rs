@@ -123,6 +123,15 @@ struct Script {
     looks: Cell<usize>,
     /// What happens while the window is looked at.
     in_look: fn(&Script),
+    /// What happens while the item is shown to the person before the press.
+    /// `None` for a system that shows nothing.
+    in_hold: Option<fn(&Script)>,
+    /// The item was shown.
+    shown: Cell<bool>,
+    /// What the program changes in the items once that happened.
+    then: fn(&mut Vec<Element>),
+    /// The shortcut that the program tells for every item.
+    shortcut: Cell<&'static str>,
     /// Looks do not get to the end of the window.
     cut: bool,
     /// Everything that was asked of the items.
@@ -152,6 +161,10 @@ impl Script {
             edit: |_, _| {},
             looks: Cell::new(0),
             in_look: |_| {},
+            in_hold: None,
+            shown: Cell::new(false),
+            then: |_| {},
+            shortcut: Cell::new(""),
             cut: false,
             done: RefCell::new(Vec::new()),
         }
@@ -249,6 +262,9 @@ impl Menus for Script {
         };
         let mut items = list.iter().map(|e| e.element.clone()).collect();
         (self.edit)(self.looks.replace(self.looks.get() + 1), &mut items);
+        if self.shown.get() {
+            (self.then)(&mut items);
+        }
         Ok(Some(items))
     }
 
@@ -271,7 +287,18 @@ impl Menus for Script {
     }
 
     fn close_refusal(&self, item: &Element) -> Option<String> {
-        close_refusal(item, "", &window("notes", "Notes"), "alt+f4")
+        let shortcut = self.shortcut.get();
+        close_refusal(item, shortcut, &window("notes", "Notes"), "alt+f4")
+    }
+
+    fn about_to_press(&self, item: &Element) -> bool {
+        let Some(happens) = self.in_hold else {
+            return false;
+        };
+        self.did("show", item);
+        self.shown.set(true);
+        happens(self);
+        true
     }
 
     /// One element for each menu that is open.
@@ -1271,6 +1298,90 @@ fn a_menu_that_changed_since_it_was_read_is_not_pressed() {
     let stopped = stopped(&script, &["File", "Save"]);
     assert_eq!(stopped.code, ErrorCode::Timeout);
     assert_eq!(script.done(), ["open File"]);
+}
+
+/// The same element answers with another name after the wait, as one of a
+/// classic menu does when another item takes its place there.
+#[test]
+fn an_item_that_was_replaced_while_it_was_shown_is_not_pressed() {
+    type Then = fn(&mut Vec<Element>);
+    let held = |then: Then| Script {
+        in_hold: Some(|script| script.pause(Duration::from_millis(1200))),
+        then,
+        ..Script::new()
+    };
+    // Nothing changed: it is shown once and pressed.
+    let script = held(|_| {});
+    let pressed = run(&script, &["File", "Save"]).unwrap();
+    assert_eq!(pressed.item.r, "e13");
+    assert_eq!(script.done(), ["open File", "show Save", "press Save"]);
+
+    let changed = "\"File\" changed while it was being read, so nothing was pressed; try again;";
+    let changes: [(Then, &str); 4] = [
+        // Another item fits the name now, but not as well.
+        (|items| items[2].name = "Close".into(), changed),
+        (
+            |items| {
+                items[2].name = "Close".into();
+                items.remove(3);
+            },
+            "\"File\" shows no \"Save\";",
+        ),
+        // One was put in before it.
+        (
+            |items| {
+                items[3].name = "Save".into();
+                items[2].name = "First".into();
+            },
+            changed,
+        ),
+        // It has the id with which the system closes a window.
+        (|items| items[2].aid = "61536".into(), changed),
+    ];
+    for (then, why) in changes {
+        let script = held(then);
+        let stopped = stopped(&script, &["File", "Save"]);
+        assert!(stopped.detail.starts_with(why), "{}", stopped.detail);
+        assert_eq!(script.done(), ["open File", "show Save", "close File"]);
+    }
+}
+
+#[test]
+fn whether_an_item_closes_the_window_is_asked_again_after_it_was_shown() {
+    let script = Script {
+        in_hold: Some(|script| script.shortcut.set("Alt+F4")),
+        ..Script::new()
+    };
+    let why = stopped(&script, &["File", "Save"]);
+    assert_eq!(
+        (why.effect, why.code),
+        (Effect::Refused, ErrorCode::Refused)
+    );
+    assert!(
+        why.detail.contains("going by its shortcut"),
+        "{}",
+        why.detail
+    );
+    // One that closes it is refused before it is shown.
+    let script = Script {
+        in_hold: Some(|_| {}),
+        ..Script::new()
+    };
+    let why = stopped(&script, &["File", "Exit"]);
+    assert_eq!(why.code, ErrorCode::Refused);
+    assert_eq!(script.done(), ["open File", "close File"]);
+}
+
+/// What changed while the item was shown is not what the press did.
+#[test]
+fn the_look_before_the_press_comes_after_the_item_was_shown() {
+    let script = Script {
+        in_hold: Some(|script| script.entry("e2").shows_at.set(Some(Duration::ZERO))),
+        ..Script::new()
+    };
+    let pressed = run(&script, &["File", "Save"]).unwrap();
+    let seen = pressed.before.elements.unwrap();
+    assert!(seen.iter().any(|e| e.name == "Edit"), "{seen:?}");
 }
 
 #[test]

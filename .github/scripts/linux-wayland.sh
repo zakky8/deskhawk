@@ -26,7 +26,7 @@ unsupported() {
   if [ $code -eq 0 ] || ! echo "$out" | grep -q unsupported; then echo "NOT reported as unsupported"; fail=1; fi
 }
 
-step status | tee status.txt || fail=1
+step status || fail=1
 step windows || fail=1
 step see --window galculator --max 120 | tee see.txt
 grep -q 'button' see.txt || { echo "see listed no button"; fail=1; tail -5 weston.log galculator.log; }

@@ -23,7 +23,7 @@ use deskhawk_pilot::consent::{self, Input, Scope};
 use deskhawk_pilot::fake::FakeDesktop;
 use deskhawk_pilot::mock::{press_model, ScriptedBackend};
 use deskhawk_pilot::planner::{self, Planner, ScriptedPlanner};
-use deskhawk_pilot::pointer::{Pointer, PointerDesktop};
+use deskhawk_pilot::pointer::{HostPointer, Pointer, PointerDesktop};
 use deskhawk_pilot::session::{
     self, Activity, EndReason, PersonUi, RunOptions, SessionInput, SessionParts,
 };
@@ -49,7 +49,9 @@ usage: deskhawk-pilot --backend google|openai|mock [--text] [--goal \"...\"] [--
                 program next to this one. fake: a made-up window inside this
                 program; no real window is read or touched.
   --client      the name the engine keeps this session's changes under (default pilot).
-  --no-overlay  do not show the pilot's pointer and status pill.
+  --no-overlay  do not show the pilot's pointer and status pill. The pilot shows
+                no pointer of its own while the engine host shows one (see
+                \"presence\" in `deskhawk status`).
   --version     print the version and exit (also -V).
 
 In a session without --goal, type a line to send it and `quit` to end.
@@ -220,6 +222,10 @@ impl Pointer for OverlayPointer {
 
     fn press(&self) {
         self.0.pointer_click();
+    }
+
+    fn hide(&self) {
+        self.0.pointer_hide();
     }
 }
 
@@ -442,13 +448,18 @@ fn main() -> ExitCode {
         _ => planner::from_consent(&consent).map(Arc::from),
     };
 
+    let mut host = None;
     let (inner, fake): (Arc<dyn Desktop>, Option<Arc<FakeDesktop>>) = match engine {
         None => {
             let fake = Arc::new(FakeDesktop::new());
             (fake.clone(), Some(fake))
         }
         Some(program) => match connect_engine(&args.client, program) {
-            Ok(remote) => (Arc::new(remote), None),
+            Ok(remote) => {
+                let remote = Arc::new(remote);
+                host = Some(remote.clone());
+                (remote, None)
+            }
             Err(e) => {
                 err(&format!("deskhawk-pilot: cannot reach the engine: {e}"));
                 return ExitCode::from(1);
@@ -468,9 +479,15 @@ fn main() -> ExitCode {
     } else {
         None
     };
-    let pointer: Option<Arc<dyn Pointer>> = overlay
-        .as_ref()
-        .map(|o| Arc::new(OverlayPointer(o.clone())) as Arc<dyn Pointer>);
+    let pointer = overlay.as_ref().zip(host).map(|(overlay, host)| {
+        let same = host.clone();
+        let pointer = HostPointer::new(
+            OverlayPointer(overlay.clone()),
+            move || host.connections(),
+            move || same.presence().ok(),
+        );
+        Arc::new(pointer) as Arc<dyn Pointer>
+    });
     let desktop = Arc::new(PointerDesktop::new(inner, pointer));
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()

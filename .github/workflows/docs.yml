@@ -1,0 +1,33 @@
+name: Docs
+
+# Builds the documentation site the way GitHub Pages does, from /docs, and
+# checks the built pages. It publishes nothing: GitHub Pages builds the site
+# itself once a change is on main.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", ".github/workflows/docs.yml", ".github/scripts/check_site.py"]
+  pull_request:
+    paths: ["docs/**", ".github/workflows/docs.yml", ".github/scripts/check_site.py"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: Build and check the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
+      - name: Check the built pages
+        run: python3 .github/scripts/check_site.py _site https://zakky8.github.io/deskhawk

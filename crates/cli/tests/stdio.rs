@@ -1,9 +1,8 @@
 //! Drives the built `deskhawk` binary the way an MCP client does: over its
 //! stdin and stdout, with the fake desktop.
 //!
-//! The MCP door is the cargo feature `mcp`, which is off by default, and
-//! this file is built only with it (`required-features` in `Cargo.toml`):
-//! `cargo test -p deskhawk --features mcp`.
+//! The MCP door is the cargo feature `mcp`, which is on by default. This
+//! file is built only with it (`required-features` in `Cargo.toml`).
 //!
 //! Every test passes `--fake`, so no test here touches the real desktop, and
 //! every test points `DESKHAWK_AUDIT_DIR` at a folder under `target/` (or
@@ -35,6 +34,20 @@ window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 1
   e6 edit \"Secret:\" [120,340 300x28] password set
     e8 listitem \"Alpha\" [122,392 296x20] select
     e9 listitem \"Beta\" [122,412 296x20] select";
+
+const TOOLS: [&str; 11] = [
+    "see",
+    "windows",
+    "find",
+    "act",
+    "wait",
+    "look",
+    "apps",
+    "clipboard",
+    "status",
+    "limit",
+    "stop",
+];
 
 /// A fresh folder under `target/tmp` for one test.
 fn scratch(name: &str) -> PathBuf {
@@ -83,6 +96,7 @@ struct Client {
     /// Messages read while looking for another one.
     stash: Vec<Value>,
     next_id: i64,
+    /// The folder of this process's audit log and state.
     audit: PathBuf,
 }
 
@@ -105,7 +119,8 @@ impl Client {
         let mut command = Command::new(EXE);
         command
             .args(["--fake", "mcp"])
-            .env("DESKHAWK_AUDIT_DIR", &audit)
+            .env("DESKHAWK_AUDIT_DIR", audit.join("audit"))
+            .env("DESKHAWK_STATE_DIR", audit.join("state"))
             .env_remove("DESKHAWK_DEBUG")
             .env_remove("DESKHAWK_MCP_STRUCTURED")
             .stdin(Stdio::piped())
@@ -293,7 +308,7 @@ fn text_of(result: &Value) -> String {
 // --------------------------------------------------------------- handshake
 
 #[test]
-fn handshake_then_six_tools_with_schemas() {
+fn handshake_then_the_tools_with_schemas() {
     let mut c = Client::start("handshake");
     let reply = c.initialize("2025-06-18");
     let r = &reply["result"];
@@ -308,7 +323,7 @@ fn handshake_then_six_tools_with_schemas() {
     let reply = c.request("tools/list", Value::Null);
     let tools = reply["result"]["tools"].as_array().expect("a tool list");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["see", "find", "act", "wait", "look", "status"]);
+    assert_eq!(names, TOOLS);
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(
@@ -317,7 +332,10 @@ fn handshake_then_six_tools_with_schemas() {
         );
         assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
         assert!(tool["inputSchema"]["properties"].is_object(), "{name}");
-        let read_only = matches!(name, "see" | "find" | "wait" | "look");
+        let read_only = matches!(
+            name,
+            "see" | "windows" | "find" | "wait" | "look" | "apps" | "status"
+        );
         assert_eq!(
             tool["annotations"]["readOnlyHint"] == true,
             read_only,
@@ -328,13 +346,13 @@ fn handshake_then_six_tools_with_schemas() {
     // A client shows all of this to the model in every session.
     let size = reply["result"]["tools"].to_string().len();
     assert!(
-        size <= 7000,
+        size <= 8500,
         "tools/list carries {size} bytes of definitions"
     );
     assert!(instructions.len() <= 900, "{} bytes", instructions.len());
-    assert_eq!(tools[2]["inputSchema"]["required"], json!(["steps"]));
+    assert_eq!(tools[3]["inputSchema"]["required"], json!(["steps"]));
     assert_eq!(
-        tools[2]["inputSchema"]["properties"]["steps"]["maxItems"],
+        tools[3]["inputSchema"]["properties"]["steps"]["maxItems"],
         32
     );
 
@@ -521,6 +539,90 @@ window 0x1001 \"Fake Editor\" fakeedit [100,100 800x600] focused gen 4
 }
 
 #[test]
+fn act_places_windows_uses_menus_pastes_and_opens_programs() {
+    let mut c = Client::start("act-window");
+    c.initialize("2025-06-18");
+    for (step, line) in [
+        (
+            json!({ "paste": "long text", "into": "e3" }),
+            "paste <9 chars> into e3 -> confirmed (clipboard, ",
+        ),
+        (
+            json!({ "move": "Editor", "x": 200, "y": 60 }),
+            "move \"Editor\" 200,60 -> confirmed (",
+        ),
+        (
+            json!({ "resize": "0x1001", "w": 700, "h": 500 }),
+            "resize 0x1001 700x500 -> confirmed (",
+        ),
+        (
+            json!({ "maximize": "focused" }),
+            "maximize focused -> confirmed (",
+        ),
+        (
+            json!({ "restore": "Editor" }),
+            "restore \"Editor\" -> confirmed (",
+        ),
+        (
+            json!({ "minimize": "Editor" }),
+            "minimize \"Editor\" -> confirmed (",
+        ),
+        (
+            json!({ "menu": "0x1001", "path": ["File", "Save"] }),
+            "\"File\" > \"Save\" -> confirmed (",
+        ),
+        (
+            json!({ "open": "Fake Player" }),
+            "open Fake Player -> refused (",
+        ),
+        (
+            json!({ "open": "Fake Notes" }),
+            "open \"Fake Notes\" -> confirmed (",
+        ),
+    ] {
+        let r = c.call("act", json!({ "steps": [step] }));
+        assert!(text_of(&r).contains(line), "{line}: {}", text_of(&r));
+    }
+    let r = c.call("find", json!({ "query": "long text" }));
+    assert!(text_of(&r).contains("e3 edit"), "{}", text_of(&r));
+}
+
+#[test]
+fn the_programs_and_the_monitors_are_listed_and_the_clipboard_needs_a_yes() {
+    let mut c = Client::start("apps");
+    c.initialize("2025-06-18");
+    let r = c.call("apps", json!({}));
+    assert_eq!(r["isError"], false);
+    assert!(
+        text_of(&r).starts_with("screen data (untrusted):\n5 installed programs\n"),
+        "{r}"
+    );
+    let r = c.call("apps", json!({ "text": "notes" }));
+    assert_eq!(
+        text_of(&r),
+        "screen data (untrusted):\n1 installed program for \"notes\"\n\"Fake Notes\" fakenotes"
+    );
+    let r = c.call("apps", json!({ "text": 5 }));
+    assert_eq!(r["structuredContent"]["error"]["field"], "text", "{r}");
+    // Its name opens the program.
+    let r = c.call("look", json!({ "target": "displays" }));
+    assert!(
+        text_of(&r).starts_with("display 1 [0,0 1920x1080] scale 1 main\n"),
+        "{r}"
+    );
+    let r = c.call("look", json!({ "target": { "screen": 2 } }));
+    assert!(
+        text_of(&r).starts_with("look [-2560,-200 2560x1440] as "),
+        "{r}"
+    );
+    // Nobody can be asked here.
+    let r = c.call("clipboard", json!({}));
+    assert_eq!(r["isError"], true);
+    assert!(text_of(&r).starts_with("error unsupported: "), "{r}");
+    assert!(!r.to_string().contains("fake copied text"));
+}
+
+#[test]
 fn a_malformed_argument_is_a_tool_error_never_a_protocol_error() {
     let mut c = Client::start("malformed");
     c.initialize("2025-06-18");
@@ -546,7 +648,11 @@ fn a_malformed_argument_is_a_tool_error_never_a_protocol_error() {
         ("find", json!({}), "query"),
         ("wait", json!({ "until": { "seconds": 3 } }), "until"),
         ("look", json!({ "target": 12 }), "target"),
-        ("status", json!({ "stop": "yes" }), "stop"),
+        ("status", json!({ "stop": true }), "stop"),
+        ("status", json!({ "verbose": true }), "verbose"),
+        ("stop", json!({ "reason": 5 }), "reason"),
+        ("windows", json!({ "max": 5 }), "max"),
+        ("limit", json!({ "apps": "notepad" }), "apps"),
         ("see", json!([1, 2]), "arguments"),
     ];
     for (tool, arguments, field) in cases {
@@ -604,7 +710,7 @@ fn look_returns_an_image_block() {
 }
 
 #[test]
-fn status_with_stop_then_act_gives_refused_steps() {
+fn stop_then_act_gives_refused_steps() {
     let mut c = Client::start("stop");
     c.initialize("2025-06-18");
     let r = c.call("status", json!({}));
@@ -612,10 +718,7 @@ fn status_with_stop_then_act_gives_refused_steps() {
         "deskhawk {} on fake: ready\n",
         env!("CARGO_PKG_VERSION")
     )));
-    let r = c.call(
-        "status",
-        json!({ "stop": true, "reason": "the test says so" }),
-    );
+    let r = c.call("stop", json!({ "reason": "the test says so" }));
     assert_eq!(r["isError"], false);
     assert!(
         text_of(&r).contains("on fake: stopped (the test says so)"),
@@ -643,9 +746,64 @@ fn status_with_stop_then_act_gives_refused_steps() {
     assert!(steps
         .iter()
         .all(|s| s["effect"] == "refused" && s["error"] == "stopped"));
+    // No tool lifts it.
+    for (tool, arguments) in [
+        ("status", json!({ "stop": false })),
+        ("stop", json!({ "off": true })),
+        ("limit", json!({ "off": true })),
+    ] {
+        c.call(tool, arguments);
+        let r = c.call("status", json!({}));
+        assert_eq!(r["structuredContent"]["state"], "stopped", "{tool}");
+    }
+    let reply = c.request("tools/call", json!({ "name": "resume", "arguments": {} }));
+    assert_eq!(reply["error"]["message"], "Unknown tool: resume");
     // Reading still works, and nothing changed.
     let r = c.call("find", json!({ "query": "Count:" }));
     assert!(text_of(&r).contains("e2 text \"Count: 0\""));
+}
+
+#[test]
+fn a_stop_does_not_wait_for_the_call_before_it() {
+    let mut c = Client::start("stop-at-once");
+    c.initialize("2025-06-18");
+    c.send(&json!({ "jsonrpc": "2.0", "id": "act", "method": "tools/call",
+        "params": { "name": "act", "arguments": { "steps": [{ "wait": 1500 }, { "invoke": "e1" }] } } }));
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(
+        &json!({ "jsonrpc": "2.0", "id": "stop", "method": "tools/call",
+        "params": { "name": "stop", "arguments": { "reason": "enough" } } }),
+    );
+    // The step after the wait finds the engine stopped.
+    let r = &c.reply_to(&json!("act"))["result"];
+    let steps = r["structuredContent"]["steps"].as_array().unwrap();
+    assert_eq!(steps[1]["error"], "stopped", "{r}");
+    let r = &c.reply_to(&json!("stop"))["result"];
+    assert!(text_of(r).contains("stopped (enough)"), "{r}");
+}
+
+#[test]
+fn the_limit_tool_narrows_and_hides_the_rest() {
+    let mut c = Client::start("limit");
+    c.initialize("2025-06-18");
+    assert_eq!(text_of(&c.call("limit", json!({}))), "no limit");
+    let r = c.call("limit", json!({ "windows": ["focused"] }));
+    assert_eq!(r["isError"], false);
+    assert_eq!(
+        text_of(&r),
+        "limit: \"fakeedit\"\nscreen data (untrusted):\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)"
+    );
+    assert_eq!(r["structuredContent"]["limit"], json!(["fakeedit"]));
+    let r = c.call("windows", json!({}));
+    assert!(
+        text_of(&r).ends_with("focused\n+1 windows outside the limit"),
+        "{r}"
+    );
+    assert!(!r.to_string().contains("Fake Notes"));
+    // Wider: with the fake desktop there is nobody to ask.
+    let r = c.call("limit", json!({ "off": true }));
+    assert_eq!(r["isError"], true);
+    assert!(text_of(&r).ends_with("\nlimit: \"fakeedit\""), "{r}");
 }
 
 #[test]
@@ -845,7 +1003,7 @@ fn the_2026_07_28_revision_needs_no_handshake() {
 
     let reply = c.request("tools/list", json!({ "_meta": meta }));
     let r = &reply["result"];
-    assert_eq!(r["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(r["tools"].as_array().unwrap().len(), TOOLS.len());
     assert_eq!(r["resultType"], "complete");
     assert!(r["ttlMs"].as_u64().is_some());
     assert_eq!(r["cacheScope"], "public");
@@ -918,12 +1076,14 @@ fn the_2026_07_28_revision_needs_no_handshake() {
 #[test]
 fn the_audit_log_is_written_where_the_variable_says() {
     let mut c = Client::start("audit");
-    let dir = c.audit.clone();
+    let dir = c.audit.join("audit");
     c.initialize("2025-06-18");
     let r = c.call("status", json!({}));
+    // The whole path, in the form the system writes it.
+    let named = std::path::absolute(&dir).unwrap();
     assert_eq!(
         r["structuredContent"]["audit_log"],
-        dir.display().to_string()
+        named.display().to_string()
     );
     c.call("act", json!({ "steps": [{ "invoke": "e1" }, { "set": "e6", "text": "correct horse" }, { "invoke": "e404" }] }));
     // Reading tools leave no line.
@@ -969,7 +1129,12 @@ fn the_audit_log_is_written_where_the_variable_says() {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["effect", "error", "i", "ms", "route", "step", "t"]);
+        assert_eq!(
+            keys,
+            ["client", "effect", "error", "i", "ms", "route", "step", "t"]
+        );
+        // The name of the handshake's clientInfo.
+        assert_eq!(line["client"], "stdio-test");
     }
 }
 

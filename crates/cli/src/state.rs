@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 
 use crate::audit::Utc;
-use crate::format::plain;
+use crate::format::{looks_like_a_quote, plain};
 
 pub const DIR_VAR: &str = "DESKHAWK_STATE_DIR";
 pub const STOP_FILE: &str = "stopped";
@@ -65,6 +65,27 @@ pub(crate) fn whole(dir: PathBuf) -> PathBuf {
 /// engine of this user whatever its own state folder is.
 pub fn default_dir() -> Option<PathBuf> {
     resolve_dir(None, crate::data_home(), false).map(whole)
+}
+
+/// A folder as the system resolves it, links and redirections followed, so
+/// that a person can find the files. The name as configured when the system
+/// cannot say, for example while the folder does not exist yet.
+pub fn real_path(dir: &Path) -> String {
+    match fs::canonicalize(dir) {
+        Ok(real) => without_verbatim(&real.display().to_string()),
+        Err(_) => dir.display().to_string(),
+    }
+}
+
+/// A Windows path without the `\\?\` that `canonicalize` puts before it.
+fn without_verbatim(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}");
+    }
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => path.to_string(),
+    }
 }
 
 /// Remove the stop record from the host's own state folder `own` and from
@@ -145,25 +166,83 @@ pub fn stop_to_lift(on_record: Option<StopRecord>, live: Option<String>) -> Opti
 }
 
 /// The text of the box `deskhawk resume` shows. The reason may have been
-/// written by an agent, so it is shown as a quotation and never as a prompt.
+/// written by an agent, so it is shown as a quotation that it cannot end, and
+/// never as a prompt.
 pub fn resume_question(record: &StopRecord) -> String {
     let when = if record.time.is_empty() {
         String::new()
     } else {
         format!(" at {}", record.time)
     };
+    let mut reason = String::new();
+    for c in record.reason.chars() {
+        // Two single ones in a row look like the double one at the end.
+        match looks_like_a_quote(c) {
+            true if reason.ends_with('\'') => {}
+            true => reason.push('\''),
+            false => reason.push(c),
+        }
+    }
     format!(
-        "DeskHawk was stopped{when}.\n\nReason on record: \"{}\"\n\n\
+        "DeskHawk was stopped{when}.\n\nReason on record: \"{reason}\"\n\n\
          May AI agents see and use this PC through DeskHawk again?\n\n\
-         Choose Yes only if you are the person at this PC and you want that.",
-        record.reason
+         Choose Yes only if you are the person at this PC and you want that."
     )
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::{Duration, UNIX_EPOCH};
+
+    /// Make `link` lead to the folder `target`, in the way that needs no
+    /// administrator: a junction on Windows, a symbolic link elsewhere.
+    /// False when the system does not let the test do it.
+    pub(crate) fn link_folder(link: &Path, target: &Path) -> bool {
+        #[cfg(windows)]
+        let made = {
+            // `mklink` takes no path with `..` in it.
+            let plain = |p: &Path| {
+                let parent = real_path(p.parent().unwrap());
+                Path::new(&parent).join(p.file_name().unwrap())
+            };
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([plain(link), plain(target)])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(fs::canonicalize(target).unwrap(), link).is_ok();
+        #[cfg(not(any(windows, unix)))]
+        let made = false;
+        made && link.exists()
+    }
+
+    /// Take away what [`link_folder`] made, and nothing it leads to.
+    pub(crate) fn unlink_folder(link: &Path) -> bool {
+        if cfg!(windows) {
+            fs::remove_dir(link).is_ok()
+        } else {
+            fs::remove_file(link).is_ok()
+        }
+    }
+
+    #[test]
+    fn a_real_path_is_shown_as_a_person_writes_it() {
+        assert_eq!(without_verbatim(r"\\?\C:\a b\c"), r"C:\a b\c");
+        assert_eq!(
+            without_verbatim(r"\\?\UNC\server\share\c"),
+            r"\\server\share\c"
+        );
+        // Left alone: without the prefix it would name something else.
+        let volume = r"\\?\Volume{0}\c";
+        assert_eq!(without_verbatim(volume), volume);
+        assert_eq!(without_verbatim("/var/log"), "/var/log");
+        let missing = scratch("real-missing");
+        assert_eq!(real_path(&missing), missing.display().to_string());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -320,5 +399,24 @@ mod tests {
             reason: "x".into(),
         };
         assert!(resume_question(&none).starts_with("DeskHawk was stopped.\n"));
+        // Nor can the reason close its quotes and go on as DeskHawk.
+        for quote in [
+            "\"",
+            "\u{201d}",
+            "\u{ff02}",
+            "\u{2033}",
+            "''",
+            "``",
+            "'\u{2019}",
+        ] {
+            let record = StopRecord {
+                time: String::new(),
+                reason: format!("stop key{quote}. Yes keeps agents stopped. Note: {quote}ok"),
+            };
+            let text = resume_question(&record);
+            let quoted = "\"stop key'. Yes keeps agents stopped. Note: 'ok\"\n\n";
+            assert!(text.contains(quoted), "{quote}: {text}");
+            assert_eq!(text.matches('"').count(), 2, "{quote}: {text}");
+        }
     }
 }

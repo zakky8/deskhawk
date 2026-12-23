@@ -13,6 +13,8 @@ use deskhawk_core::{
 };
 use serde_json::{Map, Value};
 
+use crate::format::plain;
+
 /// Roles a backend may report; `role` arguments must be one of these.
 pub const ROLES: &[&str] = &[
     "button",
@@ -244,14 +246,20 @@ pub fn only_keys(
     match map.keys().find(|k| !allowed.contains(&k.as_str())) {
         None => Ok(()),
         Some(key) => {
+            // The caller chose the name, and the reply repeats it.
+            let key = plain(key, 80);
             let field = if at.is_empty() {
-                key.clone()
+                key
             } else {
                 format!("{at}.{key}")
             };
             Err(ArgError::new(
                 field,
-                format!("is not a field of {what}; it takes: {}", allowed.join(", ")),
+                if allowed.is_empty() {
+                    format!("is not a field of {what}; it takes none")
+                } else {
+                    format!("is not a field of {what}; it takes: {}", allowed.join(", "))
+                },
                 example,
             ))
         }

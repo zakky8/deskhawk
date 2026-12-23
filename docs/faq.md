@@ -9,11 +9,11 @@ Last updated: 2026-12-23.
 
 ## What is DeskHawk?
 
-DeskHawk is an open-source command-line tool that gives AI coding agents live eyes and hands on a desktop computer. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. It is tested on Windows 11.
+DeskHawk is an open-source computer use CLI: a command-line tool that lets AI coding agents see and control desktop apps as text, not screenshots. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. It is tested on Windows 11.
 
 ## How do I give Claude Code control of my Windows PC?
 
-Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test in the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested.
+Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test in the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested. Step by step: [Claude Code on Windows](claude-code-windows.md).
 
 ## Can Codex use desktop apps on Windows with DeskHawk?
 
@@ -25,7 +25,7 @@ Any agent that can run a shell command and read its output can use DeskHawk. Pri
 
 ## Does DeskHawk send screenshots to the AI?
 
-No. `see`, `find`, `act` and `wait` return text. `deskhawk look --out FILE.png` saves a picture of one control or area to a file, and only when the agent asks for it.
+Not by default. `see`, `find`, `act` and `wait` return text. `deskhawk look --out FILE.png` saves a picture to a file, only when the agent asks for it, and an agent could then open that file. Over [MCP](mcp.md) (not in the 0.1.6 download), `look` returns the picture itself unless the agent asks for none.
 
 ## How is this different from computer use that works from screenshots?
 
@@ -35,13 +35,21 @@ A screenshot tool sends the model a picture and the model guesses where to click
 
 On Windows, DeskHawk reads such a window from its live picture on the PC. Text recognition and colour reading run locally, and what they find becomes text lines the agent can click, scroll and type into. This is not implemented on macOS or Linux.
 
-## Why a command line and a skill instead of an MCP server?
+## Is there an MCP server?
 
-It costs the agent less context. A skill adds one short description to a session, 275 characters here, and the rest loads only when the skill is used. Claude Code's documentation on costs says command-line tools use less context than MCP servers ([code.claude.com/docs/en/costs](https://code.claude.com/docs/en/costs), read 2026-12-18).
+Yes, as an option for apps without a shell, such as Claude Desktop: `deskhawk mcp` (not in the 0.1.6 download). The app starts it, and its eleven tools do what the commands do. It adds 8,929 bytes to a session. No real MCP app has been tried with it yet. See [DeskHawk over MCP](mcp.md) for the setup and for what is untested.
+
+## Why are the command line and the skill the first choice?
+
+They cost the agent less context. A skill adds one short description to a session, 275 characters here, and the rest loads only when the skill is used. Claude Code's documentation on costs says command-line tools use less context than MCP servers ([code.claude.com/docs/en/costs](https://code.claude.com/docs/en/costs), read 2026-12-23).
 
 ## Is DeskHawk safe? Does it send my screen anywhere?
 
 The engine and the `deskhawk` command open no network connection and send no telemetry. `Ctrl+Alt+Shift+X` stops every action, and only the person at the PC can lift a stop. DeskHawk is not a sandbox: an agent that can also run shell commands can do whatever your account can. See the [safety model](safety.md).
+
+## Can I see what the agent does?
+
+Yes, on Windows (not in the 0.1.6 download). A badge at the top of the screen says who is acting and what the step does, DeskHawk's own pointer and an outline show where, and a tray icon has a "Stop" entry. See [presence](presence.md).
 
 ## How do I stop it?
 
@@ -67,13 +75,17 @@ Backends for both are in the source. CI builds them, runs their unit tests, and 
 
 Not a full one. Skydive is OpenAI's own interface for controlling a computer with words. OpenAI's page says, in a note dated 2026-12-18, that it is available in the ChatGPT desktop app for Windows ([OpenAI](https://openai.com/index/meet-skydive/), read 2026-12-23). DeskHawk is a command-line tool that lets coding agents control desktop apps. Its voice mode, the [voice pilot](pilot.md), is experimental and has never been connected to a live provider.
 
+## What is the difference between DeskHawk and agent-desktop?
+
+Both are command-line tools that read the accessibility tree and return text instead of screenshots. [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32) returns JSON, installs with npm, has an MCP server and a C library, and documents macOS, Windows and Linux support ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md), read 2026-12-23). DeskHawk returns short lines of text that start with what changed in every window, reads windows without controls through local text recognition, and has an app limit that needs your Yes to widen. Whether agent-desktop has something like these was not checked. More tools: [comparison](alternatives.md).
+
 ## Does it work with local models?
 
-The command line does not care which model drives it. If your agent runs on a local model and can run shell commands, it can use DeskHawk.
+The command line does not care which model drives it. If your agent runs on a local model and can run shell commands, it can use DeskHawk. No local model has been tested.
 
 ## How fast is it?
 
-On one Windows 11 PC, a `see` of the focused window took 1.490 ms at the median, and an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, release build, 2026-12-18). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
+On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
 
 ## What does it cost?
 
@@ -81,4 +93,4 @@ DeskHawk is free and open source under MIT OR Apache-2.0. The voice pilot needs 
 
 ## Is the Windows program signed?
 
-No, and the macOS programs are not signed or notarised either. Each release lists SHA-256 checksums so you can check the download, and you can build the same programs from source.
+No, and the macOS programs are not signed or notarised either. Each release lists SHA-256 checksums so you can check the download, and you can build the same programs from source. How: [Verify a download](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md#verify-a-download).

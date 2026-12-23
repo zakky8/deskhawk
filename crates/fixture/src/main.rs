@@ -18,7 +18,13 @@
 //! | 108 | password edit prefilled with `s3cret-value`                    |
 //! | 109 | button `Open dialog`; opens the modal box `Fixture Dialog`     |
 //!
-//! Usage: `deskhawk-fixture [--x N] [--y N] [--activate] [--timeout-s N]`
+//! Usage: `deskhawk-fixture [--x N] [--y N] [--activate] [--menu]
+//! [--misplaced] [--timeout-s N]`
+//!
+//! With `--menu` the window has a menu bar and can be sized (see `menu.rs`).
+//!
+//! With `--misplaced` the window also has a panel whose controls are not
+//! where they say (see `misplaced.rs`).
 //!
 //! Without `--x` and `--y` the window opens in the bottom-right corner of the
 //! main screen.
@@ -39,7 +45,7 @@ fn main() {
         Ok(a) => a,
         Err(msg) => {
             eprintln!("deskhawk-fixture: {msg}");
-            eprintln!("usage: deskhawk-fixture [--x N] [--y N] [--activate] [--timeout-s N]");
+            eprintln!("usage: deskhawk-fixture [--x N] [--y N] [--activate] [--menu] [--misplaced] [--timeout-s N]");
             std::process::exit(2);
         }
     };
@@ -51,6 +57,11 @@ fn main() {
         }
     }
 }
+
+#[cfg(windows)]
+mod menu;
+#[cfg(windows)]
+mod misplaced;
 
 #[cfg(windows)]
 mod fixture {
@@ -81,13 +92,13 @@ mod fixture {
         RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
         SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, BM_GETCHECK,
         BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL,
-        ES_PASSWORD, HMENU, IDC_ARROW, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LB_ADDSTRING, MB_OK, MSG,
-        SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
-        SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_SETFOCUS,
-        WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_DISABLED,
-        WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
-        WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+        ES_PASSWORD, HMENU, HTMINBUTTON, IDC_ARROW, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LB_ADDSTRING,
+        MB_OK, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED,
+        WM_KEYDOWN, WM_NCHITTEST, WM_SETFOCUS, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CAPTION,
+        WS_CHILD, WS_CLIPCHILDREN, WS_DISABLED, WS_EX_CLIENTEDGE, WS_EX_CONTROLPARENT,
+        WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     };
 
     // Control ids. Tests rely on 101 to 109.
@@ -125,6 +136,8 @@ mod fixture {
         pub x: Option<i32>,
         pub y: Option<i32>,
         pub activate: bool,
+        pub menu: bool,
+        pub misplaced: bool,
         pub timeout_s: u64,
     }
 
@@ -133,11 +146,15 @@ mod fixture {
             x: None,
             y: None,
             activate: false,
+            menu: false,
+            misplaced: false,
             timeout_s: 120,
         };
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--activate" => args.activate = true,
+                "--menu" => args.menu = true,
+                "--misplaced" => args.misplaced = true,
                 "--x" | "--y" | "--timeout-s" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a number"))?;
                     match a.as_str() {
@@ -522,11 +539,20 @@ mod fixture {
 
     extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
+            crate::misplaced::HIT => {
+                set_text(hwnd, ID_COUNT, &crate::misplaced::hit_text(wparam.0));
+                LRESULT(0)
+            }
+            WM_NCHITTEST if crate::misplaced::on_title_bar(hwnd, lparam) => {
+                LRESULT(HTMINBUTTON as isize)
+            }
             WM_COMMAND => {
                 let id = (wparam.0 & 0xFFFF) as i32;
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
                 if lparam.0 != 0 && code == BN_CLICKED {
                     on_click(hwnd, id);
+                } else if lparam.0 == 0 {
+                    crate::menu::chosen(hwnd, id);
                 }
                 LRESULT(0)
             }
@@ -674,9 +700,17 @@ mod fixture {
         create_controls(hwnd, instance)?;
         let dpi = dpi_of(hwnd);
         size_window(hwnd, dpi);
+        if args.menu {
+            crate::menu::attach(hwnd)?;
+        }
         // The move to its monitor may already have sent WM_DPICHANGED; lay out
         // for whatever the window's DPI is now.
         layout(hwnd, dpi_of(hwnd));
+        if args.misplaced {
+            let place = [272, 164, 172, 100].map(|v| scale(v, dpi_of(hwnd)));
+            crate::misplaced::create(hwnd, place.into())
+                .map_err(|e| format!("could not create the panel: {e}"))?;
+        }
         if args.x.is_none() && args.y.is_none() {
             park(hwnd);
         }
@@ -780,6 +814,12 @@ mod fixture {
                 (a.x, a.y, a.activate, a.timeout_s),
                 (Some(-40), Some(900), true, 5)
             );
+        }
+
+        #[test]
+        fn the_menu_bar_comes_only_when_asked_for() {
+            assert!(!parse(&[]).unwrap().menu);
+            assert!(parse(&["--menu"]).unwrap().menu);
         }
 
         #[test]

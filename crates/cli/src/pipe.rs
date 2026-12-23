@@ -7,7 +7,6 @@
 //! access list names the current user only, and a client checks that the
 //! pipe it reached belongs to that same user before it sends anything.
 
-use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +18,6 @@ use windows::Win32::Foundation::{
     ERROR_PIPE_NOT_CONNECTED, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, HANDLE_FLAGS,
     HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -46,11 +44,6 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, WaitForSingleObject,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetForegroundWindow, MessageBoxW, WindowFromPoint, GA_ROOT, GA_ROOTOWNER, IDYES,
-    MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
-};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostQuitMessage, SetTimer};
 
 /// Every DeskHawk pipe name starts with this.
 pub const PREFIX: &str = r"\\.\pipe\deskhawk-";
@@ -604,86 +597,16 @@ pub fn keep_std_handles_private() {
     }
 }
 
-/// Ask the person a Yes/No question in a native box. No is the default
-/// button. Returns true for Yes only.
-pub fn ask_yes_no(title: &str, question: &str) -> bool {
-    let title = HSTRING::from(title);
-    let question = HSTRING::from(question);
-    // SAFETY: both strings are NUL-terminated and outlive the call; no owner
-    // window.
-    let answer = unsafe {
-        MessageBoxW(
-            None,
-            &question,
-            &title,
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
-    answer == IDYES
+/// Ask the person a Yes/No question in a box of our own. No is the default
+/// button. Returns true for Yes only, and an error when no box was shown.
+/// What counts as a Yes is decided in [`crate::question`].
+pub fn ask_yes_no(title: &str, question: &str) -> crate::question::Answer {
+    crate::question::show(title, question, None)
 }
 
-thread_local! {
-    /// The box of this thread was open for as long as it may be.
-    static LATE: Cell<bool> = const { Cell::new(false) };
-}
-
-unsafe extern "system" fn too_late(_: HWND, _: u32, _: usize, _: u32) {
-    LATE.set(true);
-    // SAFETY: a plain call. It ends the box, whose message loop runs this.
-    unsafe { PostQuitMessage(0) };
-}
-
-/// [`ask_yes_no`] with a box that closes by itself after `wait`. That is a
-/// No, and so is anything that goes wrong.
-pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> bool {
-    let (title, question) = (title.to_string(), question.to_string());
-    let ms = wait.as_millis().min(i32::MAX as u128) as u32;
-    // A thread of its own: the timer and the end of the message loop are
-    // this box's alone.
-    let asking = std::thread::Builder::new()
-        .name("deskhawk-question".into())
-        .spawn(move || {
-            // SAFETY: no window; the timer calls a function of this program
-            // on this thread.
-            let timer = unsafe { SetTimer(None, 0, ms, Some(too_late)) };
-            // Without it the box could stay open for ever.
-            if timer == 0 {
-                return false;
-            }
-            let yes = ask_yes_no(&title, &question);
-            // SAFETY: this thread's own timer.
-            let _ = unsafe { KillTimer(None, timer) };
-            yes && !LATE.get()
-        });
-    asking.is_ok_and(|asking| asking.join().unwrap_or(false))
-}
-
-/// The top-level window under a screen point, as the system hit-tests it,
-/// and the top of its owner chain (a menu's or a dialog's main window), as
-/// window ids. 0 when there is none.
-pub fn window_at(x: i32, y: i32) -> (u64, u64) {
-    // SAFETY: takes a plain point.
-    with_owner(unsafe { WindowFromPoint(POINT { x, y }) })
-}
-
-/// The same for the window in front, which has the keyboard.
-pub fn window_in_front() -> (u64, u64) {
-    // SAFETY: a plain call without arguments.
-    with_owner(unsafe { GetForegroundWindow() })
-}
-
-fn with_owner(window: HWND) -> (u64, u64) {
-    if window.is_invalid() {
-        return (0, 0);
-    }
-    let id = |h: HWND| h.0 as usize as u64;
-    // SAFETY: GetAncestor accepts any handle value.
-    unsafe {
-        (
-            id(GetAncestor(window, GA_ROOT)),
-            id(GetAncestor(window, GA_ROOTOWNER)),
-        )
-    }
+/// [`ask_yes_no`] with a box that closes by itself after `wait`. That is a No.
+pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> crate::question::Answer {
+    crate::question::show(title, question, Some(wait))
 }
 
 #[cfg(test)]
@@ -805,7 +728,10 @@ mod tests {
         let begun = std::time::Instant::now();
         let wait = Duration::from_secs(1);
         let question = "This box closes by itself after a second. Please leave it.";
-        assert!(!ask_yes_no_within("DeskHawk: a test", question, wait));
+        assert_eq!(
+            ask_yes_no_within("DeskHawk: a test", question, wait),
+            Ok(false)
+        );
         assert!(begun.elapsed() > wait / 2 && begun.elapsed() < wait * 10);
     }
 }

@@ -54,6 +54,10 @@ fn a_program_drives_the_host_through_the_desktop_trait() {
     let status = remote.status();
     assert_eq!(status.state, RunState::Ready);
     assert_eq!(status.platform, "fake");
+    // What the host adds to the engine's status.
+    assert_eq!(remote.presence().expect("an answer"), "off");
+    // One call after the other uses the same connection.
+    assert_eq!(remote.connections(), 1);
     assert!(!remote.windows().expect("the window list").is_empty());
 
     let snapshot = remote
@@ -108,7 +112,7 @@ fn a_program_drives_the_host_through_the_desktop_trait() {
     let look = remote.look(&LookTarget::Screen, 64).expect("a picture");
     assert_eq!(&look.png[..8], b"\x89PNG\r\n\x1a\n");
 
-    // Every act is in the host's audit log.
+    // Every act is in the host's audit log, after the line of its start.
     let lines: usize = std::fs::read_dir(dir.join("audit"))
         .expect("the audit folder")
         .map(|entry| {
@@ -118,7 +122,7 @@ fn a_program_drives_the_host_through_the_desktop_trait() {
                 .count()
         })
         .sum();
-    assert_eq!(lines, 1);
+    assert_eq!(lines, 2);
 
     // A stop holds, and nothing on this trait lifts it.
     remote.stop("test over");

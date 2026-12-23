@@ -1,7 +1,8 @@
 //! Read one window's whole tree from its app.
 //!
-//! Run on 2026-12-22 and 2026-12-23 with GTK 3, GTK 4, Qt 5 and Qt 6
-//! programs on a virtual display: see TESTING.md, section 12.
+//! Run in the desktop jobs of CI, and on 2026-12-22 and 2026-12-23 with GTK 3,
+//! GTK 4, Qt 5 and Qt 6 programs on a virtual display: see TESTING.md,
+//! section 12.
 //!
 //! The walk itself is `tree::walk`; this file is where its facts come
 //! from. Where the app offers the bulk interface (`Cache.GetItems`: one

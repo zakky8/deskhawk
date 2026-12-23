@@ -1,0 +1,90 @@
+---
+title: "Computer use tools for AI agents compared"
+description: How DeskHawk, agent-desktop, Windows-MCP, Cua Driver, Freefall, Opensky and DeskDive let an AI agent control desktop apps, and when each is the better choice.
+---
+
+# Computer use tools for AI agents compared
+
+Last updated: 2026-12-23.
+
+For a coding agent on Windows, the main open-source choices include agent-desktop (command line, skill and MCP), Windows-MCP (MCP server), Cua Driver (MCP and command line) and DeskHawk (command line and skill, and an optional MCP server that is not in the 0.1.6 download). This page lists what each one gives the agent, how it connects, and when another tool is the better choice.
+
+Each fact links to that project's own source at a fixed commit. agent-desktop and Freefall were read on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
+
+## What DeskHawk does
+
+- **What the agent gets on Windows:** controls as short lines of text. A window is read again when the system reports a change in it, and when the agent looks more than 100 ms after the last read. Every reply starts with what changed. A window with no controls is read from its picture on the PC and still arrives as text.
+- **How an agent connects:** a command line and a skill file. An optional [MCP server](mcp.md) with eleven tools, `deskhawk mcp`, is there for apps without a shell (not in the 0.1.6 download).
+- **Telemetry:** none.
+- **What it lacks:** a signed build, a voice mode tested with a live provider, and use by a person on macOS or Linux.
+
+Choose it when your agent has a shell, you work on Windows, and you want an [app limit](safety.md#the-app-limit) that agents can narrow but only you can widen.
+
+## When to choose agent-desktop instead
+
+It is the closest tool to DeskHawk: a command line that reads the accessibility tree and returns text instead of screenshots. Choose it when you want an npm install, MCP in a released version (DeskHawk's is not in the 0.1.6 download), a C library, or documented macOS and Linux support.
+
+- **What the agent gets on Windows:** the accessibility tree as JSON, with a ref for every element the agent can act on ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L12)), read through UI Automation ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L148)). Screenshots are a separate command ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L132)).
+- **How an agent connects:** command line, a skill ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L101-L105)), an MCP server that serves every command as a tool ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L118)), and a C library ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L156)).
+- **Install:** `npm install -g agent-desktop` ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L19)).
+- **Systems:** macOS 13 or later, Windows 10 1809 or later, Ubuntu 24.04 or later ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L145-L149)).
+- **Telemetry:** no analytics service found in the program's source. Its documentation website uses one ([source](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/apps/docs/package.json#L21)).
+- **Source read:** [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32), 2026-12-23
+
+DeskHawk's replies start with what changed in every window, it reads windows without controls through local text recognition, and it has an app limit that needs your Yes to widen. Whether agent-desktop has something like these was not checked.
+
+## When to choose Cua Driver instead
+
+Choose it when you need macOS or Linux today. DeskHawk's backends for both have only run in CI.
+
+- **What the agent gets on Windows:** The accessibility tree and a screenshot by default; either can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L366-L367))
+- **How an agent connects:** MCP server and command line ([docs](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/docs/content/docs/cua-driver/reference/mcp-tools/index.mdx#L12))
+- **Telemetry:** On by default; can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs#L6))
+- **Better when:** You need macOS or Linux today ([README](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/README.md#L45-L46))
+- **Source read:** [Cua Driver](https://github.com/trycua/cua/tree/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver), 2026-12-18
+
+## When to choose Windows-MCP instead
+
+Choose it when your agent speaks only MCP (DeskHawk's MCP server is not in the 0.1.6 download, and no real MCP app has been tried with it), or when you want the MCP server to run PowerShell too. DeskHawk has no tool that runs shell commands.
+
+- **What the agent gets on Windows:** The accessibility tree as text, built again for every tool call ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L226-L227)), with an optional screenshot
+- **How an agent connects:** MCP server with 21 tools ([docs](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/CLAUDE.md#L7)), one of which runs any PowerShell command ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/tools/shell.py#L47-L48))
+- **Telemetry:** On by default; can be turned off ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L382))
+- **Better when:** Your agent has no shell and speaks only MCP
+- **Source read:** [Windows-MCP](https://github.com/CursorTouch/Windows-MCP/tree/b4733e65edf49b401cb3dd507e6a8ef1daa4284d), 2026-12-18
+
+## When to choose Freefall instead
+
+Choose it when you want a voice assistant on an Apple silicon Mac. It was not run.
+
+- **What the agent gets on Windows:** A picture of the screen. Its Windows client reads accessibility elements from the windows of the app a session is bound to, and a full-screen session binds none ([client README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L13-L17), [same file](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L53)). Windows is a preview: the Start menu entry only plans ([script](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/packaging/freefall.cmd#L12-L13)), a command can act inside the one bound app, and the mode that uses the real mouse and keyboard is refused ([client README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L71-L75))
+- **How an agent connects:** MCP server. Its observe tool returns the latest screen frame, and with no app connected it runs in dry-run only ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L371-L384))
+- **Telemetry:** None, by its README ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L529))
+- **Better when:** You want a voice assistant on an Apple silicon Mac, with your choice of model ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L23-L29))
+- **Source read:** [Freefall](https://github.com/walidboulanouar/freefall/tree/9c4912dd4ae3ff9a6736c58af90fafb826fee931), 2026-12-23
+
+## When to choose Opensky instead
+
+Choose it when you want a complete assistant with voice and signed installers. DeskHawk has no signed build, and its voice mode has never been connected to a live provider.
+
+- **What the agent gets on Windows:** Screenshots; a list of controls is added only when a setting is on ([source](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/app/main.js#L1679)), read by starting PowerShell ([source](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/app/controls/windows.js#L282))
+- **How an agent connects:** Its own command line, which sends requests to the model provider you choose ([docs](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/docs/cli.md#L44))
+- **Telemetry:** No analytics service found in its source
+- **Better when:** You want a complete assistant with voice and signed Mac and Windows installers ([README](https://github.com/saadkamal/opensky/blob/e94a0f1e2f2aa6c7d9f093c74700654db13e12df/README.md#L38-L44))
+- **Source read:** [Opensky](https://github.com/saadkamal/opensky/tree/e94a0f1e2f2aa6c7d9f093c74700654db13e12df), 2026-12-18
+
+## When to choose DeskDive instead
+
+Choose it when you are on Linux. No person has reported using DeskHawk on their own Linux desktop.
+
+- **What the agent gets on Windows:** A PNG of the screen ([source](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/src/mcp.rs#L216))
+- **How an agent connects:** MCP server with 6 tools ([source](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/src/mcp.rs#L216-L224))
+- **Telemetry:** No analytics service found in its source
+- **Better when:** You are on Linux, where it is live-tested ([README](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/README.md#L221))
+- **Source read:** [DeskDive](https://github.com/lymvista/DeskDive/tree/75aff0b9a1c6b59b391aae12839881ed974a10f8), 2026-12-18
+
+## How the telemetry lines were checked
+
+"No analytics service found" means a search of that repository for `posthog`, `sentry`, `mixpanel`, `analytics` and `telemetry` found no code in the program that reports to one.
+
+If something here is wrong or out of date, please [open an issue](https://github.com/zakky8/deskhawk/issues).

@@ -3,9 +3,10 @@
 //! it may take, is in `deskhawk_core::menu`, the same on every system.
 //! Where the menu is that an item opened, is told in `crate::menus`.
 //!
-//! Written from the reference of UI Automation. Not run on Windows.
+//! Run for real on the classic menu bar of the test window, by
+//! `tests/real_steps.rs`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,8 +14,15 @@ use std::time::{Duration, Instant};
 use deskhawk_core::gate::{Gate, Question};
 use deskhawk_core::menu::{self, Menus, View};
 use deskhawk_core::place::wait_until_back;
-use deskhawk_core::{Bounds, Element, Error, ErrorCode, Result, StepResult, WindowInfo, WindowSel};
+use deskhawk_core::{
+    Bounds, Element, Error, ErrorCode, Result, Step, StepResult, WindowInfo, WindowSel,
+};
 use deskhawk_scene::scene::RefState;
+use windows::Win32::UI::Accessibility::IUIAutomationElement;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMenu, GetMenuItemCount, GetMenuItemInfoW, GetMenuState, GetMenuStringW, HMENU,
+    MENUITEMINFOW, MF_BYCOMMAND, MF_CHECKED, MIIM_ID, MIIM_SUBMENU,
+};
 
 use super::window::Placed;
 use super::{Stop, CLOSE_CHORD, PLACE_DEADLINE};
@@ -39,11 +47,72 @@ struct Bar<'a> {
     engine: &'a Engine,
     bounds: &'a dyn Bounds,
     window: WindowInfo,
+    /// The step, for the watcher.
+    step: &'a Step,
     began: Instant,
     levels: RefCell<Vec<Level>>,
     /// The windows read in this step that are not listed.
     popups: RefCell<Vec<u64>>,
     press_error: RefCell<Option<String>>,
+    /// See [`marked`], right before the press.
+    was_marked: Cell<Option<bool>>,
+}
+
+/// Has this item of the classic menu bar of a window a check mark? The
+/// system keeps those itself, so no program is asked. `None` for a menu that
+/// the program made in another way, and when the number of the command does
+/// not tell the item from others: the system answers for the first item with
+/// that number, which can be another one or a new one in its place.
+fn marked(window: u64, item: &Element) -> Option<bool> {
+    let command = menus::command(item)?;
+    // SAFETY: accepts any handle value.
+    let bar = unsafe { GetMenu(winlist::hwnd_of(window)) };
+    let mut text = [0u16; 512];
+    // SAFETY: both accept any handle value and send no message; the buffer
+    // is a local, passed with its length.
+    let (state, length) = unsafe {
+        (
+            GetMenuState(bar, command, MF_BYCOMMAND),
+            GetMenuStringW(bar, command, Some(&mut text), MF_BYCOMMAND),
+        )
+    };
+    let text = String::from_utf16_lossy(&text[..length.clamp(0, 512) as usize]);
+    // All bits are set when there is no such menu or item.
+    (state != u32::MAX && menus::fits_text(&item.name, &text) && is_only_one(bar, command))
+        .then_some(state & MF_CHECKED.0 != 0)
+}
+
+/// Has exactly one item of this menu and the menus below it this number?
+fn is_only_one(bar: HMENU, command: u32) -> bool {
+    /// No menu has as many. It ends the search in one that holds itself.
+    const MOST: i32 = 10_000;
+    let (mut found, mut looked) = (0, 0);
+    let mut menus = vec![bar];
+    while let Some(menu) = menus.pop() {
+        // SAFETY: accepts any handle value; -1 when it is no menu.
+        let count = unsafe { GetMenuItemCount(Some(menu)) }.max(0);
+        looked += count + 1;
+        if looked > MOST {
+            return false;
+        }
+        for at in 0..count {
+            let mut info = MENUITEMINFOW {
+                cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_ID | MIIM_SUBMENU,
+                ..Default::default()
+            };
+            // SAFETY: the out pointer is a local whose size is set as asked for.
+            if unsafe { GetMenuItemInfoW(menu, at as u32, true, &mut info) }.is_err() {
+                // It changes right now.
+                return false;
+            }
+            found += i32::from(info.wID == command);
+            if !info.hSubMenu.is_invalid() {
+                menus.push(info.hSubMenu);
+            }
+        }
+    }
+    found == 1
 }
 
 impl Bar<'_> {
@@ -143,6 +212,19 @@ impl Bar<'_> {
     /// went out to the app, then what came of it: `Ok(true)` when the app
     /// was still busy with it when the engine stopped waiting.
     fn run(&self, item: &Element, op: MenuOp) -> (bool, Result<bool>) {
+        self.run_by(item, op, uia::menu_op)
+    }
+
+    /// The same, where `act` does it. It asks the question it is given right
+    /// before the request goes out.
+    fn run_by(
+        &self,
+        item: &Element,
+        op: MenuOp,
+        act: impl FnOnce(&IUIAutomationElement, MenuOp, &dyn Fn() -> Result<()>) -> Result<()>
+            + Send
+            + 'static,
+    ) -> (bool, Result<bool>) {
         let target = match self.engine.resolve_ref(&item.r) {
             Ok(target) => target,
             Err(e) => return (false, Err(e)),
@@ -170,7 +252,7 @@ impl Bar<'_> {
         let seq0 = self.engine.timeline.seq();
         let pending = self.engine.pool.begin(None, move |_| {
             let element = handle;
-            uia::menu_op(&element.0, op, &now)
+            act(&element.0, op, &now)
         });
         let answer = || limit.answer(|| self.allowed());
         let done = self.engine.await_action(pending, &gate, seq0, &answer);
@@ -254,6 +336,12 @@ impl Menus for Bar<'_> {
         menus::close_refusal(item, shortcuts, &self.window, CLOSE_CHORD)
     }
 
+    /// Tell the watcher, unless something speaks against the press by now.
+    fn about_to_press(&self, item: &Element) -> bool {
+        let still = self.allowed().and_then(|()| self.clear());
+        still.is_ok() && self.engine.tell_of_item(self.step, self.window.id, item)
+    }
+
     fn look(&self) -> View {
         let read = self.engine.force_read(self.window.id).is_ok();
         self.engine.view(self.window.id, read)
@@ -294,6 +382,7 @@ impl Menus for Bar<'_> {
                 item.r
             )));
         };
+        self.was_marked.set(marked(self.window.id, item));
         let (out, done) = self.run(item, op);
         let (busy, error) = menus::after_press(out, done)?;
         *self.press_error.borrow_mut() = error;
@@ -399,7 +488,19 @@ impl Engine {
     pub(super) fn last_look(&self) -> impl Fn() -> Result<()> + Send + 'static {
         let guard = self.guard.clone();
         let pause_ms = self.cfg.guard.pause_ms;
+        let halted = Arc::clone(&self.halted);
+        #[cfg(test)]
+        let active = Arc::clone(&self.stand_in.active);
         move || match &guard {
+            // Without a guard the engine keeps a stop by itself.
+            None if lock(&halted).is_some() => Err(Error::new(
+                ErrorCode::Stopped,
+                lock(&halted).clone().unwrap_or_default(),
+            )),
+            #[cfg(test)]
+            None if active.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err(Error::new(ErrorCode::Paused, "a stand-in"))
+            }
             Some(guard) if guard.stopped() => Err(Error::new(
                 ErrorCode::Stopped,
                 guard.stop_reason().unwrap_or_else(|| "stopped".to_string()),
@@ -463,7 +564,11 @@ impl Engine {
         let failed = |e: Error| Stop::from_error("input", e);
         menu::check_path(path).map_err(failed)?;
         let what = "can be used for `menu`";
-        let (info, turn) = self.window_for_turn(window, what).map_err(failed)?;
+        let step = Step::Menu {
+            window: window.clone(),
+            path: path.to_vec(),
+        };
+        let (info, turn) = self.window_for_turn(&step, window, what).map_err(failed)?;
         let id = info.id;
         // A program that hangs would bring its window back when it wakes up,
         // which can be long after this step and after a stop. One whose
@@ -500,14 +605,17 @@ impl Engine {
             engine: self,
             bounds,
             window: info.clone(),
+            step: &step,
             began,
             levels: RefCell::new(Vec::new()),
             popups: RefCell::new(Vec::new()),
             press_error: RefCell::new(None),
+            was_marked: Cell::new(None),
         };
         let held = Held::new(self, id);
         let walked = menu::walk(&bar, path);
         drop(held);
+        let was_marked = bar.was_marked.get();
         drop(bar);
         let pressed = walked.map_err(|why| Stop {
             effect: why.effect,
@@ -525,10 +633,300 @@ impl Engine {
         };
         let mut after = self.view(id, read);
         after.partial |= !current;
+        let marks = (was_marked, marked(id, &pressed.item));
         let on_screen = || Ok(winlist::list_windows());
-        (result.effect, result.detail) = menu::verdict(&info, &pressed, &closed, &after, on_screen);
+        (result.effect, result.detail) =
+            menus::came_of_it(&info, pressed, &closed, after, marks, on_screen);
         result.route = "pattern".to_string();
         result.changes = changes;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{put_control, the_desktop};
+    use super::super::window::tests::{held_up, Only};
+    use super::*;
+    use deskhawk_core::{Anywhere, Effect, Rect, StepNotice, StepWatcher};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    #[derive(Default)]
+    struct Places(std::sync::Mutex<Vec<Option<Rect>>>);
+
+    impl StepWatcher for Places {
+        fn begins(&self, notice: &StepNotice) {
+            lock(&self.0).push(notice.place);
+        }
+        fn ends(&self, _: &StepResult) {}
+    }
+
+    /// No window has this item, so nothing can be pressed.
+    fn item(rect: Rect) -> Element {
+        Element {
+            r: "e999".into(),
+            role: "menuitem".into(),
+            name: "Save".into(),
+            value: None,
+            rect,
+            depth: 1,
+            enabled: true,
+            focused: false,
+            offscreen: false,
+            password: false,
+            states: Vec::new(),
+            actions: vec!["invoke".into()],
+            aid: String::new(),
+        }
+    }
+
+    fn bar<'a>(engine: &'a Engine, step: &'a Step, id: u64) -> Bar<'a> {
+        Bar {
+            engine,
+            bounds: &Anywhere,
+            window: WindowInfo {
+                id,
+                title: "Notes".into(),
+                app: "notes".into(),
+                pid: 1,
+                rect: Rect::new(1, 1, 9, 9),
+                focused: false,
+                minimized: false,
+                accessible: true,
+            },
+            step,
+            began: Instant::now(),
+            levels: RefCell::default(),
+            popups: RefCell::default(),
+            press_error: RefCell::default(),
+            was_marked: Cell::default(),
+        }
+    }
+
+    /// Ask again while the person at this PC happens to hold a mouse button.
+    fn hands_off<T>(ask: impl Fn() -> T) -> T {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let before = deskhawk_input::no_button_down().is_ok();
+            let told = ask();
+            let free = before && deskhawk_input::no_button_down().is_ok();
+            if free || Instant::now() >= until {
+                return told;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_menu_step_asks_the_limit_about_its_own_window() {
+        let engine = Engine::bare();
+        let step = Step::Wait { ms: 1 };
+        let asked = |id| {
+            let mut bar = bar(&engine, &step, id);
+            bar.bounds = &Only(7);
+            bar.allowed().map_err(|e| e.code)
+        };
+        assert_eq!(asked(7), Ok(()));
+        assert_eq!(asked(8), Err(ErrorCode::OutOfScope));
+    }
+
+    /// The item is the desktop, and nothing is asked of it: what would press
+    /// it only asks the last question and notes that it may.
+    #[test]
+    fn the_last_look_before_an_action_asks_the_limit_the_stop_the_person_and_the_time() {
+        // SAFETY: a plain question.
+        let there = winlist::id_of(unsafe { GetDesktopWindow() });
+        let step = Step::Wait { ms: 1 };
+        let run = |engine: &Engine, bounds: &dyn Bounds, op, late: Duration| {
+            let r = put_control(engine, there, false, vec![the_desktop(engine)]);
+            let item = Element {
+                r,
+                ..item(Rect::new(1, 1, 9, 9))
+            };
+            let mut bar = bar(engine, &step, there);
+            bar.bounds = bounds;
+            bar.began = Instant::now().checked_sub(late).expect("a moment ago");
+            let went = Arc::new(AtomicBool::new(false));
+            let goes = Arc::clone(&went);
+            let (out, done) = bar.run_by(&item, op, move |_, _, now| {
+                now()?;
+                goes.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            assert_eq!(out, went.load(Ordering::SeqCst));
+            (out, done.map_err(|e| e.code))
+        };
+        let (invoke, soon) = (MenuOp::Invoke, Duration::ZERO);
+        let engine = Engine::bare();
+        let free = hands_off(|| run(&engine, &Only(there), invoke, soon));
+        assert_eq!(free, (true, Ok(false)));
+        let outside = run(&engine, &Only(there + 1), invoke, soon);
+        assert_eq!(outside, (false, Err(ErrorCode::OutOfScope)));
+        let late = hands_off(|| run(&engine, &Anywhere, invoke, menu::TIME));
+        assert_eq!(late, (false, Err(ErrorCode::Timeout)));
+        // What was opened is closed again, however late it is.
+        let closes = hands_off(|| run(&engine, &Anywhere, MenuOp::Collapse, menu::TIME));
+        assert_eq!(closes, (true, Ok(false)));
+
+        engine.stand_in.active.store(true, Ordering::SeqCst);
+        let person = run(&engine, &Anywhere, invoke, soon);
+        assert_eq!(person, (false, Err(ErrorCode::Paused)));
+        engine.stop("a test");
+        let stopped = run(&engine, &Anywhere, invoke, soon);
+        assert_eq!(stopped, (false, Err(ErrorCode::Stopped)));
+    }
+
+    /// This thread made the window and answers for it only while it waits for
+    /// nothing else. The limit is the next to say no, so nothing is asked of
+    /// the window in any case.
+    #[test]
+    fn a_window_whose_program_hangs_is_not_asked_to_the_front() {
+        deskhawk_input::ensure_dpi_aware();
+        let made = winlist::tests::far_window(w!("DhHangTest"), WINDOW_EX_STYLE(0), 28_650);
+        let window = WindowSel::Id(winlist::id_of(made.0));
+        let engine = Engine::bare();
+        let step = || {
+            let result = StepResult {
+                index: 0,
+                step: String::new(),
+                effect: Effect::NoChange,
+                route: String::new(),
+                detail: String::new(),
+                error: None,
+                changes: Vec::new(),
+                ms: 0.0,
+            };
+            let path = ["Save".to_string()];
+            engine.menu_step(Instant::now(), &window, &path, &Only(0), result)
+        };
+        let r = step();
+        assert_eq!(r.error, Some(ErrorCode::OutOfScope), "{}", r.detail);
+        let r = std::thread::scope(|s| s.spawn(step).join()).expect("a result");
+        assert_eq!(r.error, Some(ErrorCode::Timeout), "{}", r.detail);
+        assert!(r.detail.contains("does not answer"), "{}", r.detail);
+    }
+
+    #[test]
+    fn the_place_of_an_item_is_told_before_it_is_pressed() {
+        let engine = Engine::bare();
+        let watcher = Arc::new(Places::default());
+        engine.watcher.set(Some(watcher.clone()));
+        let rect = Rect::new(1, 1, 9, 9);
+        let item = item(rect);
+        let step = Step::Menu {
+            window: WindowSel::Id(7),
+            path: vec!["Save".into()],
+        };
+        let mut bar = bar(&engine, &step, 7);
+        // Not of one that something speaks against.
+        bar.bounds = &Only(8);
+        assert!(!bar.about_to_press(&item));
+        assert!(lock(&watcher.0).is_empty());
+        bar.bounds = &Only(7);
+        assert!(hands_off(|| bar.about_to_press(&item)));
+        let told = lock(&watcher.0).clone();
+        assert!(!told.is_empty() && told.iter().all(|place| *place == Some(rect)));
+        // The press comes right after the last read, with no wait between.
+        assert!(bar.press(&item).is_err());
+        assert_eq!(lock(&watcher.0).len(), told.len());
+        engine.stop("a test");
+        assert!(!bar.about_to_press(&item));
+        assert_eq!(lock(&watcher.0).len(), told.len());
+    }
+
+    /// The menu is a real one, on a window far from every screen, and is
+    /// never opened. The item loses its mark while the watcher holds the step.
+    #[test]
+    fn the_mark_of_an_item_is_read_after_the_watcher_held_the_step() {
+        // Before the window is made, or it is not where it says once another
+        // test does this.
+        deskhawk_input::ensure_dpi_aware();
+        let made = winlist::tests::far_window(w!("DhMarkTest"), WINDOW_EX_STYLE(0), 28_600);
+        let id = winlist::id_of(made.0);
+        // SAFETY: a new menu, which goes with the window of this thread.
+        let menu = unsafe {
+            let menu = CreateMenu().expect("a menu");
+            AppendMenuW(menu, MF_STRING | MF_CHECKED, 305, w!("Save")).expect("an item");
+            SetMenu(made.0, Some(menu)).expect("a menu bar");
+            menu.0 as usize
+        };
+        let item = Element {
+            aid: "305".into(),
+            ..item(Rect::new(1, 1, 9, 9))
+        };
+        let step = Step::Menu {
+            window: WindowSel::Id(id),
+            path: vec!["Save".into()],
+        };
+        let pressed = |engine: &Engine| {
+            let bar = bar(engine, &step, id);
+            let told = hands_off(|| bar.about_to_press(&item));
+            assert_eq!(told, engine.watcher.is_set());
+            assert!(bar.press(&item).is_err());
+            bar.was_marked.get()
+        };
+        assert_eq!(pressed(&Engine::bare()), Some(true));
+        let held = held_up(move |_| {
+            // SAFETY: the menu lives until the end of the test.
+            unsafe { CheckMenuItem(HMENU(menu as *mut _), 305, MF_UNCHECKED.0) };
+        });
+        assert_eq!(pressed(&held), Some(false));
+        let other = Element {
+            aid: "306".into(),
+            ..item.clone()
+        };
+        assert_eq!(marked(id, &other), None);
+    }
+
+    /// A real menu again, never opened, on a window far from every screen.
+    #[test]
+    fn a_mark_is_told_only_of_the_item_that_has_the_name_and_the_number_alone() {
+        deskhawk_input::ensure_dpi_aware();
+        let made = winlist::tests::far_window(w!("DhMarksTest"), WINDOW_EX_STYLE(0), 28_620);
+        let id = winlist::id_of(made.0);
+        type Items = [(u32, PCWSTR, bool)];
+        // Two menus in the bar, with these items.
+        let show = |first: &Items, second: &Items| {
+            // SAFETY: new menus, which go with the window of this thread or
+            // are destroyed once another bar took their place.
+            unsafe {
+                let old = GetMenu(made.0);
+                let bar = CreateMenu().expect("a menu");
+                for items in [first, second] {
+                    let menu = CreatePopupMenu().expect("a menu");
+                    for (number, text, on) in items {
+                        let mark = if *on { MF_CHECKED } else { MF_UNCHECKED };
+                        AppendMenuW(menu, MF_STRING | mark, *number as usize, *text)
+                            .expect("an item");
+                    }
+                    AppendMenuW(bar, MF_POPUP, menu.0 as usize, w!("&Menu")).expect("a menu");
+                }
+                SetMenu(made.0, Some(bar)).expect("a menu bar");
+                let _ = DestroyMenu(old);
+            }
+        };
+        let mark = |name: &str| {
+            let item = Element {
+                aid: "305".into(),
+                name: name.into(),
+                ..item(Rect::new(1, 1, 9, 9))
+            };
+            marked(id, &item)
+        };
+        let (grid, ruler) = (w!("&Grid\tCtrl+G"), w!("&Ruler"));
+        show(&[(304, ruler, false)], &[(305, grid, true)]);
+        assert_eq!(mark("Grid"), Some(true));
+        assert_eq!(mark("Grid\tCtrl+G"), Some(true));
+        assert_eq!(mark("Ruler"), None, "it has another number");
+        // Two items have the number, with two names and with one.
+        show(&[(305, grid, false)], &[(305, ruler, true)]);
+        assert_eq!((mark("Grid"), mark("Ruler")), (None, None));
+        show(&[(305, grid, false)], &[(305, grid, true)]);
+        assert_eq!(mark("Grid"), None);
+        // Another item took the number after the press.
+        show(&[(305, w!("Other"), true)], &[]);
+        assert_eq!((mark("Grid"), mark("Other")), (None, Some(true)));
     }
 }

@@ -1477,11 +1477,16 @@ impl Engine {
                 dy,
             } => {
                 let target = target.ok_or_else(missing)?;
-                if has_action(&target, "scroll") {
+                // The control's own scrolling needs no mouse, but it waits for
+                // the person as the wheel does: they can be reading there.
+                let own = has_action(&target, "scroll");
+                if !own {
+                    self.need_input()?;
+                }
+                let _turn = self.clear_for_input()?;
+                if own {
                     return self.pattern_step(target, "scroll", ElementOp::Scroll(*dx, *dy), false);
                 }
-                self.need_input()?;
-                let _turn = self.clear_for_input()?;
                 let (x, y) = self.aim(&target)?;
                 let window = target.window;
                 self.baseline_after_focus(window);

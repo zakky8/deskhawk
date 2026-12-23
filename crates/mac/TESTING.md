@@ -1,30 +1,35 @@
 # Testing the macOS backend on a real Mac
 
-**No person has tried this on a Mac of their own.** Parts of it have run in CI
-on a hosted macOS runner. `docs/platforms.md` has the details. In short:
+**Run on macOS only in CI, against one app, and not all of it.** No person has
+reported using this backend on their own Mac. On GitHub-hosted macOS runners:
 
-- The unit tests pass there.
-- On 2026-12-18, with the system Calculator: `status`, `windows`, `see`, four
-  `invoke` steps, one real key press and `look window`. With TextEdit open
-  outside an app limit: the limit and its question box.
-- On 2026-12-20, with the same: a click with the real pointer, the pause while
-  another program posted key presses, the stop key and the resume box, and
-  `look` at the one allowed window with a window of TextEdit over it.
+- CI builds the crate and runs its unit tests (`.github/workflows/ci.yml`).
+- A separate job (`.github/workflows/desktop-macos.yml`) drives the system
+  Calculator through the `deskhawk` program. `docs/platforms.md` has the
+  details. In short:
+  - On 2026-12-18: `status`, `windows`, `see`, four `invoke` steps, one real
+    key press and `look window`. With TextEdit open outside an app limit: the
+    limit and its question box.
+  - On 2026-12-20, with the same: a click with the real pointer, the pause
+    while another program posted key presses, the stop key and the resume box,
+    and `look` at the one allowed window with a window of TextEdit over it.
 
 Not run on a Mac:
 
 - `displays`, `look screen 2` and the steps that place a window (`move`,
   `resize`, `maximize`, `minimize`, `restore`);
 - `menu`, `paste`, `clipboard`, `apps` and `open`;
-- scrolling, `hover`, `drag`, `hold` and `click --with`.
+- scrolling, `hover`, `drag`, `hold` and `click --with`. The last four have been
+  tested only with a pretend desktop.
 
 Not checked either: the permission steps, because the runner had the
 permissions already, a second display and a Retina display.
 
-If you run the steps below, you are the first person to do so. Every expected
-output is what the code is written to print. The CI jobs used the `deskhawk`
-program and not the probe of these steps. Expect corrections to be needed; the
-list at the end says where they are most likely.
+If you run the steps below, you are the first person to do so. Except where a
+step names a CI run, every expected output is what the code is written to
+print, not what anybody has seen it print. The CI jobs used the `deskhawk`
+program and another app, and not the probe of these steps. Expect corrections
+to be needed; the list at the end says where they are most likely.
 
 ## Before you start
 
@@ -444,7 +449,8 @@ DESKHAWK_TEST_WINDOW="Untitled" cargo test --test desktop -- --test-threads=1 --
 
 ## Where corrections are most likely
 
-None of these could be checked without a Mac.
+No person has checked these on a Mac. The CI job on Calculator touches some of
+them and settles none of them for other apps.
 
 1. **Scroll sign** (step 10).
 2. **Ref stability** (step 5): whether the system's hash of an element stays

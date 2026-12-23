@@ -1,3 +1,8 @@
+---
+title: "Architecture: engine host, backends and the command line"
+description: How DeskHawk is built in Rust. One contract crate, a backend per system, an engine host on a local pipe, and the command line, skill and pilot on top.
+---
+
 # Architecture
 
 DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; each platform backend implements it; the engine host, the command line and the voice pilot are written against the contract only.
@@ -11,20 +16,20 @@ This page describes the main branch. Some of it is not in the 0.1.6 download; th
 | Contract | `crates/core` | The shared types (windows, elements, changes, steps, effects, colours) and the `Desktop` trait. No operating-system code |
 | Shared model | `crates/scene` | What the three backends have in common: refs, the timeline, `find`, key names, and the loops of `drag` and `hold`, which let go of everything however they end. No operating-system code |
 | Windows backend | `crates/win` | The `Desktop` on Windows: UI Automation, WinEvents, the timeline, actions, picture items and `look` |
-| macOS backend | `crates/mac` | The `Desktop` on macOS: the accessibility API, Quartz window lists and events, ScreenCaptureKit. Parts of it have run in CI on a hosted macOS runner; no person has tried it on a Mac of their own yet |
-| Linux backend | `crates/linux` | The `Desktop` on Linux: AT-SPI over D-Bus, input and `look` on X11. Run on virtual displays only |
+| macOS backend | `crates/mac` | The `Desktop` on macOS: the accessibility API, Quartz window lists and events, ScreenCaptureKit. Parts of it have run in CI against one calculator app on a hosted macOS runner; no person has reported using it on their own desktop |
+| Linux backend | `crates/linux` | The `Desktop` on Linux: AT-SPI over D-Bus, input and `look` on X11. Run in CI against one calculator app, and with more programs on virtual displays; no person has reported using it on their own desktop |
 | Capture | `crates/capture` | Picture work on Windows: live window capture, confirmed changes, text recognition, colours, regions and numbered marks |
 | Input and guard | `crates/input` | Real mouse and keyboard input, `open`, the clipboard, and the guard that holds back input while the person uses the PC. Windows only |
 | Engine host, command line, skill | `crates/cli` | The `deskhawk` program: the engine host, the commands, the skill file and the bench. It links the backend of the system it is built for |
 | Voice pilot | `crates/pilot` | The `deskhawk-pilot` program: a realtime voice model that receives the screen as event text and frames and acts through the engine host. All network code of the product is in this crate |
-| Overlay | `crates/overlay` | What the person sees while the pilot works: the tool's own pointer, a status pill and an input bar. Windows only |
+| Overlay | `crates/overlay` | What the person sees while the pilot works: the tool's own pointer, a status pill and an input bar. While an agent works: a badge, the pointer, outlines, key caps and a tray icon (not in the 0.1.6 download). Windows only |
 | Test windows | `crates/fixture` | A window of standard controls and a painted window with no controls, used by tests and the bench |
 
-The rules of the steps that place a window or use its menu bar are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
+The rules of the steps that place a window or use its menu bar (not in the 0.1.6 download) are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
 
 The skill file is `skills/deskhawk/SKILL.md`. It is built into the program and printed or installed by `deskhawk skill`.
 
-The cargo feature `engine`, on by default, builds the backend of the target system (Windows, macOS or Linux) into `deskhawk`. A build with `--no-default-features` has the fake desktop only. The program is built for all three systems and tested on Windows only.
+The cargo feature `engine`, on by default, builds the backend of the target system (Windows, macOS or Linux) into `deskhawk`. A build with `--no-default-features` has the fake desktop only. The program is built for all three systems. On Windows it was tested on one PC and in CI, on macOS and Linux in CI only ([status.md](status.md)).
 
 ## The contract
 
@@ -32,11 +37,11 @@ The cargo feature `engine`, on by default, builds the backend of the target syst
 
 All rectangles and points in the contract are physical screen pixels. The macOS backend uses screen points instead, the unit its system APIs share, and on Wayland the Linux backend reports element positions relative to their window.
 
-More optional methods carry the clipboard and the installed programs; a backend that lacks them answers `unsupported`. `programs` and `open_program` list the installed programs and open one of them. `clipboard_mark` and `clipboard_text` read the clipboard; only the question of `deskhawk clipboard` in the engine host calls these two, and no connection reaches them through the app limit. `act_within` runs one step and asks the app limit again right before it acts. `keeps_clipboard` tells the host to stay for as long as the person's old clipboard content is handed out from it (X11).
+More optional methods (not in the 0.1.6 download) carry the clipboard and the installed programs; a backend that lacks them answers `unsupported`. `programs` and `open_program` list the installed programs and open one of them. `clipboard_mark` and `clipboard_text` read the clipboard; only the question of `deskhawk clipboard` in the engine host calls these two, and no connection reaches them through the app limit. `act_within` runs one step and asks the app limit again right before it acts. `keeps_clipboard` tells the host to stay for as long as the person's old clipboard content is handed out from it (X11).
 
-`displays`, which lists the monitors, is optional in the same way. `window_at_point` names the window that a click would go to; a backend that does not write its own gets one that looks into the window list. The steps that place a window or use its menu bar go through `act_within` as well: the app limit is asked by the window, right before the system or the program is asked to do anything.
+`displays` (not in the 0.1.6 download), which lists the monitors, is optional in the same way. `window_at_point` names the window that a click would go to; a backend that does not write its own gets one that looks into the window list. The steps that place a window or use its menu bar go through `act_within` as well: the app limit is asked by the window, right before the system or the program is asked to do anything.
 
-The order of a `paste`, its waits and the way the old content comes back are written once, in `crates/scene` (`paste.rs` and `lend.rs`), which has the code that the three backends share. How a system keeps the content and puts it back is in `crates/input/src/lend.rs` for Windows, `crates/mac/src/board.rs` for macOS and `crates/linux/src/selection.rs` for X11.
+The order of a `paste` (not in the 0.1.6 download), its waits and the way the old content comes back are written once, in `crates/scene` (`paste.rs` and `lend.rs`), which has the code that the three backends share. How a system keeps the content and puts it back is in `crates/input/src/lend.rs` for Windows, `crates/mac/src/board.rs` for macOS and `crates/linux/src/selection.rs` for X11.
 
 ## One command, end to end
 
@@ -57,13 +62,13 @@ There is one host per desktop session. Every client talks to the same engine, so
 | System | Transport | How it is kept private |
 |---|---|---|
 | Windows | A named pipe whose name holds the user's SID and the desktop session number | It rejects remote clients, its access list names the current user only, and a client checks that the pipe it reached belongs to that user before it sends anything. Tested |
-| macOS, Linux | A Unix domain socket in a folder only the current user can enter, under `XDG_RUNTIME_DIR` or the temporary folder | The folder is checked before every use: a real directory, owned by this user, closed to everyone else. A lock file held by the host says whether one is running. Compile-checked only |
+| macOS, Linux | A Unix domain socket in a folder only the current user can enter, under `XDG_RUNTIME_DIR` or the temporary folder | The folder is checked before every use: a real directory, owned by this user, closed to everyone else. A lock file held by the host says whether one is running. Tested in CI with the fake desktop |
 
 `DESKHAWK_PIPE` replaces the variable part of the name, to run a separate host for tests.
 
-A stop is written to the host's state folder, so it survives a restart of the host. A stop made with the stop key is also written to the default state folder, which every engine host of that user reads four times a second, so it reaches all of them, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and one started outside it may keep separate records, so a stop may not reach from one to the other. See [safety.md](safety.md) and [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md).
+A stop is written to the host's state folder, so it survives a restart of the host. A stop made with the stop key is also written to the default state folder, which every engine host of that user reads four times a second, so it reaches all of them, with one exception: on Windows, a host started inside an app that is installed as a package, such as the Claude desktop app, and one started outside it may keep separate records, so a stop may not reach from one to the other (see [privacy.md](privacy.md#what-it-keeps-on-your-pc)). See [safety.md](safety.md) and [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md).
 
-The default build has no MCP server and no network code in the engine program; an optional cargo feature `mcp`, off by default, adds a stdio MCP server over the same engine host.
+The engine program has no network code. It has an MCP server on standard input and output, `deskhawk mcp` (not in the 0.1.6 download), a proxy to the same engine host. It is the cargo feature `mcp`, which is on by default; `--no-default-features --features engine` builds the program without it.
 
 ## The timeline
 
@@ -117,11 +122,22 @@ Each result also names its route (`pattern`, `input`, `window`, `clipboard`, `sh
 
 The pilot (`crates/pilot`) joins a realtime voice backend to a `Desktop`. It has two network backends, written from the providers' documentation and never connected to a live service, a scripted backend for tests, five tools for the model, and a planner that a stronger model can answer. It asks for consent per combination of providers and input (microphone or typing), and only of a person at a terminal. It never writes a key to a log or an error. See [pilot.md](pilot.md).
 
-The overlay (`crates/overlay`) draws; it decides nothing. Its pointer and status pill are in click-through windows that are left out of screen capture, so the engine's own frames never show them.
+The overlay (`crates/overlay`) draws; it decides nothing. Each element on screen, such as the badge, the pointer or the outline, is drawn in a small click-through window of its own that is left out of screen capture where Windows allows it, so the engine's own frames do not show it (except with `DESKHAWK_PRESENCE=record`). The overlay reports whether that worked, and the host passes it on in `status`. The tray icon is part of the taskbar and is not left out. The pilot's input bar is the one part that takes focus. One thread owns these windows; the tray icon runs on a thread of its own. How everything looks is decided in `src/style.rs`. The badge, the outline, the tray icon, `DESKHAWK_PRESENCE` and the report in `status` are not in the 0.1.6 download, which has the pilot's pointer, status pill and input bar only.
+
+## Presence
+
+Not in the 0.1.6 download.
+
+The engine host shows the person each step ([presence.md](presence.md)). The engine tells a `StepWatcher` (in the contract) before a step acts and when it ends. The host's watcher (`crates/cli/src/presence.rs`) turns this into words on the acting thread and hands them to a thread of its own, which calls the overlay. So a step waits for the drawing only when `DESKHAWK_PACE` asks for it, and for a bounded time.
+
+A step with a watcher runs in three parts. First the engine looks ahead: what the step will do, where, and whether it would be refused right now. A step refused here only ends and never begins; so does one at a point that is on no screen. A place outside every screen is left out of what the watcher is told. This part asks apps for at most about 40 ms (`NOTICE_DEADLINE` in `crates/win/src/actions.rs`; the measured time is in [presence.md](presence.md#settings)). Then it calls `begins`, which may wait. Then the step runs as it does without a watcher, from finding its control to its last checks before the input; nothing the look ahead read lets a step act. A click on Windows can call `begins` a second time, when the app had reported its control at a wrong place and now reports another; the stop is asked before that call, and which window is in front, the place and what covers it are read again after it. A `menu` step calls it a second time too, right before the item is pressed, with the place of the item. Right before the first press of a click is handed to the system, after all checks of the step and of the input layer, the Windows engine calls `clicks` with the point. A click that one of those checks ends is not told; only the system itself can still turn the press down. That call must return at once. Three things carry over, and they can only make a step stricter or keep it in order: the turn to send input, how long the step has waited for the person (both waits together last three seconds at most), and which window was at the step's point or had the keyboard, so that a window that came during the wait is refused. Every batch goes to the engine one step at a time, with or without an app limit, so that a limit set meanwhile holds for the next step and for one that is held up. Steps that the app limit refuses never reach the engine; the limit tells the watcher of those itself. The caller's name comes from its `hello` and is set for the thread while its call runs. The watcher never passes on the text of a step: after a `type`, `set` or `paste` it shows the value that the step's own changes name for that control, and none when the control's name says it holds a secret (`crates/cli/src/names.rs`).
+
+The host adds `presence`, and `presence_in_capture` while something is shown, to the answer to `status`, and asks the drawing for the second one each time, so a client such as the pilot knows whether a pointer is shown already.
 
 ## Where to read next
 
 - [commands.md](commands.md): every command and option.
 - [platforms.md](platforms.md): what each platform has, and how it was checked.
 - [safety.md](safety.md): what limits an agent's reach.
+- [presence.md](presence.md): what the person sees while an agent acts (not in the 0.1.6 download).
 - [benchmarks.md](benchmarks.md): measured numbers.

@@ -191,7 +191,7 @@ impl Door {
         }
     }
 
-    fn over(stream: Stream, client: &str) -> Result<Self, Fail> {
+    pub(crate) fn over(stream: Stream, client: &str) -> Result<Self, Fail> {
         let (reader, writer) = stream.split().map_err(|e| unreachable(&e.to_string()))?;
         let mut door = Self {
             reader: BufReader::new(reader),
@@ -284,8 +284,15 @@ enum Passage {
 /// (`deskhawk/shutdown`, the engine's door) or anything added later.
 #[cfg(feature = "mcp")]
 fn passes(method: &str) -> bool {
-    matches!(method, "initialize" | "ping" | "tools/list" | "tools/call")
-        || method.starts_with("notifications/")
+    matches!(
+        method,
+        "initialize"
+            | "ping"
+            | "server/discover"
+            | "subscriptions/listen"
+            | "tools/list"
+            | "tools/call"
+    ) || method.starts_with("notifications/")
 }
 
 /// Sort one line from the MCP client.
@@ -426,6 +433,8 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
             r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":"x","method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"server/discover"}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"subscriptions/listen"}"#,
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"see","arguments":{}}}"#,
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#,
@@ -458,8 +467,8 @@ mod tests {
                 "resources/list",
             ),
             (
-                r#"{"jsonrpc":"2.0","id":6,"method":"server/discover"}"#,
-                "server/discover",
+                r#"{"jsonrpc":"2.0","id":6,"method":"server/other"}"#,
+                "server/other",
             ),
             (
                 r#"{"jsonrpc":"2.0","id":7,"method":"Tools/call"}"#,
@@ -495,7 +504,8 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_cannot_be_changed_through_the_mcp_door() {
+    fn the_hosts_limit_method_is_not_passed_on() {
+        // An MCP client has the `limit` tool, whose arguments are checked.
         match line(r#"{"jsonrpc":"2.0","id":1,"method":"deskhawk/limit","params":{"off":true}}"#) {
             Passage::Answer(reply) => assert_eq!(reply["error"]["code"], -32601),
             other => panic!("{other:?}"),

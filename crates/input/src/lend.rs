@@ -48,12 +48,19 @@ const WITH_TEXT: [&str; 7] = [
     SMART_PASTE,
 ];
 
-/// More than this many bytes are not kept aside for a paste.
+/// More than this many bytes are not kept aside for a paste, and a longer
+/// text is not read.
 const MOST_KEPT: usize = 64 * 1024 * 1024;
 
+/// Said in place of a text of more bytes than that.
+const TOO_LONG: &str = "the text on the clipboard is longer than 64 MiB, so it was not read";
+
 /// Between two tries to open the clipboard: other programs hold it for a
-/// moment at a time.
+/// moment at a time. Also between two tries to put the old content back.
 const AGAIN: Duration = Duration::from_millis(20);
+/// How many times it is tried to put the old content back, once the clipboard
+/// is open.
+const TRIES: usize = 3;
 /// How long a clipboard that others keep busy is tried.
 const OPEN_WAIT: Duration = Duration::from_millis(900);
 /// The same when the old content goes back, also after the caller was told.
@@ -119,7 +126,10 @@ trait Calls: Clone + Send + Sync + 'static {
     /// What is on it, in the order of the system. It must be open, as for
     /// everything below.
     fn formats(&self) -> Result<Vec<Format>>;
-    /// The bytes of a text or named format; `None` when there are none.
+    /// How many bytes a text or named format has; `None` when there are none.
+    /// Nothing is copied for this.
+    fn size(&self, format: u32) -> Option<usize>;
+    /// Those bytes. Asked for only once their size is known to be all right.
     fn get(&self, format: u32) -> Option<Vec<u8>>;
     /// Take everything off and make the window that opened it the owner.
     fn empty(&self) -> Result<()>;
@@ -160,8 +170,10 @@ fn marked<C: Calls>(calls: &C, formats: &[Format]) -> bool {
     formats.iter().any(|format| {
         let named = |name: &str| format.name.eq_ignore_ascii_case(name);
         let allows = || {
-            let number = calls.get(format.id).unwrap_or_default();
-            number.len() >= 4 && number[..4] != [0; 4]
+            // The number has 4 bytes, and the system may round that up.
+            let small = calls.size(format.id).is_some_and(|size| size <= 1024);
+            let number = small.then(|| calls.get(format.id)).flatten();
+            number.is_some_and(|number| number.len() >= 4 && number[..4] != [0; 4])
         };
         let set = named(EXCLUDE) || named(IGNORE);
         set || ((named(HISTORY) || named(CLOUD)) && !allows())
@@ -191,7 +203,11 @@ fn save<C: Calls>(calls: &C) -> Result<Vec<Saved>> {
     let mut left = MOST_KEPT;
     let mut saved = Vec::new();
     for format in formats {
-        let data = match calls.get(format.id) {
+        let size = calls.size(format.id);
+        if size.is_some_and(|size| size > left) {
+            return Err(Error::refused(NOT_WHOLE));
+        }
+        let data = match size.and_then(|_| calls.get(format.id)) {
             Some(data) => data,
             // One zero byte stands for no data: the system drops a name
             // without data when the window that put it there is gone.
@@ -218,12 +234,13 @@ fn clipboard_bytes(text: &str) -> Vec<u8> {
 }
 
 fn text_of(data: &[u8]) -> String {
-    let units: Vec<u16> = data
+    let units = data
         .chunks_exact(2)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .take_while(|unit| *unit != 0)
-        .collect();
-    String::from_utf16_lossy(&units)
+        .take_while(|unit| *unit != 0);
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
 }
 
 /// Take everything off the open clipboard and put this there.
@@ -232,6 +249,20 @@ fn fill<C: Calls>(calls: &C, content: &[Saved]) -> Result<()> {
     content
         .iter()
         .try_for_each(|(format, data)| calls.put(*format, data))
+}
+
+/// Put the old content on the open clipboard, from the start again when that
+/// fails: it is nowhere else any more, and no other program can come between.
+fn fill_with_the_old<C: Calls>(calls: &C, old: &[Saved]) -> Result<()> {
+    let mut done = fill(calls, old);
+    for _ in 1..TRIES {
+        if done.is_ok() {
+            break;
+        }
+        std::thread::sleep(AGAIN);
+        done = fill(calls, old);
+    }
+    done
 }
 
 /// The window that owns the clipboard while our text is on it, and the old
@@ -268,7 +299,7 @@ impl<C: Calls> Keeper for Owner<C> {
         if !may_change() {
             return Err(Error::timeout("the caller has left"));
         }
-        fill(calls, &ours).map_err(|e| match fill(calls, &self.old) {
+        fill(calls, &ours).map_err(|e| match fill_with_the_old(calls, &self.old) {
             Ok(()) => e,
             Err(lost) => Error::new(
                 e.code,
@@ -290,7 +321,7 @@ impl<C: Calls> Keeper for Owner<C> {
         if self.calls.owner() != self.window {
             return Ok(Back::Newer);
         }
-        fill(&self.calls, &self.old)?;
+        fill_with_the_old(&self.calls, &self.old)?;
         Ok(Back::Old)
     }
 }
@@ -335,8 +366,12 @@ fn read<C: Calls>(calls: &C, mark: u64, patience: Duration) -> Result<String> {
     if !formats.iter().any(|f| f.id == CF_UNICODETEXT) {
         return Ok(String::new());
     }
-    let data = calls
-        .get(CF_UNICODETEXT)
+    let size = calls.size(CF_UNICODETEXT);
+    if size.is_some_and(|size| size > MOST_KEPT) {
+        return Err(Error::refused(TOO_LONG));
+    }
+    let data = size
+        .and_then(|_| calls.get(CF_UNICODETEXT))
         .ok_or_else(|| Error::os("the program that copied this did not hand it over"))?;
     Ok(text_of(&data))
 }
@@ -462,6 +497,14 @@ mod imp {
             }
         }
 
+        fn size(&self, format: u32) -> Option<usize> {
+            // SAFETY: the clipboard is open; the handle belongs to it. Text
+            // and named formats, the only ones asked for, are global memory,
+            // of which this only asks the size. For no memory that is 0.
+            let size = unsafe { GlobalSize(HGLOBAL(GetClipboardData(format).ok()?.0)) };
+            (size > 0).then_some(size)
+        }
+
         fn get(&self, format: u32) -> Option<Vec<u8>> {
             // SAFETY: the clipboard is open; the handle belongs to it and
             // stays valid until it is closed, which is after the last use.
@@ -563,6 +606,8 @@ mod tests {
         names: Vec<String>,
         /// The formats whose bytes were asked for.
         asked: Vec<u32>,
+        /// These say that they have so many bytes.
+        sizes: Vec<(u32, usize)>,
         emptied: usize,
         pumped: usize,
         /// The owner hands nothing over until the test lets it.
@@ -657,6 +702,14 @@ mod tests {
             let state = self.state();
             assert!(state.opened.is_some());
             Ok(state.on.iter().map(|item| item.format.clone()).collect())
+        }
+        fn size(&self, format: u32) -> Option<usize> {
+            let state = self.state();
+            assert!(state.opened.is_some());
+            let said = state.sizes.iter().find(|(id, _)| *id == format);
+            let item = state.on.iter().find(|i| i.format.id == format)?;
+            said.map(|(_, size)| *size)
+                .or(item.data.as_ref().map(Vec::len))
         }
         fn get(&self, format: u32) -> Option<Vec<u8>> {
             {
@@ -870,6 +923,34 @@ mod tests {
         assert_eq!(error(refused).message, NOT_WHOLE);
         fake.done();
         assert_eq!(fake.state().emptied, 0);
+        // The one that is too much is not even copied.
+        assert_eq!(fake.state().asked, [CF_TEXT]);
+    }
+
+    /// Its size is asked first, and that much is never copied.
+    #[test]
+    fn what_is_too_large_is_not_copied() {
+        let fake = copied();
+        fake.state().sizes = vec![(CF_UNICODETEXT, MOST_KEPT + 1)];
+        assert_eq!(error(lend(&fake, "new", PATIENT)).message, NOT_WHOLE);
+        fake.done();
+        assert_eq!(fake.state().emptied, 0);
+        assert!(!fake.state().asked.contains(&CF_UNICODETEXT));
+
+        let e = error(read(&fake, fake.number(), OPEN));
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::Refused, TOO_LONG));
+        assert!(!fake.state().asked.contains(&CF_UNICODETEXT));
+        // One byte less, and it is read.
+        fake.state().sizes = vec![(CF_UNICODETEXT, MOST_KEPT)];
+        assert_eq!(read(&fake, fake.number(), OPEN).unwrap(), "old");
+
+        // A mark is a small number. One that is not cannot be read, and
+        // counts as set.
+        let mark = fake.register(HISTORY).unwrap();
+        fake.state().sizes = vec![(mark, MOST_KEPT)];
+        fake.state().asked.clear();
+        assert_eq!(error(read(&fake, fake.number(), OPEN)).message, MARKED);
+        assert_eq!(fake.state().asked, [0; 0]);
     }
 
     #[test]
@@ -889,10 +970,46 @@ mod tests {
         let fake = copied();
         {
             let mut state = fake.state();
-            (state.writes, state.broken) = (1, 2);
+            (state.writes, state.broken) = (1, 1 + TRIES);
         }
         let e = error(lend(&fake, "new", PATIENT));
         assert!(e.message.contains("is not back"), "{}", e.message);
+    }
+
+    #[test]
+    fn old_content_that_is_not_taken_is_tried_again_from_the_start() {
+        const { assert!(TRIES > 1) };
+        for fails in 0..=TRIES {
+            for works in [0, 2] {
+                let fake = copied();
+                let before = fake.on();
+                let mut loan = lend(&fake, "new", PATIENT).unwrap();
+                {
+                    let mut state = fake.state();
+                    (state.writes, state.broken) = (works, fails);
+                }
+                let back = loan.give_back();
+                if fails < TRIES {
+                    assert_eq!(back.unwrap(), Back::Old, "{fails}");
+                    assert_eq!(fake.on(), before, "{fails}");
+                } else {
+                    assert_eq!(error(back).message, "no room");
+                }
+                fake.done();
+                // Once for our text, and once for every try.
+                assert_eq!(fake.state().emptied, 1 + TRIES.min(fails + 1));
+            }
+        }
+        // The same when our own text was not taken.
+        let fake = copied();
+        let before = fake.on();
+        {
+            let mut state = fake.state();
+            (state.writes, state.broken) = (3, TRIES);
+        }
+        assert_eq!(error(lend(&fake, "new", PATIENT)).message, "no room");
+        fake.done();
+        assert_eq!(fake.on(), before);
     }
 
     #[test]

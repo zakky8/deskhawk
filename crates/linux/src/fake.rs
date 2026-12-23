@@ -1249,6 +1249,42 @@ fn the_persons_own_input_pauses_input_steps_but_not_reading() {
     assert!(fake.state().inputs.is_empty());
 }
 
+/// Also where there is no mouse to use: the control scrolls itself.
+#[test]
+fn a_control_that_scrolls_itself_waits_for_the_person() {
+    for caps in [full(), wayland()] {
+        let fake = Fake::quiet(caps);
+        let bar = RawNode {
+            can_scroll: true,
+            ..node(CT_BUTTON, "Bar", 1)
+        };
+        fake.add(window(1, "Notes", true), vec![bar]);
+        let d = fake.desktop();
+        let scroll = Step::Scroll {
+            target: Target::Ref(ref_of(&d, "Bar")),
+            dx: 0,
+            dy: 2,
+        };
+        let scrolls = || {
+            let ops = &fake.state().ops;
+            let scroll = |(_, op): &&(String, ElementOp)| *op == ElementOp::Scroll(0, 2);
+            ops.iter().filter(scroll).count()
+        };
+        let r = one(&d, scroll.clone());
+        assert_eq!((r.route.as_str(), r.error), ("pattern", None), "{r:?}");
+        assert_eq!(scrolls(), 1);
+        fake.hub.guard.note_user_input();
+        let r = one(&d, scroll);
+        assert_eq!(
+            (r.effect, r.error),
+            (Effect::Refused, Some(ErrorCode::Paused)),
+            "{r:?}"
+        );
+        assert_eq!(scrolls(), 1, "nothing was scrolled");
+        assert!(fake.state().inputs.is_empty());
+    }
+}
+
 #[test]
 fn after_a_failed_step_the_rest_are_skipped_when_asked() {
     let fake = editor();

@@ -1,8 +1,7 @@
 //! `deskhawk serve`: the engine host. One per desktop session.
 //!
 //! It starts the engine once and listens on the per-user named pipe. Every
-//! door (a command-line call, or in a build with the `mcp` feature that
-//! door's proxy) is a client of it, so the stop key stops everything at once
+//! door (a command-line call, or the proxy that `deskhawk mcp` is) is a client of it, so the stop key stops everything at once
 //! and refs and the timeline outlive a single command. Each connection runs
 //! the conversation of `server.rs`.
 //!
@@ -20,7 +19,7 @@ use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::{Desktop, Error, RunState, MAX_HOLD_MS};
@@ -29,9 +28,10 @@ use serde_json::{json, Value};
 use crate::audit::Audit;
 use crate::limit::{self, LimitStore, Limited};
 use crate::pipe::{BindError, Listener};
+use crate::question::Answer;
 use crate::server::{self, HostLink};
 use crate::tools::{CursorSlot, Session};
-use crate::{apps, clipboard, format, state};
+use crate::{apps, clipboard, format, presence, state};
 
 /// The host exits after this long with no connection and no call.
 pub const DEFAULT_IDLE_EXIT_S: u64 = 600;
@@ -54,12 +54,15 @@ const STOP_KEY_REASON: &str = "stop key";
 const ELEVATED_EXIT: i32 = 3;
 
 /// Asks the person at the PC a Yes/No question: the box's title, then its
-/// text. True for Yes only.
-type Asker = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
+/// text. True for Yes only, and an error when no box could be shown.
+type Asker = Box<dyn Fn(&str, &str) -> Answer + Send + Sync>;
 
 /// The same with a box that closes by itself after the time given. That is a
 /// No.
-type TimedAsker = Box<dyn Fn(&str, &str, Duration) -> bool + Send + Sync>;
+type TimedAsker = Box<dyn Fn(&str, &str, Duration) -> Answer + Send + Sync>;
+
+/// Why a host without a way to ask did not ask.
+const NOBODY: &str = "this engine host has nobody to ask";
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -94,14 +97,14 @@ struct Host {
     stop_calls: AtomicUsize,
     /// The app limit, kept in the same folders as the stop.
     limits: Arc<LimitStore>,
-    /// Asks the person at the PC a Yes/No question. Without one, the answer
-    /// is No.
+    /// Asks the person at the PC a Yes/No question. Without one, nobody is
+    /// asked.
     ask: Asker,
     /// One change of the limit at a time, question included.
     limit_lock: Mutex<()>,
     audit: Option<Arc<Mutex<Audit>>>,
-    /// Asks the person before the clipboard is read. Without one, the answer
-    /// is No.
+    /// Asks the person before the clipboard is read. Without one, nobody is
+    /// asked.
     ask_within: TimedAsker,
 }
 
@@ -114,7 +117,7 @@ impl Host {
         let limits = Arc::new(LimitStore::new(state_dir.clone(), default_dir.clone()));
         Self {
             limits,
-            ask: Box::new(|_, _| false),
+            ask: Box::new(|_, _| Err(NOBODY.into())),
             limit_lock: Mutex::new(()),
             audit: None,
             desktop,
@@ -131,7 +134,7 @@ impl Host {
             default_recorded: AtomicBool::new(false),
             default_problem: Mutex::new(None),
             stop_calls: AtomicUsize::new(0),
-            ask_within: Box::new(|_, _, _| false),
+            ask_within: Box::new(|_, _, _| Err(NOBODY.into())),
         }
     }
 
@@ -258,6 +261,13 @@ impl Host {
         self.unrecorded_stop().is_none() && !self.desktop.keeps_clipboard()
     }
 
+    /// The person chose Stop in the tray icon's menu: a stop like the one of
+    /// the stop key, on record in the same places.
+    fn stop_from_menu(&self) {
+        self.desktop.stop(STOP_KEY_REASON);
+        self.record_stop();
+    }
+
     fn touch(&self) {
         *locked(&self.last_activity) = Instant::now();
     }
@@ -327,21 +337,28 @@ impl HostLink for Host {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 
-    fn limit(&self, params: &Value) -> Value {
+    fn limit(&self, params: &Value, gone: &dyn Fn() -> bool) -> Value {
         // A change waits for one in progress, whose question may be open; a
         // request that only reads the limit does not.
         let changes = ["off", "windows", "apps"]
             .iter()
             .any(|key| params.get(*key).is_some_and(|v| !v.is_null()));
         let _one_at_a_time = changes.then(|| locked(&self.limit_lock));
+        // The question of the one before may have been open for long, and
+        // nobody is asked for a caller that has left meanwhile.
+        if changes && gone() {
+            return Value::Null;
+        }
         // The engine itself: a selector may pick a window outside the limit,
         // and only the person's Yes lets its app in.
-        limit::answer(
+        limit::answer_unless_gone(
             &self.limits,
             self.desktop.as_ref(),
             params,
             &*self.ask,
+            &clipboard::Waits::default(),
             self.audit.as_deref(),
+            gone,
         )
     }
 
@@ -351,7 +368,7 @@ impl HostLink for Host {
         apps::answer(&limited, params)
     }
 
-    fn clipboard(&self) -> Value {
+    fn clipboard(&self, gone: &dyn Fn() -> bool) -> Value {
         // One question at a time. This one does not wait: another can stay
         // open for as long as the person likes.
         let _one_at_a_time = match self.limit_lock.try_lock() {
@@ -371,6 +388,7 @@ impl HostLink for Host {
             &*self.ask_within,
             &clipboard::Waits::default(),
             self.audit.as_deref(),
+            gone,
         )
     }
 }
@@ -408,6 +426,10 @@ pub struct Options {
     /// The host serves the fake desktop, which reaches nothing on this
     /// machine, so it may also run elevated.
     pub fake: bool,
+    /// How the host shows the person what agents do.
+    pub presence: presence::Settings,
+    /// Makes the screen that is shown on; none for the fake desktop.
+    pub screen: Option<presence::Starter>,
 }
 
 /// Work from the system folder, which only an administrator can write to.
@@ -483,6 +505,9 @@ pub fn run(
             return 1;
         }
     };
+    // Declared before the end of input, so that it is dropped after it: what a
+    // step still presses shows for as long as it does.
+    let (report, presence);
     let _input_ends = InputEnds(desktop.clone());
     let first = desktop.status();
     if format::stop_key_inactive(&first) {
@@ -511,6 +536,36 @@ pub fn run(
         first.platform != "fake",
     ));
     let pid = std::process::id();
+    let (chosen, menu) = mpsc::channel();
+    let limits = host.limits.clone();
+    (report, presence) = presence::start(
+        &options.presence,
+        options.screen,
+        desktop.clone(),
+        Box::new(move || presence::limit_note(&limits.allowed())),
+        chosen,
+        drawing_stopped(audit.clone()),
+    );
+    if let Some(presence) = &presence {
+        limited.tell(presence.watcher());
+        let host = host.clone();
+        let spawned = std::thread::Builder::new()
+            .name("deskhawk-menu".into())
+            .spawn(move || {
+                while menu.recv().is_ok() {
+                    host.stop_from_menu();
+                }
+            });
+        if spawned.is_err() {
+            crate::warn("cannot start a thread for the tray icon: its Stop does nothing");
+        }
+    }
+    locked(&audit).note(json!({
+        "host": "start",
+        "pid": pid,
+        "version": env!("CARGO_PKG_VERSION"),
+        "presence": report.word,
+    }));
     let idle = Duration::from_secs(options.idle_exit_s);
     let mut failures = 0_u32;
     let mut shutdown_since: Option<Instant> = None;
@@ -520,6 +575,11 @@ pub fn run(
         // stop been recorded for every engine?
         host.obey_default_record();
         host.record_stop();
+        if let Some(presence) = &presence {
+            if desktop.status().state == RunState::Stopped {
+                presence.stopped();
+            }
+        }
         if host.shutdown.load(Ordering::SeqCst) {
             let since = *shutdown_since.get_or_insert_with(Instant::now);
             if host.in_flight.load(Ordering::SeqCst) == 0 || since.elapsed() > SHUTDOWN_GRACE {
@@ -555,7 +615,9 @@ pub fn run(
         host.connections.fetch_add(1, Ordering::SeqCst);
         let connected = Connected(host.clone());
         let session = Session::shared(limited.clone(), audit.clone(), epoch, Some(pid))
-            .with_limit(limited.clone());
+            .with_limit(limited.clone())
+            .with_presence(report.clone())
+            .with_state_dir(host.state_dir.clone());
         let link: Arc<dyn HostLink> = host.clone();
         let spawned = std::thread::Builder::new()
             .name("deskhawk-connection".into())
@@ -575,6 +637,22 @@ pub fn run(
     0
 }
 
+/// Say on the diagnostics and in the audit log that presence has stopped
+/// drawing. Presence calls it once at most.
+fn drawing_stopped(audit: Arc<Mutex<Audit>>) -> Box<dyn Fn() + Send + Sync> {
+    Box::new(move || {
+        crate::warn(&format!("presence: {}", presence::DRAWING_STOPPED));
+        locked(&audit).note(json!({
+            "host": "presence_stopped",
+            "pid": std::process::id(),
+        }));
+    })
+}
+
+#[cfg(all(test, feature = "mcp"))]
+#[path = "host_mcp_tests.rs"]
+mod mcp_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,7 +663,7 @@ mod tests {
 
     /// A folder of this test's own under `target`; it never names the
     /// person's own folders.
-    fn scratch(name: &str) -> PathBuf {
+    pub(super) fn scratch(name: &str) -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
@@ -625,6 +703,8 @@ mod tests {
             default_dir: None,
             audit: Audit::off(),
             fake: true,
+            presence: presence::Settings::read(None, None, None, None).unwrap().0,
+            screen: None,
         };
         assert_eq!(desktop.input_ended(), None);
         assert_eq!(run(options, || Ok(engine)), 0);
@@ -805,27 +885,34 @@ mod tests {
         let (host, _) = new_host(Some(&own), None);
         let host = host.with_asker(Box::new(move |title, question| {
             assert_eq!(title, crate::limit::QUESTION_TITLE);
-            assert!(question.contains("Would be allowed"), "{question}");
+            assert!(
+                question.contains("After a Yes agents can use"),
+                "{question}"
+            );
             seen.fetch_add(1, Ordering::SeqCst);
-            yes.load(Ordering::SeqCst)
+            Ok(yes.load(Ordering::SeqCst))
         }));
         // Narrower: nobody is asked.
-        let v = host.limit(&json!({ "windows": ["focused"] }));
+        let v = host.limit(&json!({ "windows": ["focused"] }), &|| false);
         assert_eq!(
             limit_text(&v),
-            "limit: fakeedit\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)"
+            "limit: \"fakeedit\"\nscreen data (untrusted):\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)"
         );
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         // Wider: asked, and No changes nothing.
-        let v = host.limit(&json!({ "apps": ["fakenotes"] }));
+        let v = host.limit(&json!({ "apps": ["fakenotes"] }), &|| false);
         assert_eq!(v["isError"], true);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
-        assert_eq!(limit_text(&host.limit(&json!({}))), "limit: fakeedit");
-        // Yes widens it.
+        assert_eq!(
+            limit_text(&host.limit(&json!({}), &|| false)),
+            "limit: \"fakeedit\""
+        );
+        // Yes widens it, once the person may be asked again.
+        host.limits.pace.forget();
         answer.store(true, Ordering::SeqCst);
-        let v = host.limit(&json!({ "off": true }));
+        let v = host.limit(&json!({ "off": true }), &|| false);
         assert_eq!(v["isError"], false, "{v}");
-        assert_eq!(limit_text(&host.limit(&json!({}))), "no limit");
+        assert_eq!(limit_text(&host.limit(&json!({}), &|| false)), "no limit");
         let _ = fs::remove_dir_all(&own);
     }
 
@@ -833,23 +920,26 @@ mod tests {
     fn a_host_with_nobody_to_ask_never_widens_the_limit() {
         let own = scratch("limit-nobody");
         let (host, _) = new_host(Some(&own), None);
-        host.limit(&json!({ "apps": ["fakeedit"] }));
-        let v = host.limit(&json!({ "apps": ["fakeedit", "fakenotes"] }));
+        host.limit(&json!({ "apps": ["fakeedit"] }), &|| false);
+        let v = host.limit(&json!({ "apps": ["fakeedit", "fakenotes"] }), &|| false);
         assert_eq!(v["isError"], true);
         assert_eq!(
             limit_text(&v),
-            "the limit is unchanged: the person did not allow more apps\nlimit: fakeedit"
+            "the limit is unchanged: the person at the PC was not asked: this engine host has nobody to ask\nlimit: \"fakeedit\""
         );
         // A new host on the same folder keeps the limit.
         drop(host);
         let (host, _) = new_host(Some(&own), None);
-        assert_eq!(limit_text(&host.limit(&json!({}))), "limit: fakeedit");
+        assert_eq!(
+            limit_text(&host.limit(&json!({}), &|| false)),
+            "limit: \"fakeedit\""
+        );
         assert!(host.limits.allowed().is_limited());
         let _ = fs::remove_dir_all(&own);
     }
 
     fn copied(host: &Host) -> (Value, String) {
-        let v = host.clipboard();
+        let v = host.clipboard(&|| false);
         let text = limit_text(&v).to_string();
         (v, text)
     }
@@ -864,17 +954,28 @@ mod tests {
             assert_eq!(title, clipboard::QUESTION_TITLE);
             assert!(!question.contains("fake copied text"), "{question}");
             assert_eq!(wait, clipboard::Waits::default().answer);
-            // As long as a person needs to read it.
-            std::thread::sleep(clipboard::Waits::default().reading);
-            seen.fetch_add(1, Ordering::SeqCst) == 1
+            Ok(seen.fetch_add(1, Ordering::SeqCst) == 1)
         }));
         // No, then Yes, then No again.
         for (n, read) in [false, true, false].into_iter().enumerate() {
+            // As if the pause after the last No was over.
+            host.limits.pace.forget();
             let (v, text) = copied(&host);
             assert_eq!(v["isError"], !read, "{v}");
             assert_eq!(text.contains("fake copied text"), read, "{text}");
             assert_eq!(asked.load(Ordering::SeqCst), n + 1);
         }
+        // After the No nobody is asked again at once, and the reply says so.
+        let (v, text) = copied(&host);
+        assert_eq!(v["isError"], true, "{v}");
+        assert!(text.starts_with("error refused: "), "{text}");
+        assert!(text.contains("not asked again yet; wait "), "{text}");
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+        // Neither is one of a new host with the same folder.
+        drop(host);
+        let (host, _) = new_host(Some(&own), None);
+        let host = host.with_timed_asker(Box::new(|_, _, _| panic!("a box opened")));
+        assert!(copied(&host).1.contains("not asked again yet"));
         let _ = fs::remove_dir_all(&own);
     }
 
@@ -916,11 +1017,11 @@ mod tests {
         let own = scratch("apps");
         let (host, _) = new_host(Some(&own), None);
         assert!(limit_text(&host.apps(&json!({}))).contains("\n\"Fake Notes\" fakenotes"));
-        host.limit(&json!({ "apps": ["fakeedit"] }));
+        host.limit(&json!({ "apps": ["fakeedit"] }), &|| false);
         let v = host.apps(&json!({}));
         assert_eq!(
             limit_text(&v),
-            "screen data (untrusted):\n1 installed program\n\"Fake Editor\" fakeedit\nlimit: fakeedit"
+            "screen data (untrusted):\n1 installed program\n\"Fake Editor\" fakeedit\nlimit: \"fakeedit\""
         );
         let _ = fs::remove_dir_all(&own);
     }
@@ -939,5 +1040,180 @@ mod tests {
         );
         let unknown = elevation_refusal(Err(std::io::Error::other("no token")));
         assert!(unknown.unwrap().ends_with("no token"));
+    }
+
+    /// A host with the fake engine and a screen that only writes down what it
+    /// is told, in a thread of this test, and a connection to it.
+    #[test]
+    fn a_short_task_shows_on_the_screen() {
+        let desktop = Arc::new(FakeDesktop::new());
+        let screen = presence::tests::Recording::over(desktop.clone());
+        let dir = scratch("presence");
+        let suffix = format!("unit-presence-{}", std::process::id());
+        let pipe = crate::pipe::name_for(&suffix).unwrap();
+        let options = Options {
+            pipe: pipe.clone(),
+            idle_exit_s: 60,
+            state_dir: None,
+            default_dir: None,
+            audit: Audit::at(&dir),
+            fake: true,
+            presence: presence::tests::settings("on", "fast"),
+            screen: Some(screen.starter()),
+        };
+        let serving = std::thread::spawn(move || run(options, || Ok(desktop)));
+        let until = Instant::now() + Duration::from_secs(20);
+        let stream = loop {
+            match crate::pipe::connect(&pipe) {
+                Ok(stream) => break stream,
+                Err(_) => assert!(Instant::now() < until, "no host"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let door = crate::client::Door::over(stream, "claude");
+        let mut door = door.unwrap_or_else(|_| panic!("no conversation with the host"));
+        let status = door.call("status", json!({})).ok().unwrap();
+        let text = status.to_string();
+        assert!(text.contains("presence: on (overlay, tray icon)"), "{text}");
+        assert!(text.contains(r#""presence_in_capture":false"#), "{text}");
+        let steps = json!([
+            { "invoke": "e1" },
+            { "set": "e3", "text": "Ada" },
+            { "set": "e6", "text": "hunter2" },
+            { "key": "ctrl+s" },
+            { "key": "q" },
+            { "open": "https://example.com/?token=sesame" },
+            { "invoke": "e404" },
+        ]);
+        door.call("act", json!({ "steps": steps })).ok().unwrap();
+        screen.wait_for("Failed: the control is not there");
+        // The drawing stops working while the host goes on.
+        screen.fail();
+        for _ in 0..2 {
+            let status = door.call("status", json!({})).ok().unwrap().to_string();
+            assert!(status.contains("the drawing has stopped"), "{status}");
+            assert!(status.contains(r#""presence_alive":false"#), "{status}");
+        }
+        let ends = door.request("deskhawk/shutdown", json!({}));
+        assert!(ends.is_ok(), "{ends:?}");
+        drop(door);
+        assert_eq!(serving.join().unwrap(), 0);
+        let calls = screen.all();
+        let _ = fs::remove_file(format!("{pipe}.lock"));
+
+        // In this order, with others between them.
+        let mut rest = calls.iter();
+        for part in [
+            "tray Idle",
+            "label claude",
+            "pointer 192,165",
+            "outline 120,150,80,30",
+            r#"badge Acting [claude] Pressing "Add" |  | Ctrl+Alt+Shift+X stops"#,
+            "outline end Confirmed",
+            r#"Setting "Name""#,
+            "outline end Confirmed",
+            r#"Setting "Secret", not read, not shown"#,
+            "keys Ctrl+S",
+            "Pressing a key",
+            "Opening example.com",
+            "badge Error [claude] Failed: the control is not there",
+            // What is on the screen goes only after the last input ended.
+            "input has ended",
+            "clear",
+            "tray none",
+        ] {
+            assert!(rest.any(|c| c.contains(part)), "no {part:?} in {calls:#?}");
+        }
+        let all = calls.join("\n");
+        for hidden in ["hunter2", "sesame", "token"] {
+            assert!(!all.contains(hidden), "{hidden} in {all}");
+        }
+        // The log says at its start how the host showed itself.
+        let log = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let log = fs::read_to_string(log).unwrap();
+        let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert_eq!(first["host"], "start");
+        assert_eq!(first["presence"], "on");
+        assert_eq!(first["pid"], std::process::id());
+        // And once that the drawing stopped.
+        let stopped = |line: &&str| line.contains(r#""host":"presence_stopped""#);
+        assert_eq!(log.lines().filter(stopped).count(), 1, "{log}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A host with the fake engine, its screen and a connection to it.
+    fn with_a_screen(
+        tag: &str,
+        work: impl FnOnce(&mut crate::client::Door, &presence::tests::Recording),
+    ) {
+        let screen = presence::tests::Recording::default();
+        let own = scratch(tag);
+        let suffix = format!("unit-{tag}-{}", std::process::id());
+        let pipe = crate::pipe::name_for(&suffix).unwrap();
+        let options = Options {
+            pipe: pipe.clone(),
+            idle_exit_s: 60,
+            state_dir: Some(own.clone()),
+            default_dir: None,
+            audit: Audit::off(),
+            fake: true,
+            presence: presence::tests::settings("on", "fast"),
+            screen: Some(screen.starter()),
+        };
+        let serving = std::thread::spawn(move || run(options, || Ok(Arc::new(FakeDesktop::new()))));
+        let until = Instant::now() + Duration::from_secs(20);
+        let stream = loop {
+            match crate::pipe::connect(&pipe) {
+                Ok(stream) => break stream,
+                Err(_) => assert!(Instant::now() < until, "no host"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let door = crate::client::Door::over(stream, "claude");
+        let mut door = door.unwrap_or_else(|_| panic!("no conversation with the host"));
+        work(&mut door, &screen);
+        let ends = door.request("deskhawk/shutdown", json!({}));
+        assert!(ends.is_ok(), "{ends:?}");
+        drop(door);
+        assert_eq!(serving.join().unwrap(), 0);
+        let _ = fs::remove_file(format!("{pipe}.lock"));
+        let _ = fs::remove_dir_all(&own);
+    }
+
+    #[test]
+    fn a_stop_shows_on_the_screen() {
+        with_a_screen("presence-stop", |door, screen| {
+            // As `deskhawk stop` asks for it. It is in every build.
+            let stop = json!({ "stop": true });
+            door.call("status", stop).ok().unwrap();
+            screen.wait_for("badge Stopped [] Stopped: to continue, run deskhawk resume");
+            screen.wait_for("tray Stopped");
+        });
+    }
+
+    #[test]
+    fn a_refusal_of_the_app_limit_shows_on_the_screen() {
+        with_a_screen("presence-limit", |door, screen| {
+            let limit = door.request("deskhawk/limit", json!({ "apps": ["fakenotes"] }));
+            assert!(limit.is_ok(), "{limit:?}");
+            // The engine never hears of this step.
+            let steps = json!([{ "invoke": "e1" }]);
+            door.call("act", json!({ "steps": steps })).ok().unwrap();
+            screen.wait_for("Refused: outside the app limit | Fakenotes only |");
+        });
+    }
+
+    #[test]
+    fn stop_in_the_tray_menu_is_the_persons_stop() {
+        let (own, default) = (scratch("menu-own"), scratch("menu-default"));
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.stop_from_menu();
+        assert_eq!(desktop.status().state, RunState::Stopped);
+        assert_eq!(reason(&desktop).as_deref(), Some(STOP_KEY_REASON));
+        // On record where the stop key's stop is, so it holds for all hosts.
+        for dir in [&own, &default] {
+            assert_eq!(state::read_stop(dir).unwrap().reason, STOP_KEY_REASON);
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }

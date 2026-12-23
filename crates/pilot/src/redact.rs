@@ -226,10 +226,10 @@ mod tests {
 
     #[test]
     fn non_ascii_text_survives() {
-        let t = "fenêtre « Enregistrer » ouverte — key=abc123xyz fin";
+        let t = "fenêtre « Enregistrer » ouverte \u{2014} key=abc123xyz fin";
         let r = redact(t, &[]);
         assert!(
-            r.contains("fenêtre « Enregistrer » ouverte — key=[redacted] fin"),
+            r.contains("fenêtre « Enregistrer » ouverte \u{2014} key=[redacted] fin"),
             "{r}"
         );
     }

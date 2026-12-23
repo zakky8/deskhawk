@@ -1,8 +1,8 @@
 //! The D-Bus side of AT-SPI: the connections, one way to make a call, and
 //! a way to send many calls together and wait for all of them.
 //!
-//! Run on 2026-12-22 and 2026-12-23 on a virtual display: see TESTING.md,
-//! section 12.
+//! Run in the desktop jobs of CI, and on 2026-12-22 and 2026-12-23 on a
+//! virtual display: see TESTING.md, section 12.
 //!
 //! Interface, method and property names are from the
 //! AT-SPI interface descriptions shipped in `atspi-common` 0.14 (`xml/`),

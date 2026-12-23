@@ -19,26 +19,33 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use deskhawk_overlay::{Bar, Options, Overlay, State, BAR_CLASS, HOST_CLASS, WINDOW_CLASS};
-use windows::core::PCWSTR;
+use deskhawk_overlay::{
+    Badge, Bar, Options, Outcome, Overlay, State, Tray, BAR_CLASS, HOST_CLASS, TRAY_CLASS,
+    WINDOW_CLASS,
+};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
-    GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
-    CAPTUREBLT, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, ROP_CODE, SRCCOPY,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, ROP_CODE,
+    SRCCOPY,
 };
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetParent, GetSystemMetrics,
-    GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SendMessageW,
-    WindowFromPoint, BN_CLICKED, GWL_EXSTYLE, GWL_STYLE, GW_CHILD, HTTRANSPARENT, SMTO_ABORTIFHUNG,
-    SM_CXSCREEN, SM_CYSCREEN, WDA_EXCLUDEFROMCAPTURE, WM_COMMAND, WM_GETTEXT, WM_HOTKEY,
-    WM_KEYDOWN, WM_NCHITTEST, WM_SETTEXT, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    FindWindowExW, GetDlgCtrlID, GetDlgItem, GetForegroundWindow, GetParent, GetPropW,
+    GetSystemMetrics, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, RegisterWindowMessageW,
+    SendMessageTimeoutW, SendMessageW, WindowFromPoint, BN_CLICKED, GWL_EXSTYLE, GWL_STYLE,
+    GW_CHILD, HTTRANSPARENT, SMTO_ABORTIFHUNG, SM_CXSCREEN, SM_CYSCREEN, WDA_EXCLUDEFROMCAPTURE,
+    WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_HOTKEY, WM_KEYDOWN, WM_NCHITTEST, WM_SETTEXT,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -189,10 +196,6 @@ fn screen_patch(x: i32, y: i32, reach: i32) -> Vec<u32> {
     }
 }
 
-fn is_one_colour(patch: &[u32]) -> bool {
-    patch.iter().all(|pixel| *pixel == patch[0])
-}
-
 /// The fixture window, started without taking focus. It is stopped when
 /// this is dropped, and closes itself after a few seconds in any case.
 struct Fixture {
@@ -296,11 +299,9 @@ fn the_window_is_click_through_out_of_the_way_and_gone_when_unused() {
     overlay.status(State::Listening, "Overlay test");
     overlay.pointer_to(x, y);
     let hwnd = overlay_window_at(x, y);
-    assert_eq!(
-        windows_of(WINDOW_CLASS),
-        vec![hwnd],
-        "one window, for the one monitor in use"
-    );
+    wait_for("a window for the pointer and one for the pill", || {
+        (windows_of(WINDOW_CLASS).len() == 2).then_some(())
+    });
 
     // SAFETY: plain queries on a live window of this process.
     let (ex_style, style) = unsafe {
@@ -325,23 +326,16 @@ fn the_window_is_click_through_out_of_the_way_and_gone_when_unused() {
     );
     assert!(style & WS_POPUP.0 != 0, "no frame and no caption");
 
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `monitor` is a MONITORINFO with its size set, for the call to fill.
-    assert!(unsafe {
-        GetMonitorInfoW(
-            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        )
-    }
-    .as_bool());
-    let (window, screen) = (rect_of(hwnd), monitor.rcMonitor);
-    assert_eq!(
-        (window.left, window.top, window.right, window.bottom),
-        (screen.left, screen.top, screen.right, screen.bottom - 1),
-        "it covers its monitor but for the last row"
+    let window = rect_of(hwnd);
+    let (w, h) = (window.right - window.left, window.bottom - window.top);
+    assert!(
+        w * h < 200 * 200,
+        "the window is as small as what it shows: {w} by {h}"
+    );
+    // SAFETY: a constant name; plain query on a live window.
+    assert!(
+        !unsafe { GetPropW(hwnd, w!("NonRudeHWND")) }.is_invalid(),
+        "the shell is told that this is no full-screen app"
     );
     settle();
     assert!(
@@ -389,9 +383,10 @@ fn a_click_under_the_pointer_reaches_the_window_below() {
     let surface = overlay_window_at(point.x, point.y);
     settle();
 
-    // The pointer's disc is now drawn right over the button, in a window
+    // The pointer is now drawn right over the button, in a window
     // above it. The system sends a click to the window it finds at the
     // point, and that must still be the button.
+    assert!(is_visible(surface));
     let target = hit();
     assert!(!is_ours(target), "the overlay took the hit");
     assert_eq!(
@@ -486,18 +481,15 @@ fn a_screen_capture_does_not_see_the_overlay() {
     overlay_window_at(x, y);
     settle();
     let disc = screen_patch(x, y, 4);
+    // A move is done without drawing: the picture has to arrive with it.
+    let there = screen_patch(x + 90, y, 4);
+    seen.pointer_to(x + 90, y);
+    settle();
+    assert!(
+        screen_patch(x + 90, y, 4) != there && screen_patch(x, y, 4) != disc,
+        "the pointer went from one place to the other"
+    );
     drop(seen);
-    assert!(
-        is_one_colour(&disc),
-        "the middle of the pointer is one flat colour"
-    );
-    // The pointer's own orange, #FF5F1F, give or take what a colour-managed
-    // display changes: it is drawn where it was sent.
-    let near = |shift: u32, want: i32| ((disc[0] >> shift & 0xFF) as i32 - want).abs() <= 12;
-    assert!(
-        near(16, 0xFF) && near(8, 0x5F) && near(0, 0x1F),
-        "the pointer is drawn in its own colour"
-    );
     // (`assert!`, not `assert_ne!`: a failure must not print what is on the screen.)
     assert!(
         disc != before,
@@ -521,6 +513,168 @@ fn a_screen_capture_does_not_see_the_overlay() {
         );
         sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn every_element_is_in_windows_that_are_click_through_and_left_out_of_capture() {
+    let _desktop = desktop();
+    for exclude in [true, false] {
+        let overlay = Overlay::start(Options {
+            exclude_from_capture: exclude,
+            pace: 3.0,
+            ..Options::default()
+        })
+        .expect("the overlay starts");
+        let (x, y) = centre_of_primary_monitor();
+        overlay.pointer_label("test");
+        overlay.pointer_to(x, y);
+        overlay.badge(Badge {
+            state: State::Acting,
+            who: "test".into(),
+            text: "Overlay test".into(),
+            note: "Test".into(),
+            stop_hint: "It ends by itself".into(),
+        });
+        overlay.outline(x - 300, y - 200, 600, 400);
+        settle();
+        assert_eq!(overlay.pointer_eta_ms(), 0);
+        overlay.pointer_drag_to(x + 200, y + 100);
+        let eta = overlay.pointer_eta_ms();
+        assert!(eta > 300, "known at once, before anything is drawn: {eta}");
+        overlay.outline_end(Outcome::Confirmed);
+        overlay.keys("ctrl+s");
+        // Four strips, the result, the line, the keys, capsule, mark and pointer.
+        wait_for("a window for each element", || {
+            (windows_of(WINDOW_CLASS).len() >= 10).then_some(())
+        });
+        // The system lists its windows from the front to the back.
+        let sides = [(x - 302, y), (x + 301, y), (x, y - 202), (x, y + 201)];
+        let strips = windows_of(WINDOW_CLASS).into_iter().map(|hwnd| {
+            let r = rect_of(hwnd);
+            let is_on =
+                |&(x, y): &(i32, i32)| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            sides.iter().any(is_on)
+        });
+        let order: Vec<bool> = strips.collect();
+        let strips = order.iter().filter(|strip| **strip).count();
+        assert!(
+            strips == 4 && order.iter().rev().take(4).all(|strip| *strip),
+            "the outline is behind everything else: {order:?}"
+        );
+        for hwnd in windows_of(WINDOW_CLASS) {
+            // SAFETY: plain query on a live window of this process.
+            let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            for bit in [
+                WS_EX_LAYERED,
+                WS_EX_TRANSPARENT,
+                WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST,
+            ] {
+                assert!(style & bit.0 != 0, "{:#x} is missing", bit.0);
+            }
+            let mut affinity = 0;
+            // SAFETY: plain query on a live window of this process.
+            unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.expect("an affinity");
+            let want = if exclude { WDA_EXCLUDEFROMCAPTURE.0 } else { 0 };
+            assert_eq!(affinity, want, "exclusion asked for: {exclude}");
+        }
+        assert_eq!(overlay.capabilities().capture_exclusion, exclude);
+        // SAFETY: plain hit-test of a screen point.
+        let hit = unsafe { WindowFromPoint(POINT { x: x - 301, y }) };
+        assert!(!is_ours(hit), "a click on the outline goes through it");
+        assert!(!is_ours(foreground()), "nothing took the foreground");
+
+        overlay.clear();
+        assert_eq!(overlay.pointer_eta_ms(), 0);
+        wait_for("everything to go", || {
+            windows_of(WINDOW_CLASS).is_empty().then_some(())
+        });
+    }
+}
+
+/// True when the taskbar has an icon of this window.
+fn has_tray_icon(hwnd: HWND) -> bool {
+    let icon = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    // SAFETY: `icon` is complete and outlives the call.
+    unsafe { Shell_NotifyIconGetRect(&icon) }.is_ok()
+}
+
+#[test]
+fn the_tray_icon_comes_changes_and_goes() {
+    let _desktop = desktop();
+    let (on_stop, _stop) = mpsc::channel();
+    let overlay = Overlay::start(Options {
+        on_stop: Some(on_stop),
+        ..Options::default()
+    })
+    .expect("the overlay starts");
+    assert!(
+        windows_of(TRAY_CLASS).is_empty(),
+        "no icon until it is asked for"
+    );
+    let tray = |state: State| {
+        overlay.tray(Some(Tray {
+            state,
+            tip: format!("DeskHawk test: {}", state.label()),
+        }));
+    };
+    tray(State::Acting);
+    let hwnd = wait_for("the icon's window", || {
+        windows_of(TRAY_CLASS).first().copied()
+    });
+    assert!(!is_visible(hwnd));
+    wait_for("the icon", || has_tray_icon(hwnd).then_some(()));
+    tray(State::Paused);
+
+    // A request from outside to close does not take the way to stop away.
+    // SAFETY: a plain message with no pointers.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("a posted message");
+    settle();
+    assert!(has_tray_icon(hwnd));
+
+    // A new taskbar knows nothing of the icon, so take it away behind the
+    // overlay's back first. What Explorer then says to every window is sent
+    // to ours alone, and it has to put its icon there again.
+    let icon = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    // SAFETY: `icon` names an icon of this process.
+    let gone = unsafe { Shell_NotifyIconW(NIM_DELETE, &icon) }.as_bool();
+    assert!(gone && !has_tray_icon(hwnd));
+    // SAFETY: a constant name, and a plain message with no pointers.
+    unsafe {
+        let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        PostMessageW(Some(hwnd), created, WPARAM(0), LPARAM(0)).expect("a posted message");
+    }
+    wait_for("the icon on the new taskbar", || {
+        has_tray_icon(hwnd).then_some(())
+    });
+    assert!(overlay.alive());
+
+    overlay.clear();
+    settle();
+    assert!(has_tray_icon(hwnd), "clearing the screen leaves the icon");
+    overlay.tray(None);
+    wait_for("the icon to go", || (!has_tray_icon(hwnd)).then_some(()));
+    tray(State::Idle);
+    wait_for("the icon to come back", || {
+        has_tray_icon(hwnd).then_some(())
+    });
+    drop(overlay);
+    assert!(
+        !has_tray_icon(hwnd),
+        "dropping the overlay removes the icon"
+    );
+    assert!(windows_of(TRAY_CLASS).is_empty(), "and its window");
 }
 
 #[test]
@@ -552,6 +706,7 @@ fn calls_return_at_once_from_any_thread() {
     );
 
     // The overlay is still alive and drawing after the burst.
+    overlay.pointer_to(x, y);
     overlay_window_at(x, y);
     overlay.pointer_hide();
     overlay.status_hide();

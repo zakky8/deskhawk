@@ -13,6 +13,8 @@ on:
       - "crates/input/**"
       - "crates/cli/src/limit.rs"
       - "crates/cli/src/pipe.rs"
+      - "crates/cli/src/question.rs"
+      - "crates/cli/src/question/**"
       - "crates/fixture/**"
       - ".github/workflows/desktop-windows.yml"
       - ".github/scripts/windows-desktop.ps1"

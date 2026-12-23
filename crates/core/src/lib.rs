@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub mod closing;
@@ -45,6 +47,11 @@ pub const MAX_GIVE_BACK_MS: u64 = 10_000;
 pub const MAX_CLIPBOARD_MS: u64 = 3_000;
 /// Default cap on elements returned by `see`.
 pub const DEFAULT_SEE_MAX: usize = 250;
+
+/// Windows that the tool itself puts on screen have a class name that starts
+/// with this. Every backend leaves them out of everything it reports and
+/// never treats one that lets clicks through as being in the way.
+pub const OWN_WINDOW_CLASS_PREFIX: &str = "DeskHawkOverlay";
 
 /// Most owners [`owner_chain`] follows from one window.
 pub const MAX_OWNERS: usize = 4;
@@ -98,10 +105,25 @@ impl Rect {
         self.w <= 0 || self.h <= 0
     }
     pub fn center(&self) -> (i32, i32) {
-        (self.x + self.w / 2, self.y + self.h / 2)
+        // Another program says where it is, so the numbers can be any.
+        (
+            self.x.saturating_add(self.w / 2),
+            self.y.saturating_add(self.h / 2),
+        )
     }
     pub fn contains(&self, px: i32, py: i32) -> bool {
-        px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
+        self.meets(&Rect::new(px, py, 1, 1))
+    }
+    /// Do the two have a point in common? An empty one has none.
+    pub fn meets(&self, other: &Rect) -> bool {
+        let along = |a: i32, a_len: i32, b: i32, b_len: i32| {
+            let end = |at: i32, len: i32| i64::from(at) + i64::from(len);
+            i64::from(a) < end(b, b_len) && i64::from(b) < end(a, a_len)
+        };
+        !self.is_empty()
+            && !other.is_empty()
+            && along(self.x, self.w, other.x, other.w)
+            && along(self.y, self.h, other.y, other.h)
     }
 }
 
@@ -403,6 +425,16 @@ pub enum WaitUntil {
 }
 
 impl WaitUntil {
+    /// Can this be waited for at all?
+    pub fn check(&self) -> Result<()> {
+        match self {
+            Self::Text { contains, .. } if contains.is_empty() => {
+                Err(Error::invalid("wait for text needs some text"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// What a wait that ran out of time says: `lead`, the time, and, when
     /// the condition looked for a control or a text in the focused window,
     /// that it did and how to look further.
@@ -664,6 +696,180 @@ pub struct Status {
     pub tracked_windows: usize,
 }
 
+// ---------------------------------------------------------------- watching
+
+/// What a step is about to do, told to a watcher before the step acts. It is
+/// how things are when the watcher is told: see [`StepWatcher::begins`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepNotice {
+    /// The step. When `secret` is true its text (of `Set` or `Type`) and its
+    /// chord (of `Key` or `Hold`) are replaced by an empty string. The text of
+    /// a `Paste` always is.
+    pub step: Step,
+    /// The window the step acts in, when it has one.
+    pub window: Option<u64>,
+    /// Where on screen it acts, in physical pixels: the target control's
+    /// rectangle, or a 1x1 rectangle at a point. `None` also for a control
+    /// that does not show yet, or whose app did not say in time where it is.
+    pub place: Option<Rect>,
+    /// Where a drag ends.
+    pub to: Option<Rect>,
+    /// The role and name of what a drag ends on; empty when that is a bare
+    /// point or is not known.
+    pub to_role: String,
+    pub to_name: String,
+    /// The target control's role and name as `see` prints them; empty when
+    /// there is none.
+    pub role: String,
+    pub name: String,
+    /// The step's text or keys are bound for a password field, or the backend
+    /// cannot tell where they go.
+    pub secret: bool,
+    /// The step is about to send real mouse or keyboard input (as opposed to
+    /// a control's own action).
+    pub real_input: bool,
+}
+
+impl StepNotice {
+    /// A notice with no place. The text of a `secret` step is left out here,
+    /// so that no backend has to remember it, and so is its chord: a password
+    /// can be typed key by key.
+    pub fn new(step: &Step, secret: bool, real_input: bool) -> Self {
+        let step = match step {
+            Step::Set { target, .. } if secret => Step::Set {
+                target: target.clone(),
+                text: String::new(),
+            },
+            Step::Type { into, .. } if secret => Step::Type {
+                text: String::new(),
+                into: into.clone(),
+            },
+            // What is pasted is never shown, wherever it goes.
+            Step::Paste { into, .. } => Step::Paste {
+                text: String::new(),
+                into: into.clone(),
+            },
+            Step::Key { .. } if secret => Step::Key {
+                chord: String::new(),
+            },
+            Step::Hold { ms, .. } if secret => Step::Hold {
+                chord: String::new(),
+                ms: *ms,
+            },
+            other => other.clone(),
+        };
+        Self {
+            step,
+            window: None,
+            place: None,
+            to: None,
+            to_role: String::new(),
+            to_name: String::new(),
+            role: String::new(),
+            name: String::new(),
+            secret,
+            real_input,
+        }
+    }
+}
+
+/// Watches steps as the engine runs them, for showing them to the person.
+/// Called on the acting thread, so a step is held up for as long as a call
+/// takes. It cannot change what a step does.
+pub trait StepWatcher: Send + Sync {
+    /// A step is about to run. Called for each step that nothing speaks
+    /// against at that moment, after the wait for the person and for the turn
+    /// to send input, and before the step looks at anything it relies on.
+    ///
+    /// A backend may call it a second time for the same step, with a notice
+    /// that has another place and is the same otherwise. The Windows one does
+    /// so in two cases: for a click when it finds, before the input goes out,
+    /// that the place it told was wrong, with the place as read again; and for
+    /// a `menu` step once the item to press is found, with its place, before
+    /// the item is read for the last time and pressed.
+    ///
+    /// It may take a moment, for example until a pointer on screen has
+    /// arrived. The screen can change in that time, so the backend looks at
+    /// everything the step relies on again afterwards: where the control is
+    /// and what covers it, whether it is a password field, which item is in
+    /// the menu there and whether it closes the window, the stop, the person's
+    /// input and the app limit. The step can therefore still be refused, or fail, after
+    /// this call, act at another place than the notice says, and have its
+    /// text hidden in the result although the notice was not `secret`.
+    fn begins(&self, notice: &StepNotice);
+    /// The longest that one call of [`Self::begins`] holds a step up. The step
+    /// keeps its turn to send input meanwhile, so a backend lets others wait
+    /// for the turn that much longer, for every call it can make in one step.
+    fn holds_at_most(&self) -> Duration {
+        Duration::ZERO
+    }
+    /// The real mouse input of a click goes out now, at this point of the
+    /// screen. Called right before the first press is handed to the system,
+    /// after every look and check of the step and of the input layer, so not
+    /// for a click that one of them ends. Only the system itself can still
+    /// turn the press down; the step then fails. A click of two or three
+    /// presses is one call. Only for `click`, and only by a backend that says
+    /// so (the Windows one).
+    ///
+    /// It must return at once: nothing is looked at again after it, so any
+    /// time it takes makes those last looks older. It is no place to wait for
+    /// a drawing, and it cannot hold the step up, change it or end it.
+    fn clicks(&self, _at: (i32, i32)) {}
+    /// A step is over. Called once for every step but a skipped one, also for
+    /// one that was refused and never began.
+    fn ends(&self, result: &StepResult);
+}
+
+/// The place where a backend keeps its watcher. A watcher is called with no
+/// lock held, and one that panics does no harm to the step.
+#[derive(Default)]
+pub struct WatcherSlot(Mutex<Option<Arc<dyn StepWatcher>>>);
+
+impl WatcherSlot {
+    pub fn set(&self, watcher: Option<Arc<dyn StepWatcher>>) {
+        let old = {
+            let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *slot, watcher)
+        };
+        // Its own code may run here, so not under the lock.
+        drop(old);
+    }
+
+    fn get(&self) -> Option<Arc<dyn StepWatcher>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// See [`StepWatcher::holds_at_most`]. Zero with no watcher.
+    pub fn holds_at_most(&self) -> Duration {
+        let ask = |watcher: Arc<dyn StepWatcher>| {
+            catch_unwind(AssertUnwindSafe(|| watcher.holds_at_most())).unwrap_or_default()
+        };
+        self.get().map(ask).unwrap_or_default()
+    }
+
+    pub fn begins(&self, notice: &StepNotice) {
+        if let Some(watcher) = self.get() {
+            let _ = catch_unwind(AssertUnwindSafe(|| watcher.begins(notice)));
+        }
+    }
+
+    pub fn clicks(&self, at: (i32, i32)) {
+        if let Some(watcher) = self.get() {
+            let _ = catch_unwind(AssertUnwindSafe(|| watcher.clicks(at)));
+        }
+    }
+
+    pub fn ends(&self, result: &StepResult) {
+        if let Some(watcher) = self.get() {
+            let _ = catch_unwind(AssertUnwindSafe(|| watcher.ends(result)));
+        }
+    }
+}
+
 // ---------------------------------------------------------------- programs
 
 /// An installed program, as the system lists it for the person.
@@ -678,27 +884,69 @@ pub struct Program {
     pub id: String,
 }
 
-/// The one program with this display name, upper and lower case being the
-/// same, or else the one with this id. Two programs with the name are an
-/// error that gives the ids of both, so that one of them can be opened.
+/// Does a reply show a space in the place of this character? A bare word does
+/// so for control characters and line ends, and for the marks that are not
+/// seen themselves and make a text look different from what it is: those that
+/// turn its direction around, and those of no width.
+pub fn shown_as_space(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{61C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// The program that [`program_called`] finds, or else the one whose id a reply
+/// shows like this (see [`shown_as_space`]), when it is that of one program
+/// only.
 pub fn program_named<'a>(programs: &'a [Program], name: &str) -> Result<&'a Program> {
+    let found = program_called(programs, name);
+    let name = bare(name);
+    if name.is_empty() || !matches!(&found, Err(e) if e.code == ErrorCode::NotFound) {
+        return found;
+    }
+    let shown = |id: &str| id.replace(shown_as_space, " ").trim() == name;
+    let mut fitting = programs.iter().filter(|p| shown(&p.id));
+    match (fitting.next(), fitting.next()) {
+        (Some(one), None) => Ok(one),
+        _ => found,
+    }
+}
+
+/// A name without the spaces and the quotes around it.
+fn bare(name: &str) -> &str {
     let name = name.trim();
     let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
-    let name = if quoted {
+    if quoted {
         name[1..name.len() - 1].trim()
     } else {
         name
-    };
+    }
+}
+
+/// The one program with this display name, upper and lower case being the
+/// same, or else the one with this very id. An id in which nothing is seen
+/// names no program. Two programs with the name are an error that gives the
+/// ids of both, so that one of them can be opened.
+pub fn program_called<'a>(programs: &'a [Program], name: &str) -> Result<&'a Program> {
+    let name = bare(name);
     let lower = name.to_lowercase();
     let named: Vec<&Program> = programs
         .iter()
         .filter(|p| !name.is_empty() && p.name.trim().to_lowercase() == lower)
         .collect();
+    let seen = name.contains(|c: char| !c.is_whitespace() && !shown_as_space(c));
     match named[..] {
         [one] => Ok(one),
         [] => programs
             .iter()
-            .find(|p| !name.is_empty() && p.id == name)
+            .find(|p| seen && p.id == name)
             .ok_or_else(|| Error::not_found("no installed program has this name")),
         _ => {
             let ids: Vec<&str> = named.iter().map(|p| p.id.as_str()).collect();
@@ -713,7 +961,7 @@ pub fn program_named<'a>(programs: &'a [Program], name: &str) -> Result<&'a Prog
 
 // ------------------------------------------------------------------- trait
 
-/// Where a step with real input may go. Every such step asks right before
+/// Where a step may go. Every step with real input asks right before
 /// its input goes out, a `drag` before every move as well, and a `hold` again
 /// and again while its keys are down: windows move and come to the front in
 /// that time. An error ends the step.
@@ -722,13 +970,24 @@ pub trait Bounds: Sync {
     fn points(&self, points: &[(i32, i32)]) -> Result<()>;
     /// The window that has the keyboard must be one that may be used.
     fn keyboard(&self) -> Result<()>;
+    /// May this step, which sends no real input, still run? Asked right before
+    /// it acts by a backend that lets a watcher hold steps up. Bounds that do
+    /// not answer allow none.
+    fn step(&self, _step: &Step) -> Result<()> {
+        Err(Error::new(
+            ErrorCode::OutOfScope,
+            "these bounds do not say whether the step may run",
+        ))
+    }
     /// This program, by its name in the app limit, must be one that may be
     /// used. Nothing is allowed that does not say so.
     fn program(&self, _app: &str) -> Result<()> {
         Err(Error::refused("nothing says that this program may start"))
     }
     /// This window, by its id, must be one that may be used. A window step
-    /// and a menu step ask before everything they ask the system for. To look
+    /// and a menu step ask before everything they ask the system for, and on
+    /// Windows a step that types or pastes into a field asks before it brings
+    /// the window of the field to the front. To look
     /// a window up can take a while, so a menu step asks [`Bounds::program`]
     /// for the app of its window once more right before it acts. Nothing is
     /// allowed that does not say so.
@@ -745,6 +1004,9 @@ impl Bounds for Anywhere {
         Ok(())
     }
     fn keyboard(&self) -> Result<()> {
+        Ok(())
+    }
+    fn step(&self, _step: &Step) -> Result<()> {
         Ok(())
     }
     fn program(&self, _app: &str) -> Result<()> {
@@ -803,8 +1065,8 @@ pub trait Desktop: Send + Sync {
     /// `Effect::Skipped`.
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult>;
 
-    /// Run one step with real input and keep it inside `bounds` for as long
-    /// as it lasts. A backend that cannot ask on the way must not run it.
+    /// Run one step and keep it inside `bounds` for as long as it lasts. A
+    /// backend that cannot ask on the way must not run it.
     fn act_within(&self, _step: &Step, _bounds: &dyn Bounds) -> Result<StepResult> {
         Err(Error::unsupported(
             "this backend cannot keep real input inside the app limit",
@@ -874,6 +1136,12 @@ pub trait Desktop: Send + Sync {
     /// the clipboard, and let none send input after that.
     fn end_input(&self, _most: Duration) {}
 
+    /// Give the engine a watcher for the steps it runs, or take it away with
+    /// `None`. Returns false when this backend does not report steps.
+    fn watch_steps(&self, _watcher: Option<Arc<dyn StepWatcher>>) -> bool {
+        false
+    }
+
     /// The installed programs, in the order of their names.
     fn programs(&self) -> Result<Vec<Program>> {
         Err(Error::unsupported(
@@ -913,6 +1181,91 @@ pub trait Desktop: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn typed(text: &str) -> Step {
+        Step::Type {
+            text: text.into(),
+            into: Some("e6".into()),
+        }
+    }
+
+    #[test]
+    fn a_notice_never_carries_a_secret_text() {
+        let set = |text: &str| Step::Set {
+            target: "e6".into(),
+            text: text.into(),
+        };
+        let secret = StepNotice::new(&typed("pw"), true, true);
+        assert_eq!((secret.step, secret.secret), (typed(""), true));
+        assert_eq!(StepNotice::new(&set("pw"), true, false).step, set(""));
+        assert_eq!(StepNotice::new(&set("ok"), false, false).step, set("ok"));
+        // A password can be typed key by key.
+        let key = |chord: &str| Step::Key {
+            chord: chord.into(),
+        };
+        let hold = |chord: &str| Step::Hold {
+            chord: chord.into(),
+            ms: 50,
+        };
+        assert_eq!(StepNotice::new(&key("p"), true, true).step, key(""));
+        assert_eq!(StepNotice::new(&hold("p"), true, true).step, hold(""));
+        assert_eq!(StepNotice::new(&key("p"), false, true).step, key("p"));
+        assert_eq!(StepNotice::new(&hold("p"), false, true).step, hold("p"));
+        // What is pasted is never in it, wherever it goes.
+        let paste = Step::Paste {
+            text: "hunter2".into(),
+            into: Some("e5".into()),
+        };
+        for secret in [false, true] {
+            let told = format!("{:?}", StepNotice::new(&paste, secret, true));
+            assert!(!told.contains("hunter2") && told.contains("e5"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_new_notice_names_no_place_and_no_control() {
+        let drag = Step::Drag {
+            from: Target::Ref("e8".into()),
+            to: Target::Ref("e9".into()),
+            via: vec![],
+            button: MouseButton::Left,
+        };
+        let notice = StepNotice::new(&drag, false, true);
+        assert_eq!((notice.window, notice.place, notice.to), (None, None, None));
+        let names = [notice.role, notice.name, notice.to_role, notice.to_name];
+        assert!(names.iter().all(String::is_empty), "{names:?}");
+        assert_eq!(notice.step, drag);
+    }
+
+    #[test]
+    fn a_watcher_can_be_taken_away_and_may_panic() {
+        #[derive(Default)]
+        struct Breaks(Mutex<usize>);
+        impl StepWatcher for Breaks {
+            fn begins(&self, _: &StepNotice) {
+                *self.0.lock().unwrap() += 1;
+                std::panic::resume_unwind(Box::new("a test panic"));
+            }
+            fn clicks(&self, _: (i32, i32)) {
+                *self.0.lock().unwrap() += 10;
+                std::panic::resume_unwind(Box::new("a test panic"));
+            }
+            fn ends(&self, _: &StepResult) {}
+        }
+        let (slot, watcher) = (WatcherSlot::default(), Arc::new(Breaks::default()));
+        let notice = StepNotice::new(&typed("a"), false, true);
+        slot.begins(&notice);
+        slot.set(Some(watcher.clone()));
+        assert!(slot.is_set());
+        slot.begins(&notice);
+        // Called between the last look and the press.
+        slot.clicks((3, 4));
+        slot.set(None);
+        assert!(!slot.is_set());
+        slot.begins(&notice);
+        slot.clicks((3, 4));
+        assert_eq!(*watcher.0.lock().unwrap(), 11);
+    }
 
     #[test]
     fn rect_center_and_contains() {
@@ -1107,6 +1460,73 @@ mod tests {
         for name in ["Pain", "Paint 3", "", "\"\"", "\"", "ID-1"] {
             let e = program_named(&all, name).unwrap_err();
             assert_eq!(e.code, ErrorCode::NotFound, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_id_is_found_as_a_reply_shows_it() {
+        let program = |id: &str| Program {
+            name: "Notes".into(),
+            app: "x".into(),
+            id: id.into(),
+        };
+        let all = [
+            program("/apps/a\u{200C}b.app"),
+            program("/apps/c\u{200F}d.app\u{200E}"),
+            program("/apps/e\u{200C}f.app"),
+            program("/apps/e\u{200D}f.app"),
+            program("/apps/g h.app"),
+            program("/apps/g\u{200D}h.app"),
+        ];
+        let found = |name: &str| program_named(&all, name).map(|p| p.id.as_str());
+        assert_eq!(found("/apps/a b.app"), Ok("/apps/a\u{200C}b.app"));
+        assert_eq!(found("/apps/c d.app "), Ok("/apps/c\u{200F}d.app\u{200E}"));
+        // Two are shown like this, so neither is meant for sure.
+        assert_eq!(
+            found("/apps/e f.app").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        // The very id comes first, and each opens by its own.
+        for program in &all {
+            assert_eq!(found(&program.id), Ok(program.id.as_str()));
+        }
+        // It is still the whole id, and no part of a name counts as one.
+        for name in ["/apps/a b", "ab.app", " ", "/apps/ab.app"] {
+            assert_eq!(found(name).unwrap_err().code, ErrorCode::NotFound);
+        }
+    }
+
+    #[test]
+    fn an_id_in_which_nothing_is_seen_names_no_program() {
+        for id in ["", " ", "\u{200E}", "\u{200C} \u{202E}"] {
+            let all = [Program {
+                name: "Notes".into(),
+                app: "x".into(),
+                id: id.into(),
+            }];
+            for name in ["", " ", "\"\"", "\" \"", "\"", id] {
+                let e = program_named(&all, name).unwrap_err();
+                assert_eq!(e.code, ErrorCode::NotFound, "{id:?} {name:?}");
+            }
+            assert!(program_named(&all, "notes").is_ok());
+        }
+    }
+
+    #[test]
+    fn only_the_very_id_calls_a_program() {
+        let all = [Program {
+            name: "Notes".into(),
+            app: "x".into(),
+            id: "a\u{200C}b".into(),
+        }];
+        for (name, called, named) in [
+            ("a\u{200C}b", true, true),
+            ("notes", true, true),
+            ("a b", false, true),
+            ("ab", false, false),
+        ] {
+            assert_eq!(program_called(&all, name).is_ok(), called, "{name}");
+            assert_eq!(program_named(&all, name).is_ok(), named, "{name}");
         }
     }
 

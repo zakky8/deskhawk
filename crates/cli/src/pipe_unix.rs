@@ -284,14 +284,15 @@ fn applescript_string(text: &str) -> String {
 }
 
 /// Ask the person a Yes/No question in a native box. No is the default
-/// button. Returns true for Yes only; when no box can be shown the answer
-/// is No.
-pub fn ask_yes_no(title: &str, question: &str) -> bool {
+/// button. The box tells nothing about keys, so a Yes is asked for twice, see
+/// [`crate::question::yes_twice`]. Returns true for Yes only, and an
+/// error when no box can be shown.
+pub fn ask_yes_no(title: &str, question: &str) -> crate::question::Answer {
     ask(title, question, None)
 }
 
 /// The same with a box that closes by itself after `wait`, which is a No.
-pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> bool {
+pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> crate::question::Answer {
     ask(title, question, Some(wait))
 }
 
@@ -299,7 +300,11 @@ pub fn ask_yes_no_within(title: &str, question: &str, wait: Duration) -> bool {
 /// was still open after `wait`: the program is ended, and the box with it.
 /// An error means that the program did not start.
 fn answer_of(command: &mut Command, wait: Option<Duration>) -> io::Result<Option<Output>> {
-    let mut program = command.stdout(Stdio::piped()).spawn()?;
+    let mut program = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
     if let Some(wait) = wait {
         let opened = Instant::now();
         loop {
@@ -319,26 +324,49 @@ fn answer_of(command: &mut Command, wait: Option<Duration>) -> io::Result<Option
     Ok(program.wait_with_output().ok())
 }
 
-fn ask(title: &str, question: &str, wait: Option<Duration>) -> bool {
-    let quiet = |command: &mut Command| {
-        command.stdin(Stdio::null()).stderr(Stdio::null());
+/// Is the word that was typed a Yes?
+fn typed_yes(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("yes")
+}
+
+fn ask(title: &str, question: &str, wait: Option<Duration>) -> crate::question::Answer {
+    let begun = Instant::now();
+    crate::question::yes_twice(question, wait, &|| begun.elapsed(), &|text, left| {
+        show_box(title, text, left)
+    })
+}
+
+/// What a program that shows a box answered. `is_yes` looks at its output when
+/// it ended well. A box that was closed because its time was up is a No.
+fn told(out: Option<Output>, is_yes: impl Fn(&str) -> bool) -> crate::question::Answer {
+    let Some(out) = out else {
+        return Ok(false);
     };
-    let yes = |out: Option<Output>| out.is_some_and(|out| out.status.success());
+    if out.status.success() {
+        return Ok(is_yes(&String::from_utf8_lossy(&out.stdout)));
+    }
+    crate::question::no_or_no_box(
+        cfg!(target_os = "macos"),
+        out.status.code(),
+        &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+fn show_box(title: &str, question: &str, wait: Option<Duration>) -> crate::question::Answer {
     if cfg!(target_os = "macos") {
         let script = format!(
-            "display dialog {} with title {} buttons {{\"No\", \"Yes\"}} default button \"No\" with icon caution",
+            "display dialog {} with title {} buttons {{\"No\", \"Yes\"}} default button \"No\" cancel button \"No\" with icon caution",
             applescript_string(question),
             applescript_string(title)
         );
         let mut command = Command::new("osascript");
         command.arg("-e").arg(script);
-        quiet(&mut command);
-        return answer_of(&mut command, wait).is_ok_and(|out| {
-            out.is_some_and(|out| {
-                out.status.success()
-                    && String::from_utf8_lossy(&out.stdout).contains("button returned:Yes")
-            })
-        });
+        return match answer_of(&mut command, wait) {
+            Ok(out) => told(out, |text| text.contains("button returned:Yes")),
+            Err(e) => Err(format!(
+                "the question could not be shown (osascript did not start: {e})"
+            )),
+        };
     }
     let mut zenity = Command::new("zenity");
     zenity.args([
@@ -350,21 +378,21 @@ fn ask(title: &str, question: &str, wait: Option<Duration>) -> bool {
         "--text",
         question,
     ]);
-    quiet(&mut zenity);
     if let Ok(out) = answer_of(&mut zenity, wait) {
-        return yes(out);
+        return told(out, |_| true);
     }
     // kdialog shows text that contains a tag as rich text, and has no
     // switch for plain text; without angle brackets there is no tag.
     let plain = question.replace('<', "\u{2039}").replace('>', "\u{203a}");
+    // Its Yes/No box has no switch for the default button, so Enter could be
+    // a Yes there. The person types the word instead.
+    let plain = format!("{plain}\n\nTo say Yes, type yes and press Enter. Anything else is a No.");
     let mut kdialog = Command::new("kdialog");
-    kdialog.args(["--title", title, "--warningyesno", plain.as_str()]);
-    quiet(&mut kdialog);
+    kdialog.args(["--title", title, "--inputbox", plain.as_str()]);
     match answer_of(&mut kdialog, wait) {
-        Ok(out) => yes(out),
+        Ok(out) => told(out, typed_yes),
         Err(_) => {
-            crate::warn("cannot show the question: neither zenity nor kdialog is installed");
-            false
+            Err("the question could not be shown (neither zenity nor kdialog is installed)".into())
         }
     }
 }
@@ -407,6 +435,14 @@ mod tests {
             assert!(out.status.success() && out.stdout == b"Yes\n");
         }
         assert!(answer_of(&mut Command::new("deskhawk-no-such-box"), None).is_err());
+    }
+
+    #[test]
+    fn only_the_whole_word_is_a_yes() {
+        assert!(typed_yes("yes\n") && typed_yes(" Yes "));
+        for text in ["", "\n", "y", "yes please", "no", "yess"] {
+            assert!(!typed_yes(text), "{text:?}");
+        }
     }
 
     #[test]

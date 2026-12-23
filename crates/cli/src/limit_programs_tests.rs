@@ -41,6 +41,8 @@ struct Opens {
     error: ErrorCode,
     listed: AtomicUsize,
     late: usize,
+    /// Installed besides those of the fake desktop.
+    more: Vec<Program>,
 }
 
 impl Desktop for Opens {
@@ -76,7 +78,9 @@ impl Desktop for Opens {
         if self.listed.fetch_add(1, Ordering::SeqCst) < self.late {
             return Err(Error::timeout("the list is late"));
         }
-        self.inner.programs()
+        let mut programs = self.inner.programs()?;
+        programs.extend(self.more.iter().cloned());
+        Ok(programs)
     }
     fn open_program(&self, program: &Program, bounds: &dyn Bounds) -> Result<StepResult> {
         self.inner.open_program(program, bounds)
@@ -91,6 +95,7 @@ fn opened_after(error: ErrorCode, target: &str) -> (StepResult, usize) {
         error,
         listed: AtomicUsize::new(0),
         late: 0,
+        more: Vec::new(),
     });
     let store = Arc::new(LimitStore::new(None, None));
     let lim = Limited::new(engine.clone(), store, false);
@@ -132,6 +137,7 @@ fn a_list_that_takes_too_long_is_asked_for_once_more() {
             error: ErrorCode::NotFound,
             listed: AtomicUsize::new(0),
             late,
+            more: Vec::new(),
         });
         let store = Arc::new(LimitStore::new(None, None));
         let lim = Limited::new(engine.clone(), store, false);
@@ -159,6 +165,134 @@ fn a_program_opens_by_its_display_name_or_its_id() {
         r.detail,
         "the engine's own words; no installed program has this name"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// On macOS every id is a path, and on Windows some are.
+#[test]
+fn an_id_opens_as_a_reply_shows_it() {
+    let ids = [
+        "/Applications/Fake\u{200C}Notes.app",
+        "C:\\Tools\\Fake\u{200F}Notes.exe",
+        "/Applications/Fake\u{200C}Notes.APP",
+        "C:\\Tools\\Fake\u{200F}Notes.EXE",
+        "fake/web\u{200D}2",
+    ];
+    for id in ids {
+        let engine = Arc::new(Opens {
+            inner: FakeDesktop::new(),
+            error: ErrorCode::NotFound,
+            listed: AtomicUsize::new(0),
+            late: 0,
+            // A second one of the name, so that its id is shown.
+            more: vec![Program {
+                name: "Fake Notes".into(),
+                app: "fakenotes".into(),
+                id: id.into(),
+            }],
+        });
+        let store = Arc::new(LimitStore::new(None, None));
+        let lim = Limited::new(engine.clone(), store, false);
+        let listed = crate::apps::answer(&lim, &json!({ "text": "fake notes" }));
+        let text = listed["content"][0]["text"].as_str().unwrap();
+        let shown = text.lines().last().unwrap().split_once(" id ").unwrap().1;
+        assert_ne!(shown, id);
+        for target in [shown.to_string(), format!("\"{shown}\"")] {
+            let r = one(&lim, open(&target));
+            assert_eq!(r.effect, Effect::Confirmed, "{target}: {r:?}");
+        }
+        assert_eq!(opened(&engine.inner), ["fakenotes", "fakenotes"]);
+    }
+}
+
+/// The fake desktop with this program too, and an `open` that ends with this
+/// error, under a limit of `apps`.
+fn with_program(
+    folder: &str,
+    error: ErrorCode,
+    (name, app, id): (&str, &str, &str),
+    apps: Option<&[&str]>,
+) -> (Arc<Opens>, Limited, PathBuf) {
+    let dir = scratch(folder);
+    if let Some(apps) = apps {
+        write_limit(&dir, Some(&set(apps)), SystemTime::now()).unwrap();
+    }
+    let engine = Arc::new(Opens {
+        inner: FakeDesktop::new(),
+        error,
+        listed: AtomicUsize::new(0),
+        late: 0,
+        more: vec![Program {
+            name: name.into(),
+            app: app.into(),
+            id: id.into(),
+        }],
+    });
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let lim = Limited::new(engine.clone(), store, false);
+    (engine, lim, dir)
+}
+
+#[test]
+fn a_path_is_looked_up_only_when_nothing_is_there() {
+    let code = "/Applications/Visual Studio Code.app";
+    // The limit says no to the path, with a space in it or without one. The
+    // program opens by its name.
+    for path in [code, "/Applications/VSCode.app"] {
+        let program = ("Visual Studio Code", "code", path);
+        let (engine, lim, dir) =
+            with_program("open-path", ErrorCode::NotFound, program, Some(&["code"]));
+        for target in [path.to_string(), format!("\" {path}\"")] {
+            refused_out_of_scope(&one(&lim, open(&target)));
+        }
+        assert_eq!(engine.listed.load(Ordering::SeqCst), 0);
+        assert!(opened(&engine.inner).is_empty());
+        let r = one(&lim, open("Visual Studio Code"));
+        assert_eq!(r.effect, Effect::Confirmed, "{r:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // The engine says no, for this path or for one that a reply shows alike.
+    // Nothing is tried a second time.
+    for id in [code, "/Applications/Visual\u{200C}Studio Code.app"] {
+        for error in [
+            ErrorCode::Refused,
+            ErrorCode::Invalid,
+            ErrorCode::OutOfScope,
+            ErrorCode::Paused,
+            ErrorCode::Stopped,
+        ] {
+            let program = ("Visual Studio Code", "code", id);
+            let (engine, lim, dir) = with_program("open-path", error, program, None);
+            let r = one(&lim, open(code));
+            assert_eq!(r.error, Some(error), "{r:?}");
+            assert_eq!(r.detail, "the engine's own words");
+            assert_eq!(engine.listed.load(Ordering::SeqCst), 0);
+            assert!(opened(&engine.inner).is_empty());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// An id that is no path is looked up like a name, but after a No only as it
+/// really is.
+#[test]
+fn an_id_as_a_reply_shows_it_is_not_looked_up_after_a_no() {
+    let id = "fake/web\u{200D}2";
+    let program = ("Web Two", "webtwo", id);
+    let (engine, lim, dir) = with_program("open-shown", ErrorCode::Refused, program, None);
+    let r = one(&lim, open("fake/web 2"));
+    assert_eq!(r.error, Some(ErrorCode::Refused), "{r:?}");
+    assert!(opened(&engine.inner).is_empty());
+    assert_eq!(one(&lim, open(id)).effect, Effect::Confirmed);
+    let _ = fs::remove_dir_all(&dir);
+    let (engine, lim, dir) = with_program(
+        "open-shown",
+        ErrorCode::NotFound,
+        program,
+        Some(&["webtwo"]),
+    );
+    refused_out_of_scope(&one(&lim, open("fake/web 2")));
+    assert!(opened(&engine.inner).is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -215,6 +349,14 @@ fn an_address_or_a_full_path_is_not_looked_up_as_a_name() {
         "\"C:\\Tools\\Fake Editor\"",
         "c:/tools/Fake Editor",
         "\\\\server\\share\\Fake Editor",
+        "\\\\server\\share\\Fake Editor.exe",
+        "//server/share/Fake Editor.app",
+        "/\\server\\share\\Fake Editor.exe",
+        "\\/server/share/Fake Editor.exe",
+        "\" /\\server\\share\\Fake Editor.exe\"",
+        "https://example.com/Fake Editor.app",
+        "C:\\Tools\\FakeEditor.exe",
+        "/Applications/FakeEditor.app",
         "/opt/fake/editor",
     ] {
         assert!(!may_be_a_name(target), "{target}");
@@ -329,7 +471,10 @@ fn a_paste_reaches_only_a_field_inside_the_limit() {
         refused_out_of_scope(&r);
         assert_eq!(r.step, format!("paste <9 chars> into {into}"));
     }
+    // The test itself asks the engine for this.
+    desktop.midway(|_| ());
     focus_notes(&desktop);
+    desktop.midway(|_| panic!("the engine was asked"));
     let r = one(&lim, paste("long text", None));
     refused_out_of_scope(&r);
     assert_eq!(r.step, "paste <9 chars>");
@@ -338,6 +483,21 @@ fn a_paste_reaches_only_a_field_inside_the_limit() {
         Some("hello world")
     );
     assert_eq!(desktop.copied(), copied);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The text is for the window in front, and the engine never gets it when
+/// that one is outside.
+#[test]
+fn a_paste_without_a_field_never_gets_to_the_engine_outside_the_limit() {
+    let (desktop, lim, dir) = limited("paste-never-handed-over", Some(&["fakenotes"]));
+    let r = one(&lim, paste("long text", None));
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::OutOfScope)),
+        "{r:?}"
+    );
+    assert!(desktop.got().is_empty(), "{:?}", desktop.got());
     let _ = fs::remove_dir_all(&dir);
 }
 

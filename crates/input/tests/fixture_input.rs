@@ -620,8 +620,16 @@ fn drag_moves_the_window_by_its_title_bar() {
         println!("{SKIPPED}");
         return;
     }
-    let done = input::drag(&way, MouseButton::Left, &go_on, &Anywhere, &go_on, &go_on);
+    input::no_button_down().expect("no button is down");
+    let held = || {
+        let e = input::no_button_down().expect_err("the button is down");
+        assert_eq!(e.code, ErrorCode::Refused);
+        assert_eq!(e.message, "a mouse button is already down");
+        Ok(())
+    };
+    let done = input::drag(&way, MouseButton::Left, &go_on, &Anywhere, &go_on, &held);
     done.expect("drag");
+    input::no_button_down().expect("the button is up again");
     let moved = || {
         let now = fx.place();
         near((now.0 - before.0, now.1 - before.1), (-120, -80))
@@ -807,6 +815,71 @@ fn click_with_a_modifier_has_it_down_around_the_click() {
         );
         assert!(!anything_down(&[vk as i32]));
     }
+    report_bystanders();
+}
+
+#[test]
+#[ignore = "sends real input to the fixture window"]
+fn a_click_is_told_once_right_before_its_first_press() {
+    let _serial = one_at_a_time();
+    let _home = PointerHome::save();
+    let fx = Fixture::start();
+    let _spy = Spy::start();
+    let (x, y) = fx.center(ID_ADD);
+    let ctrl = &input::parse_chord("ctrl+a").expect("a chord")[..1];
+    let left = MouseButton::Left;
+
+    for (count, with) in [(1, &[][..]), (2, &[]), (3, &[]), (1, ctrl)] {
+        if !fx.in_front() {
+            println!("{SKIPPED}");
+            return;
+        }
+        spy::clear();
+        let told = std::cell::Cell::new(0);
+        let goes_out = || {
+            told.set(told.get() + 1);
+            // The pointer has arrived and nothing is pressed.
+            assert!(near(pointer(), (x, y)) && !anything_down(&[0x01]));
+        };
+        input::click_telling(x, y, left, count, with, &goes_out).expect("click_telling");
+        assert_eq!(told.get(), 1, "{count} presses");
+        assert!(seen(WM_LBUTTONUP, count.into()), "{count} presses");
+    }
+
+    // A panic in what is called: no press, and the modifier is up again.
+    if !fx.in_front() {
+        println!("{SKIPPED}");
+        return;
+    }
+    spy::clear();
+    let breaks = || std::panic::resume_unwind(Box::new("a test panic"));
+    let click = || input::click_telling(x, y, left, 1, ctrl, &breaks);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(click)).is_err());
+    assert!(seen(WM_KEYUP, 1));
+    assert_eq!(count(&spy::events(), WM_LBUTTONDOWN), 0);
+    assert!(!anything_down(&[0x01, 0xA2]));
+
+    // While a button is down, here one of a drag of a few pixels, a click is
+    // refused and not told.
+    let way = Way::new((x, y), &[], (x + 4, y)).expect("a way");
+    let refused = std::cell::Cell::new(0);
+    let never = || panic!("no press goes out");
+    let second = || {
+        if anything_down(&[0x01]) {
+            let done = input::click_telling(x, y, MouseButton::Right, 1, &[], &never);
+            assert_eq!(done.unwrap_err().code, ErrorCode::Refused);
+            refused.set(refused.get() + 1);
+        }
+        Ok(())
+    };
+    if !fx.in_front() {
+        println!("{SKIPPED}");
+        return;
+    }
+    let done = input::drag(&way, left, &second, &Anywhere, &go_on, &go_on);
+    assert!(done.is_ok());
+    assert!(refused.get() > 0);
+    assert!(!anything_down(&[0x01]));
     report_bystanders();
 }
 

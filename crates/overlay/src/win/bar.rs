@@ -16,22 +16,23 @@ use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, FrameRect, GetStockObject, SetBkColor, SetDCBrushColor, SetTextColor,
-    DC_BRUSH, HBRUSH, HDC, PAINTSTRUCT,
+    BeginPaint, EndPaint, FillRect, FrameRect, GetStockObject, SetBkColor, SetDCBrushColor,
+    SetTextColor, DC_BRUSH, HBRUSH, HDC, PAINTSTRUCT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassLongPtrW,
-    GetClientRect, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW, IsWindow,
-    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, ES_AUTOHSCROLL,
-    GCLP_HBRBACKGROUND, GWLP_WNDPROC, GW_CHILD, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_KEYDOWN,
-    WM_PAINT, WM_SETFOCUS, WM_SETFONT, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
+    GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW, IsWindow, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, ES_AUTOHSCROLL, GWLP_WNDPROC, GW_CHILD,
+    SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+    WM_CONTEXTMENU, WM_CTLCOLOREDIT, WM_KEYDOWN, WM_PAINT, WM_SETFOCUS, WM_SETFONT, WM_SYSCOMMAND,
+    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 use super::text::Font;
-use super::{colorref, signal, surface, wide, SIGNAL_BAR_CLOSE, SIGNAL_BAR_ENTER};
+use super::{
+    colorref, guarded, settings, signal, surface, wide, SIGNAL_BAR_CLOSE, SIGNAL_BAR_ENTER,
+};
 use crate::layout::{dp, Rect};
 use crate::style;
 
@@ -48,6 +49,8 @@ pub struct Bar {
     edit: HWND,
     /// The window the person was using when the bar opened.
     before: HWND,
+    /// The system leaves it out of screen capture.
+    pub excluded: bool,
     /// The edit control draws with this font; it must outlive the window.
     _font: Option<Font>,
 }
@@ -55,7 +58,14 @@ pub struct Bar {
 impl Bar {
     /// Open the bar over `area` and give it the keyboard. `None` when the
     /// system will not make the windows; nothing is left behind in that case.
-    pub fn open(area: Rect, dpi: u32, instance: HINSTANCE, exclude: bool) -> Option<Bar> {
+    /// `made` hears before it is shown whether it is left out of capture.
+    pub fn open(
+        area: Rect,
+        dpi: u32,
+        instance: HINSTANCE,
+        exclude: bool,
+        made: &dyn Fn(bool),
+    ) -> Option<Bar> {
         // SAFETY: no arguments; the result may be null.
         let before = unsafe { GetForegroundWindow() };
         let class = wide(crate::BAR_CLASS);
@@ -83,11 +93,10 @@ impl Bar {
             hwnd,
             edit: HWND::default(),
             before,
+            excluded: exclude && surface::exclude_from_capture(hwnd),
             _font: None,
         };
-        if exclude {
-            surface::exclude_from_capture(hwnd);
-        }
+        made(bar.excluded);
         let corners = DWMWCP_ROUNDSMALL;
         // SAFETY: the attribute is a 4-byte value read during the call. Before
         // Windows 11 the call fails and the bar keeps square corners.
@@ -100,10 +109,10 @@ impl Bar {
             )
         };
 
-        let font = Font::ui(dpi, style::BAR_FONT);
+        let font = Font::ui(dpi, style::BAR_TEXT);
         let line = font
             .as_ref()
-            .map_or(dp(style::BAR_FONT * 1.4, dpi), Font::line_height);
+            .map_or(dp(style::BAR_TEXT.size * 1.4, dpi), Font::line_height);
         let pad = dp(style::BAR_PAD, dpi);
         let edit_class = wide("EDIT");
         // SAFETY: the class name is NUL-terminated and outlives the call; the
@@ -194,6 +203,10 @@ pub(super) extern "system" fn bar_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    guarded(msg, || on_bar(hwnd, msg, wparam, lparam))
+}
+
+fn on_bar(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
             signal(SIGNAL_BAR_CLOSE);
@@ -203,6 +216,8 @@ pub(super) extern "system" fn bar_proc(
             signal(SIGNAL_BAR_CLOSE);
             LRESULT(0)
         }
+        // These move, hide and close windows, and open menus.
+        WM_SYSCOMMAND => LRESULT(0),
         WM_SETFOCUS => {
             // SAFETY: plain calls on our own window and its child.
             unsafe {
@@ -214,15 +229,18 @@ pub(super) extern "system" fn bar_proc(
         }
         WM_CTLCOLOREDIT => {
             let dc = HDC(wparam.0 as *mut c_void);
+            let palette = settings::palette();
             // SAFETY: for this message the system passes the edit control's
-            // DC in wparam; the brush returned is the class's own.
+            // DC in wparam; the brush returned belongs to the system.
             unsafe {
-                SetTextColor(dc, colorref(style::PILL_TEXT));
-                SetBkColor(dc, colorref(style::BAR_BODY));
-                LRESULT(GetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND) as isize)
+                SetTextColor(dc, colorref(palette.text));
+                SetBkColor(dc, colorref(palette.bar_body));
+                SetDCBrushColor(dc, colorref(palette.bar_body));
+                LRESULT(GetStockObject(DC_BRUSH).0 as isize)
             }
         }
         WM_PAINT => {
+            let palette = settings::palette();
             let mut paint = PAINTSTRUCT::default();
             let mut client = RECT::default();
             // SAFETY: `paint` and `client` are valid for the calls to fill;
@@ -230,8 +248,11 @@ pub(super) extern "system" fn bar_proc(
             unsafe {
                 let dc = BeginPaint(hwnd, &mut paint);
                 if !dc.is_invalid() && GetClientRect(hwnd, &mut client).is_ok() {
-                    SetDCBrushColor(dc, colorref(style::BAR_EDGE));
-                    FrameRect(dc, &client, HBRUSH(GetStockObject(DC_BRUSH).0));
+                    let brush = HBRUSH(GetStockObject(DC_BRUSH).0);
+                    SetDCBrushColor(dc, colorref(palette.bar_body));
+                    FillRect(dc, &client, brush);
+                    SetDCBrushColor(dc, colorref(palette.bar_edge));
+                    FrameRect(dc, &client, brush);
                 }
                 let _ = EndPaint(hwnd, &paint);
             }
@@ -243,7 +264,16 @@ pub(super) extern "system" fn bar_proc(
 }
 
 /// Wraps the edit control: Enter sends the line, Escape closes the bar.
-extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+pub(super) extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    guarded(msg, || on_edit(hwnd, msg, wparam, lparam))
+}
+
+fn on_edit(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
             signal(SIGNAL_BAR_ENTER);

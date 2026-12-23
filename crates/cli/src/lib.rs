@@ -4,12 +4,13 @@
 //! Every other command is a short-lived client of it over a per-user named
 //! pipe. With the hidden `--fake` flag the host serves a fake desktop.
 //!
-//! The commands and the skill are the way in for an agent. The cargo feature
-//! `mcp`, which is off by default, adds a second door: `deskhawk mcp`, a
-//! proxy between an MCP client on stdin and stdout and the host (`--fake
-//! mcp` serves the fake desktop in-process). In that mode stdout carries
-//! JSON-RPC lines and nothing else. A build without the feature has no MCP
-//! in it: no such command, no tool list, no instructions.
+//! The commands and the skill are the main way in for an agent. The cargo
+//! feature `mcp`, which is on by default, adds a second door for apps that
+//! cannot run commands: `deskhawk mcp`, a proxy between an MCP client on
+//! stdin and stdout and the host (`--fake mcp` serves the fake desktop
+//! in-process). In that mode stdout carries JSON-RPC lines and nothing else.
+//! A build without the feature has no MCP in it: no such command, no tool
+//! list, no instructions.
 
 // The tool replies, and with the `mcp` feature the tool schemas, are large
 // `json!` literals.
@@ -30,11 +31,15 @@ mod format;
 #[cfg(any(windows, unix))]
 mod host;
 mod limit;
+mod marks;
+mod names;
 #[cfg(windows)]
 mod pipe;
 #[cfg(unix)]
 #[path = "pipe_unix.rs"]
 mod pipe;
+mod presence;
+mod question;
 pub mod remote;
 mod server;
 mod shorthand;
@@ -107,15 +112,20 @@ Usage:
   deskhawk clipboard
       Print the text on the clipboard, one time, after the person at the PC
       answers Yes in a box. The box closes after 30 seconds; that is a No.
-  deskhawk serve [--idle-exit-s N] [--shutdown]
+  deskhawk serve [--idle-exit-s N] [--presence on|off|record]
+                 [--pace fast|follow|slow] [--shutdown]
       Run the engine host. The other commands start it when it is not running.
       --shutdown ends a running host instead; it does not undo a stop.
+      --presence shows the person what agents do, on screen (Windows only):
+      on (the default), off, or record, which screen recordings show too.
+      With --pace follow or slow a step that has a place on screen waits,
+      for a bounded time, until the pointer is there.
   deskhawk skill [--install claude|codex [--prefer | --no-prefer]] [--dir PATH] [--force]
       Print the skill file that teaches an agent these commands, or install it.
       --prefer also adds, if you want it, one line to the agent's own
       instructions file (~/.claude/CLAUDE.md or ~/.codex/AGENTS.md) that tells
       it to use the skill for desktop apps; --no-prefer takes it out again.
-  deskhawk bench [--runs N] [--fixture PATH] [--sizes]
+  deskhawk bench [--runs N] [--fixture PATH] [--sizes] [--json]
       Measure calls through the engine host on this PC. Prints numbers only,
       never a title or other text from the screen. With --fixture it starts
       that copy of deskhawk-fixture, presses its Add button N times and
@@ -151,16 +161,21 @@ Environment:
                           pipe or socket name; a host of its own for tests.
   DESKHAWK_NO_AUTOSTART  Set to 1 and no command starts the host by itself.
   DESKHAWK_IDLE_EXIT_S   Default for serve --idle-exit-s (otherwise 600; 0 is never).
+  DESKHAWK_PRESENCE      Default for serve --presence (otherwise on). Read once, when
+                          a command starts the host.
+  DESKHAWK_PACE          Default for serve --pace (otherwise fast). Read then too.
   DESKHAWK_DEBUG         Set it to get method names and timings on stderr.
 ";
 
 /// What the help adds in a build that has the MCP door.
 #[cfg(feature = "mcp")]
 const HELP_MCP: &str = "
-This build also has the MCP door:
+For an app that speaks MCP and cannot run commands:
   deskhawk mcp
       Serve the Model Context Protocol on stdin and stdout, through the host.
-      Tool results carry the text only; set DESKHAWK_MCP_STRUCTURED to 1 and
+      The app starts it; its tools do what the commands above do, and nothing
+      in it resumes after a stop. An agent that can run commands needs only
+      the commands and pays less for them. Tool results carry the text only; set DESKHAWK_MCP_STRUCTURED to 1 and
       they also carry structuredContent. bench --sizes also prints the sizes
       of the tool list and of the server instructions.
 ";
@@ -279,6 +294,15 @@ pub(crate) fn print(text: &str) {
     let _ = out.flush();
 }
 
+/// The name a caller may give itself: 1 to 64 letters, digits, dots, dashes
+/// or underscores.
+pub(crate) fn is_client_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
 /// The options every command shares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Common {
@@ -330,11 +354,7 @@ impl Common {
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "cli".to_string()),
         };
-        let ok = (1..=64).contains(&name.len())
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-        if ok {
+        if is_client_name(&name) {
             Ok(name)
         } else {
             Err(usage(
@@ -716,8 +736,9 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
                 // The app limit holds here too, read from the same folder.
                 let store = Arc::new(limit::LimitStore::new(state::dir(true), None));
                 let limited = Arc::new(limit::Limited::new(desktop, store, false));
-                let session =
-                    tools::Session::new(limited.clone(), audit, epoch).with_limit(limited);
+                let session = tools::Session::new(limited.clone(), audit, epoch)
+                    .with_limit(limited)
+                    .with_state_dir(state::dir(true));
                 return Ok(server::run(session, mcp_structured()));
             }
             hosted(&command, rest, common)

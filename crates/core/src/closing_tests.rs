@@ -487,7 +487,7 @@ fn it_is_told_by_a_shortcut_or_an_id_too() {
     ] {
         assert!(refusal(name, shortcut, "", &own).is_none(), "{name}");
     }
-    for id in ["performClose:", "terminate:", "Item 61536"] {
+    for id in ["performClose:", "terminate:", "61536", "Item 61536"] {
         assert!(refusal("Weg damit", "", id, &own).is_some(), "{id}");
     }
 }

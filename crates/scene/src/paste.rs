@@ -104,7 +104,9 @@ pub struct Pace {
     pub look: Duration,
     /// A field that changed and then stays as it is for this long has taken
     /// what it takes, but not before `blind` is over: it may have changed for
-    /// another reason.
+    /// another reason. One that shows the text keeps it on the clipboard for
+    /// this long too, not counting the time in which its app is busy or gives
+    /// no answer.
     pub settled: Duration,
     /// How long the text stays when the field does not tell.
     pub blind: Duration,
@@ -234,7 +236,7 @@ pub fn paste(text: &str, clipboard: &dyn Clipboard, app: &dyn App, pace: &Pace) 
     let back = kept.give_back();
     match done {
         Ok(seen) => Ok(Pasted {
-            shown: matches!(seen, Seen::Shown),
+            shown: matches!(seen, Seen::Shown | Seen::ShownBusy),
             detail: joined(&seen.says(), &about_the_old(back)),
         }),
         Err(e) => {
@@ -291,8 +293,17 @@ fn joined(said: &str, about_the_old: &str) -> String {
 enum Seen {
     /// It shows the text.
     Shown,
+    /// It shows the text, but its app was busy or silent until the end, so
+    /// that nothing says whether the app has come to the keys.
+    ShownBusy,
     /// It changed to something else.
     Other,
+    /// It changed to something else, and its app was busy or silent.
+    OtherBusy,
+    /// It showed the text for a moment, and then not any more.
+    Gone,
+    /// It changed and went back to what it was, without showing the text.
+    Back,
     /// It is as it was.
     Same,
     /// Its text could not be read before or after the keys.
@@ -309,6 +320,10 @@ impl Seen {
                 return "the field changed, but it does not show the text one time more than before"
                     .into()
             }
+            Seen::ShownBusy => "the field showed the text, but its app was busy",
+            Seen::OtherBusy => "the field changed, but not to show the text, and its app was busy",
+            Seen::Gone => "the field showed the text for a moment and does not any more",
+            Seen::Back => "the field changed and is again as it was before",
             Seen::Same => "the field was read and has not changed",
             Seen::Unread => "the field cannot be read, so nothing says whether the text arrived",
             Seen::Busy => "the app was too busy to come to the keys",
@@ -323,6 +338,10 @@ impl Seen {
         let said = match self {
             Seen::Shown => return "the field shows the text all the same".into(),
             Seen::Other => return self.says(),
+            Seen::ShownBusy => "the field showed the text",
+            Seen::OtherBusy => "the field changed",
+            Seen::Gone => "the field showed the text briefly",
+            Seen::Back => "the field changed and went back",
             Seen::Same => "the field has not changed",
             Seen::Unread => "the field cannot be read",
             Seen::Busy => "the app is busy",
@@ -333,41 +352,99 @@ impl Seen {
 
 /// Leave the text on the clipboard until the field shows it, or for as long
 /// as the app may need to read it. Neither a stop nor the person ends this:
-/// the keys are with the app already.
+/// the keys are with the app already, and one that comes to them later would
+/// paste the old content.
+///
+/// A field that changes by itself, such as a terminal, can show the text
+/// before the app has come to the keys. So the text stays for a moment longer,
+/// not counting the time in which the app is busy, and every read that is
+/// answered has to show it.
+///
+/// With a long text the answer can be late every other time. So a read that is
+/// not answered in time does not say that the text is gone, and what the
+/// answered ones saw comes first at the end. But its time does not count as
+/// time in which the text was shown, a field that changed has to rest anew
+/// after it, and like a busy app it leaves open whether the keys were taken:
+/// the outcome then warns of the old content, until the app has been free for
+/// a moment again. One case has no warning: the text has been shown for its
+/// full time, added up from the moments in which the app was free, although
+/// the app was busy now and then in between.
 fn watch(text: &str, before: Option<&str>, sent: bool, app: &dyn App, pace: &Pace) -> Seen {
     let begun = Instant::now();
     let mut last: Option<String> = None;
     let mut since = begun;
+    let mut looked = begun;
+    // What the last read that was answered says.
+    let (mut shows_it, mut differs) = (false, false);
+    // What any of them said.
+    let (mut showed_it, mut changed) = (false, false);
+    // For how long the field has shown the text, its app answering and not
+    // being busy.
+    let mut shown = Duration::ZERO;
+    // For how long the app has been like that without a break, and whether it
+    // was not and has not been for long enough since.
+    let (mut free, mut held_up) = (Duration::ZERO, false);
     loop {
         std::thread::sleep(pace.look);
         let now = app.text();
-        if let (Some(before), Some(now)) = (before, &now) {
-            if shows(before, now, text) {
-                return Seen::Shown;
-            }
-        }
+        let says_busy = app.busy();
+        let passed = looked.elapsed();
+        looked += passed;
         if now != last {
             since = Instant::now();
             last = now;
         }
-        let changed = matches!((before, &last), (Some(before), Some(now)) if before != now);
-        if changed && since.elapsed() >= pace.settled && begun.elapsed() >= pace.blind {
-            return Seen::Other;
+        let showed_before = shows_it;
+        let answered = before.zip(last.as_deref());
+        if let Some((before, now)) = answered {
+            (shows_it, differs) = (shows(before, now, text), before != now);
+            showed_it |= shows_it;
+            changed |= differs;
+        }
+        if !shows_it {
+            shown = Duration::ZERO;
+        } else if showed_before && !says_busy && answered.is_some() {
+            shown += passed;
+        }
+        if says_busy || answered.is_none() {
+            (free, held_up) = (Duration::ZERO, true);
+        } else {
+            free += passed;
+            held_up &= free < pace.settled;
+        }
+        let other = if held_up {
+            Seen::OtherBusy
+        } else {
+            Seen::Other
+        };
+        if answered.is_some() {
+            if shows_it && shown >= pace.settled {
+                return Seen::Shown;
+            }
+            let rests = since.elapsed() >= pace.settled && begun.elapsed() >= pace.blind;
+            if !shows_it && differs && rests {
+                return if showed_it { Seen::Gone } else { other };
+            }
         }
         // A field that answered before and does not now has a busy app, and
         // one that shows no change may only be slow.
-        let busy = app.busy() || (before.is_some() && last.is_none());
+        let busy = says_busy || (before.is_some() && last.is_none());
         let most = if sent && (busy || before.is_some()) {
             pace.most
         } else {
             pace.blind
         };
         if begun.elapsed() >= most {
-            return match (before, &last) {
+            return match answered {
+                _ if shows_it && held_up => Seen::ShownBusy,
+                _ if shows_it => Seen::Shown,
+                _ if showed_it => Seen::Gone,
+                _ if says_busy => Seen::Busy,
+                _ if differs => other,
+                _ if changed => Seen::Back,
                 _ if busy => Seen::Busy,
-                (Some(_), Some(_)) if changed => Seen::Other,
-                (Some(_), Some(_)) => Seen::Same,
-                _ => Seen::Unread,
+                Some(_) => Seen::Same,
+                None => Seen::Unread,
             };
         }
     }
@@ -509,6 +586,8 @@ mod tests {
     use super::*;
 
     const OLD: &str = "what the person copied";
+    const SHOWN_BUSY: &str = "the field showed the text, but its app was busy";
+    const OTHER_BUSY: &str = "the field changed, but not to show the text, and its app was busy";
 
     /// Short waits, so that no test takes long. `focus` and `most` leave time
     /// for a slow machine.
@@ -518,6 +597,12 @@ mod tests {
         settled: Duration::from_millis(15),
         blind: Duration::from_millis(30),
         most: Duration::from_secs(2),
+    };
+
+    /// The same for a field that never settles.
+    const BRIEF: Pace = Pace {
+        most: Duration::from_millis(200),
+        ..QUICK
     };
 
     /// An app whose field takes what is on the clipboard `after` that many
@@ -537,6 +622,13 @@ mod tests {
         busy: Cell<bool>,
         /// What the field makes of a text.
         takes: fn(&str) -> String,
+        /// At the look with this number the field shows this, for a reason of
+        /// its own.
+        by_itself: Vec<(usize, &'static str)>,
+        /// The looks that get no answer.
+        silent: fn(usize) -> bool,
+        /// The looks at which the app says that it is busy.
+        busy_at: fn(usize) -> bool,
         /// Called at every question, with what is asked.
         meanwhile: Box<dyn Fn(&'static str) + 'a>,
     }
@@ -554,6 +646,9 @@ mod tests {
                 press_error: None,
                 busy: Cell::new(false),
                 takes: str::to_string,
+                by_itself: Vec::new(),
+                silent: |_| false,
+                busy_at: |_| false,
                 meanwhile: Box::new(|_| {}),
             }
         }
@@ -576,7 +671,11 @@ mod tests {
         }
 
         fn paste(&self) -> Result<Pasted> {
-            paste("a\nnew text", self.clipboard, self, &QUICK)
+            self.paste_at(&QUICK)
+        }
+
+        fn paste_at(&self, pace: &Pace) -> Result<Pasted> {
+            paste("a\nnew text", self.clipboard, self, pace)
         }
     }
 
@@ -622,18 +721,25 @@ mod tests {
             self.note("text");
             if self.pressed() {
                 self.looks.set(self.looks.get() + 1);
+                let now = |(at, _): &&(usize, &str)| *at == self.looks.get();
+                if let Some((_, shows)) = self.by_itself.iter().find(now) {
+                    *self.field.borrow_mut() = Some(shows.to_string());
+                }
                 if self.looks.get() == self.after {
                     let taken = (self.takes)(&self.clipboard.now().text);
                     if let Some(field) = self.field.borrow_mut().as_mut() {
                         field.push_str(&taken);
                     }
                 }
+                if (self.silent)(self.looks.get()) {
+                    return None;
+                }
             }
             self.field.borrow().clone()
         }
 
         fn busy(&self) -> bool {
-            self.busy.get()
+            self.busy.get() || (self.busy_at)(self.looks.get())
         }
     }
 
@@ -654,6 +760,280 @@ mod tests {
             Some("Dear all, a\nnew text"),
             "the app came to the keys while our text was there"
         );
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    /// A terminal or a log can write the very text before the app has come to
+    /// the paste keys.
+    #[test]
+    fn a_field_that_shows_the_text_by_itself_does_not_get_the_old_content() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        app.by_itself = vec![(1, "$ a\nnew text\n")];
+        app.after = 4;
+        let pace = Pace {
+            settled: Duration::from_millis(500),
+            ..QUICK
+        };
+        let done = app.paste_at(&pace).unwrap();
+        // An app that has not come to the keys by now does so at last.
+        while app.looks.get() < app.after {
+            app.text();
+        }
+        assert_eq!(
+            app.field.borrow().as_deref(),
+            Some("$ a\nnew text\na\nnew text")
+        );
+        assert_eq!((done.shown, done.detail.as_str()), (true, ""));
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    #[test]
+    fn a_text_that_is_gone_from_the_field_again_has_not_arrived() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        app.by_itself = vec![(1, "$ a\nnew text"), (2, "$ ")];
+        app.after = usize::MAX;
+        let done = app.paste_at(&BRIEF).unwrap();
+        assert!(!done.shown);
+        let says = "the field showed the text for a moment and does not any more";
+        assert_eq!(done.detail, format!("{says}; {LATE}"));
+        assert_eq!(clipboard.now(), plain(OLD));
+
+        // The same when it shows something else after that.
+        app.looks.set(0);
+        app.log.borrow_mut().clear();
+        app.by_itself = vec![(1, "$ a\nnew text"), (2, "$ A\nNEW TEXT")];
+        let done = app.paste().unwrap();
+        assert_eq!(done.detail, format!("{says}; {LATE}"));
+        // And when some keys were not taken.
+        app.looks.set(0);
+        app.log.borrow_mut().clear();
+        app.press_error = Some(Error::os("the keys were not taken"));
+        let e = app.paste().unwrap_err();
+        let says = "; the field showed the text briefly; if some keys went out";
+        assert!(e.message.contains(says), "{}", e.message);
+    }
+
+    #[test]
+    fn a_field_that_changed_and_went_back_is_not_called_unchanged() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        app.by_itself = vec![(1, "$ something else"), (2, "$ ")];
+        app.after = usize::MAX;
+        let done = app.paste_at(&BRIEF).unwrap();
+        assert!(!done.shown);
+        let says = "the field changed and is again as it was before";
+        assert_eq!(done.detail, format!("{says}; {LATE}"));
+        assert_eq!(clipboard.now(), plain(OLD));
+    }
+
+    /// A long text can take longer to read than one look waits.
+    #[test]
+    fn a_look_without_an_answer_does_not_say_that_the_text_is_gone() {
+        for silent in [|n| n % 2 == 0, |n| n % 2 == 1] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some(""));
+            app.silent = silent;
+            let begun = Instant::now();
+            let done = app.paste().unwrap();
+            assert_eq!((done.shown, done.detail.as_str()), (true, ""));
+            assert!(begun.elapsed() < QUICK.most, "it settles all the same");
+        }
+        // It shows the text, and then answers no more until the time is over:
+        // it may have come to the keys or not.
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.silent = |n| n > 2;
+        let begun = Instant::now();
+        let done = app.paste_at(&BRIEF).unwrap();
+        assert!(done.shown);
+        assert_eq!(done.detail, format!("{SHOWN_BUSY}; {LATE}"));
+        assert!(
+            begun.elapsed() >= BRIEF.most,
+            "only an answer ends it sooner"
+        );
+    }
+
+    /// Whichever look is the last one, what the answered ones saw is told.
+    #[test]
+    fn a_last_look_without_an_answer_does_not_decide_what_is_told() {
+        let told = |app: &Editor| {
+            let done = app.paste_at(&BRIEF).unwrap();
+            assert!(!done.shown);
+            assert_eq!(app.clipboard.now(), plain(OLD));
+            done.detail
+        };
+        let other = format!("{OTHER_BUSY}; {LATE}");
+        // It takes the text in a changed form and answers every second look.
+        for silent in [|n| n % 2 == 0, |n| n % 2 == 1] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some("$ "));
+            app.takes = |text| text.to_uppercase();
+            app.silent = silent;
+            assert_eq!(told(&app), other);
+        }
+        let back = "the field changed and is again as it was before";
+        let gone = "the field showed the text for a moment and does not any more";
+        // It answers no more after these.
+        for (by_itself, says) in [
+            (vec![(1, "$ else")], other),
+            (vec![(1, "$ else"), (2, "$ ")], format!("{back}; {LATE}")),
+            (
+                vec![(1, "$ a\nnew text"), (2, "$ ")],
+                format!("{gone}; {LATE}"),
+            ),
+        ] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some("$ "));
+            app.by_itself = by_itself;
+            app.after = usize::MAX;
+            app.silent = |n| n > 2;
+            assert_eq!(told(&app), says);
+        }
+        // One that never changed was too busy, and so was one that says so
+        // itself, whatever else its field did.
+        for by_itself in [vec![], vec![(1, "$ else")]] {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some("$ "));
+            app.busy.set(!by_itself.is_empty());
+            app.by_itself = by_itself;
+            app.after = usize::MAX;
+            app.silent = |n| n > 2;
+            let says = told(&app);
+            assert!(says.starts_with("the app was too busy"), "{says}");
+        }
+    }
+
+    /// The field shows the text by itself, and then its app stalls.
+    #[test]
+    fn a_text_does_not_settle_while_nothing_is_answered() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        app.by_itself = vec![(1, "$ a\nnew text\n")];
+        app.silent = |n| (2..=25).contains(&n);
+        app.after = 28;
+        let pace = Pace {
+            look: Duration::from_millis(10),
+            settled: Duration::from_millis(200),
+            most: Duration::from_secs(5),
+            ..QUICK
+        };
+        let done = app.paste_at(&pace).unwrap();
+        assert_eq!((done.shown, done.detail.as_str()), (true, ""));
+        assert!(app.looks.get() >= app.after, "it ended before the keys");
+        assert_eq!(
+            app.field.borrow().as_deref(),
+            Some("$ a\nnew text\na\nnew text")
+        );
+    }
+
+    #[test]
+    fn a_text_that_comes_back_settles_anew() {
+        let clipboard = Pretend::with(plain(OLD));
+        let (reads, back) = (Cell::new(0), Cell::new(None));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        let text = "$ a\nnew text";
+        app.by_itself = vec![(1, text), (11, "$ "), (12, text)];
+        app.after = usize::MAX;
+        app.meanwhile = Box::new(|what| {
+            if what == "text" {
+                reads.set(reads.get() + 1);
+                // One read came before the keys.
+                if reads.get() == 13 {
+                    back.set(Some(Instant::now()));
+                }
+            }
+        });
+        let pace = Pace {
+            look: Duration::from_millis(10),
+            settled: Duration::from_millis(600),
+            ..QUICK
+        };
+        assert!(app.paste_at(&pace).unwrap().shown);
+        assert!(back.get().unwrap().elapsed() >= pace.settled);
+    }
+
+    /// An app that says it is busy has not come to the keys, whatever its
+    /// field shows.
+    #[test]
+    fn a_text_settles_only_while_the_app_is_not_busy() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        app.by_itself = vec![(1, "$ a\nnew text\n")];
+        app.busy_at = |n| n < 60;
+        app.after = 60;
+        let begun = Instant::now();
+        assert!(app.paste().unwrap().shown);
+        assert!(begun.elapsed() < QUICK.most);
+        assert_eq!(
+            app.field.borrow().as_deref(),
+            Some("$ a\nnew text\na\nnew text")
+        );
+        // One that is busy all the time is waited for no longer than others,
+        // and may paste the old content after that.
+        let mut app = Editor::new(&clipboard, Some(""));
+        app.busy.set(true);
+        let begun = Instant::now();
+        let done = app.paste_at(&BRIEF).unwrap();
+        assert!(done.shown);
+        assert_eq!(done.detail, format!("{SHOWN_BUSY}; {LATE}"));
+        assert!(begun.elapsed() >= BRIEF.most);
+        assert_eq!(clipboard.now(), plain(OLD));
+        // The same when some keys were not taken.
+        app.looks.set(0);
+        app.log.borrow_mut().clear();
+        app.field = RefCell::new(Some(String::new()));
+        app.press_error = Some(Error::os("the keys were not taken"));
+        let e = app.paste_at(&BRIEF).unwrap_err();
+        let says = "; the field showed the text; if some keys went out";
+        assert!(e.message.contains(says), "{}", e.message);
+    }
+
+    /// The field changes for a reason of its own while its app is busy.
+    #[test]
+    fn a_changed_field_of_a_busy_app_ends_as_soon_and_with_the_warning() {
+        let clipboard = Pretend::with(plain(OLD));
+        let mut app = Editor::new(&clipboard, Some("$ "));
+        app.by_itself = vec![(1, "$ log line")];
+        app.after = usize::MAX;
+        app.busy.set(true);
+        let begun = Instant::now();
+        let done = app.paste().unwrap();
+        assert!(!done.shown);
+        assert_eq!(done.detail, format!("{OTHER_BUSY}; {LATE}"));
+        assert!(begun.elapsed() < QUICK.most);
+
+        // One that was busy only at first has been free for long enough.
+        app.looks.set(0);
+        app.log.borrow_mut().clear();
+        app.field = RefCell::new(Some("$ ".into()));
+        app.busy.set(false);
+        app.busy_at = |n| n < 3;
+        let pace = Pace {
+            blind: Duration::from_millis(300),
+            ..QUICK
+        };
+        let done = app.paste_at(&pace).unwrap();
+        assert!(!done.detail.contains(LATE), "{}", done.detail);
+        assert!(done
+            .detail
+            .starts_with("the field changed, but it does not"));
+    }
+
+    #[test]
+    fn a_text_that_arrives_at_the_very_end_counts_and_takes_no_longer() {
+        let clipboard = Pretend::with(plain(OLD));
+        let app = Editor::new(&clipboard, Some(""));
+        let pace = Pace {
+            settled: Duration::from_secs(20),
+            most: Duration::from_millis(200),
+            ..QUICK
+        };
+        let begun = Instant::now();
+        let done = app.paste_at(&pace).unwrap();
+        assert_eq!((done.shown, done.detail.as_str()), (true, ""));
+        assert!(begun.elapsed() < pace.settled);
         assert_eq!(clipboard.now(), plain(OLD));
     }
 
@@ -991,7 +1371,11 @@ mod tests {
     fn whatever_a_paste_says_fits_the_line_of_its_step() {
         let ends = [
             Seen::Shown,
+            Seen::ShownBusy,
             Seen::Other,
+            Seen::OtherBusy,
+            Seen::Gone,
+            Seen::Back,
             Seen::Same,
             Seen::Unread,
             Seen::Busy,

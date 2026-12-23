@@ -361,7 +361,8 @@ impl HookCtx {
                 let root = winlist::root_of(hwnd);
                 let id = if root != 0 { root } else { id };
                 let hwnd = winlist::hwnd_of(id);
-                if self.last_foreground == id {
+                // Every other change is told of listed windows only.
+                if self.last_foreground == id || winlist::is_own_window(id) {
                     return;
                 }
                 self.last_foreground = id;

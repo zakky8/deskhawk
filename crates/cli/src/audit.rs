@@ -1,10 +1,12 @@
 //! The audit log: one JSON line per `act` step, in one file per UTC day.
 //!
-//! A line holds the time, the step echo the backend marked safe to log, the
-//! effect, the route, the error code and the duration. Nothing else from the
+//! A line holds the time, the name the caller gave itself, the step echo the
+//! backend marked safe to log, the effect, the route, the error code and the
+//! duration. Nothing else from the
 //! screen is written: no reasons, no changes, no titles. Every change of the
 //! app limit, and every question about one with its answer, is a line too,
-//! and so is every question about reading the clipboard, without the text.
+//! and so is every start of an engine host, and every question about reading
+//! the clipboard, without the text.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -60,27 +62,28 @@ impl Audit {
         self.dir.as_deref()
     }
 
-    /// Append one line per step. Never fails the caller.
-    pub fn record(&mut self, results: &[StepResult]) {
-        self.record_at(SystemTime::now(), results);
+    /// Append one line per step of a call by `client`. Never fails the
+    /// caller.
+    pub fn record(&mut self, client: &str, results: &[StepResult]) {
+        self.record_at(SystemTime::now(), client, results);
     }
 
-    fn record_at(&mut self, now: SystemTime, results: &[StepResult]) {
+    fn record_at(&mut self, now: SystemTime, client: &str, results: &[StepResult]) {
         if results.is_empty() {
             return;
         }
         let stamp = Utc::from(now);
         let mut text = String::new();
         for r in results {
-            text.push_str(&line(&stamp, r));
+            text.push_str(&line(&stamp, client, r));
             text.push('\n');
         }
         self.append(&stamp, &text);
     }
 
-    /// Append one line about the app limit or a question: the time, then
-    /// `fields`, which name apps and never a window's title or a copied text.
-    /// Never fails the caller.
+    /// Append one line about the app limit, a question or the host: the time,
+    /// then `fields`, which name apps and never a window's title or a copied
+    /// text. Never fails the caller.
     pub fn note(&mut self, fields: Value) {
         let stamp = Utc::now();
         let mut line = serde_json::Map::new();
@@ -128,7 +131,16 @@ pub fn resolve_dir(
     }
 }
 
-fn line(stamp: &Utc, r: &StepResult) -> String {
+/// A caller's name as a line of the log has it: null when it gave none.
+pub fn client_json(client: &str) -> Value {
+    if client.is_empty() {
+        Value::Null
+    } else {
+        json!(client)
+    }
+}
+
+fn line(stamp: &Utc, client: &str, r: &StepResult) -> String {
     let ms = if r.ms.is_finite() {
         (r.ms * 10.0).round() / 10.0
     } else {
@@ -136,6 +148,7 @@ fn line(stamp: &Utc, r: &StepResult) -> String {
     };
     json!({
         "t": stamp.iso(),
+        "client": client_json(client),
         "i": r.index,
         "step": r.step,
         "effect": effect_word(r.effect),
@@ -307,6 +320,7 @@ mod tests {
         let when = UNIX_EPOCH + Duration::from_millis((20_805 * 86_400 + 3_661) * 1000 + 7);
         audit.record_at(
             when,
+            "claude",
             &[
                 result(0, "click e32", Effect::Confirmed, None),
                 result(
@@ -317,7 +331,7 @@ mod tests {
                 ),
             ],
         );
-        audit.record_at(when, &[result(0, "invoke e1", Effect::NoChange, None)]);
+        audit.record_at(when, "", &[result(0, "invoke e1", Effect::NoChange, None)]);
         let text = fs::read_to_string(dir.join("2026-12-18.jsonl")).unwrap();
         let lines: Vec<Value> = text
             .lines()
@@ -327,7 +341,7 @@ mod tests {
         assert_eq!(
             lines[0],
             serde_json::json!({
-                "t": "2026-12-18T01:01:01.007Z", "i": 0, "step": "click e32",
+                "t": "2026-12-18T01:01:01.007Z", "client": "claude", "i": 0, "step": "click e32",
                 "effect": "confirmed", "route": "pattern", "error": null, "ms": 34.3
             })
         );
@@ -335,6 +349,7 @@ mod tests {
         assert_eq!(lines[1]["effect"], "failed");
         assert_eq!(lines[1]["error"], "stale_ref");
         assert_eq!(lines[2]["step"], "invoke e1");
+        assert_eq!(lines[2]["client"], Value::Null, "a caller without a name");
         // The reason is not logged: it may quote the screen.
         assert!(!text.contains("reason"));
         let _ = fs::remove_dir_all(&dir);
@@ -343,7 +358,7 @@ mod tests {
     #[test]
     fn off_writes_nothing_and_a_bad_folder_never_fails_the_call() {
         let mut off = Audit::off();
-        off.record(&[result(0, "click e1", Effect::Confirmed, None)]);
+        off.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
         assert!(off.dir().is_none());
 
         // A file where the folder should be: the write fails, the call does not.
@@ -352,8 +367,8 @@ mod tests {
         let blocker = base.join("not-a-folder");
         fs::write(&blocker, b"x").unwrap();
         let mut audit = Audit::at(&blocker);
-        audit.record(&[result(0, "click e1", Effect::Confirmed, None)]);
-        audit.record(&[result(0, "click e1", Effect::Confirmed, None)]);
+        audit.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
+        audit.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
         assert!(audit.reported);
         let _ = fs::remove_dir_all(&base);
     }

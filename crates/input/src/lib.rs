@@ -75,8 +75,22 @@ pub fn ensure_dpi_aware() {
     send::ensure_dpi_aware();
 }
 
-/// `Refused` while a mouse button is down: before DeskHawk presses one it is
-/// the person's, even when they hold it still.
+/// `Invalid` when the point is on no monitor, as every function here that is
+/// given such a point says. Nothing is moved.
+pub fn on_screen(x: i32, y: i32) -> Result<()> {
+    #[cfg(windows)]
+    return send::absolute(x, y).map(|_| ());
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y);
+        unsupported("on_screen")
+    }
+}
+
+/// `Refused` while a mouse button is down, with the words that every function
+/// here uses that moves the pointer or presses a button: before DeskHawk
+/// presses one it is the person's, even when they hold it still. For a caller
+/// that acts on an app before it calls one of them.
 pub fn no_button_down() -> Result<()> {
     #[cfg(windows)]
     return send::no_button_down();
@@ -119,6 +133,28 @@ pub fn click_with(x: i32, y: i32, button: MouseButton, count: u8, with: &[Key]) 
     {
         let _ = (x, y, button, count, with);
         unsupported("click_with")
+    }
+}
+
+/// [`click_with`], calling `goes_out` once, right before the first press is
+/// handed to the system and after every check made here. It is not called for
+/// a click that these checks end. It must return at once: the modifiers are
+/// down meanwhile. Should it panic, nothing is pressed and the modifiers come
+/// up.
+pub fn click_telling(
+    x: i32,
+    y: i32,
+    button: MouseButton,
+    count: u8,
+    with: &[Key],
+    goes_out: &dyn Fn(),
+) -> Result<()> {
+    #[cfg(windows)]
+    return send::click_telling(x, y, button, count, with, goes_out);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, button, count, with, goes_out);
+        unsupported("click_telling")
     }
 }
 

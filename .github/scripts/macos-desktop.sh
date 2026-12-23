@@ -41,6 +41,22 @@ press() { # press BUTTON: click it in the question box; prints clicked or none
     -e 'end repeat' -e 'end tell' -e 'return "none"' 2>/dev/null
 }
 press_soon() { for _ in $(seq 1 20); do [ "$(press "$1")" = "clicked" ] && return 0; sleep 1; done; return 1; }
+box_with() { # box_with TEXT: is a question box open that shows this text? Prints yes or no
+  osascript -e 'tell application "System Events"' \
+    -e 'repeat with p in (every process whose name is "osascript")' \
+    -e 'try' -e 'repeat with t in (every static text of window 1 of p)' \
+    -e "if (value of t as text) contains \"$1\" then return \"yes\"" -e 'end repeat' -e 'end try' \
+    -e 'end repeat' -e 'end tell' -e 'return "no"' 2>/dev/null
+}
+# A Yes is asked for twice, and each counts only when its box was open for a
+# second: wait for the box, then two seconds, then press.
+press_yes() {
+  for text in 'Choose Yes only' 'once more'; do
+    for _ in $(seq 1 20); do [ "$(box_with "$text")" = "yes" ] && break; sleep 1; done
+    sleep 2
+    press_soon Yes || return 1
+  done
+}
 
 open -a TextEdit
 sleep 6
@@ -62,7 +78,7 @@ open_top=$(top_colour look-open.txt); echo "with no limit the main colour is: $o
 echo "$open_top" | grep -qi white || { echo "test setup: the second app does not cover the calculator"; fail=1; }
 
 step limit Calculator | tee limit.txt
-grep -q '^limit: calculator' limit.txt || { echo "the limit was not set"; fail=1; }
+grep -q '^limit: "calculator"' limit.txt || { echo "the limit was not set"; fail=1; }
 step look window Calculator | tee look-alone.txt
 alone_top=$(top_colour look-alone.txt); echo "under the limit the main colour is: $alone_top"
 grep -q '^look ' look-alone.txt || { echo "look of the allowed window failed under the limit"; fail=1; }
@@ -84,8 +100,11 @@ refused question act key y
 if press_soon No; then
   wait $pid; code=$?; cat off1.txt; echo "[exit $code]"
   { [ $code -eq 1 ] && grep -q 'the limit is unchanged' off1.txt; } || { echo "No did not keep the limit"; fail=1; }
+  # After a No the question is not put again for 30 seconds.
+  refused 'not asked again yet' limit --off
+  sleep 31
   "$D" limit --off > off2.txt 2>&1 & pid=$!
-  if press_soon Yes; then
+  if press_yes; then
     wait $pid; code=$?; cat off2.txt; echo "[exit $code]"
     { [ $code -eq 0 ] && grep -q '^no limit' off2.txt; } || { echo "Yes did not remove the limit"; fail=1; }
   else
@@ -126,15 +145,16 @@ grep -q 'stop_key' st0.txt || { echo "the stop key is not active"; fail=1; }
 osascript -e 'tell application "System Events" to keystroke "x" using {control down, option down, shift down}'
 sleep 2
 step status | tee st1.txt
-grep -q 'stopped' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
+grep -q '^stopped:' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
 refused stopped act invoke "$seven"
 
 "$D" resume > r1.txt 2>&1 & pid=$!
 if press_soon No; then
   wait $pid; cat r1.txt
   grep -q 'still stopped' r1.txt || { echo "No did not keep the stop"; fail=1; }
+  sleep 31
   "$D" resume > r2.txt 2>&1 & pid=$!
-  if press_soon Yes; then
+  if press_yes; then
     wait $pid; cat r2.txt
     grep -q '^resumed' r2.txt || { echo "Yes did not lift the stop"; fail=1; }
     sleep 5
