@@ -608,7 +608,7 @@ impl Inner {
             .is_none_or(|(wi, ei)| self.windows[wi].elements[ei].password)
     }
 
-    /// The step as it is safe to log: text for a password field is a length.
+    /// The step as the reply has it: text for a password field is a length.
     fn echo(&self, step: &Step) -> String {
         let shown = |text: &str, hidden: bool| {
             if hidden {
@@ -1285,7 +1285,7 @@ impl FakeDesktop {
 
     /// Run one step in the order of a real engine: see whether anything speaks
     /// against it, tell the watcher, and ask all of it again, because the
-    /// watcher can take its time. Returns the step as it is safe to log too,
+    /// watcher can take its time. Returns the step as the reply has it too,
     /// by what its text went to in the end.
     fn attempt(&self, step: &Step, bounds: &dyn Bounds) -> (Outcome, String) {
         if let Step::Arrange { window, .. } | Step::Menu { window, .. } = step {

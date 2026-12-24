@@ -698,17 +698,67 @@ fn who_now() -> String {
     CLIENT.with_borrow(|client| who_of(client))
 }
 
+/// What a chord is made of.
+struct Chord {
+    /// The key caps, each once.
+    caps: Vec<String>,
+    /// Is one of them a key that types a character?
+    character: bool,
+    ctrl: bool,
+    alt: bool,
+    win: bool,
+    /// The keys besides those that are held.
+    keys: usize,
+}
+
 /// The key caps of a chord, or `None` for keys that may be part of a text: a
-/// character key by itself or with Shift, and any name that is not known. The
-/// names are those of `deskhawk_scene::keys`, which the engines press.
+/// character key by itself or with Shift, and any name that is not known.
 ///
 /// Ctrl and Alt together are AltGr on many keyboards, which types characters,
 /// so with a character key they show none either.
 fn caps(chord: &str) -> Option<String> {
+    let chord = read_chord(chord)?;
+    let command = chord.win || chord.ctrl != chord.alt;
+    // More than one key besides those held is no chord.
+    (chord.keys <= 1 && (!chord.character || command)).then(|| chord.caps.join("+"))
+}
+
+/// Is this chord written to the log as it is? `Err` has what stands there
+/// instead: `<1 key>` for one key that may be part of a text, by the rule of
+/// [`caps`], and the length for what is no chord, which may be a text that was
+/// meant for `type`.
+///
+/// The names of a Mac count on a Mac (`mac`), where Option alone types
+/// characters too.
+pub fn key_for_log(chord: &str, mac: bool) -> Result<(), String> {
+    let names = if mac {
+        let names = chord
+            .split('+')
+            .map(|name| match name.trim().to_ascii_lowercase().as_str() {
+                "option" | "opt" => "alt",
+                "command" => "cmd",
+                _ => name,
+            });
+        names.collect::<Vec<&str>>().join("+")
+    } else {
+        chord.to_string()
+    };
+    match read_chord(&names).filter(|read| read.keys <= 1) {
+        Some(read) if mac && read.character && read.alt && !read.win => Err("<1 key>".into()),
+        Some(_) if caps(&names).is_some() => Ok(()),
+        Some(_) => Err("<1 key>".into()),
+        None => Err(format!("<{} chars>", chord.chars().count())),
+    }
+}
+
+/// Take a chord apart, or `None` when it has a name that is not known. The
+/// names are those of `deskhawk_scene::keys`, which the engines press.
+fn read_chord(chord: &str) -> Option<Chord> {
     let chord = chord.trim().to_ascii_lowercase();
-    // The plus key is written `plus`, or as a `+` at the end.
+    // The plus key is written `plus`, or as a `+` alone or at the end.
     let names = match chord.strip_suffix("++") {
         Some(head) => format!("{head}+plus"),
+        None if chord == "+" => "plus".into(),
         None => chord,
     };
     let (mut ctrl, mut alt, mut win) = (false, false, false);
@@ -759,9 +809,14 @@ fn caps(chord: &str) -> Option<String> {
             shown.push(cap);
         }
     }
-    let command = win || ctrl != alt;
-    // More than one key besides those held is no chord.
-    (keys <= 1 && (!character || command)).then(|| shown.join("+"))
+    Some(Chord {
+        caps: shown,
+        character,
+        ctrl,
+        alt,
+        win,
+        keys,
+    })
 }
 
 /// The number of a function key, `f1` to `f24`.

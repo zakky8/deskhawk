@@ -3052,8 +3052,8 @@ fn window_text(window: &WindowSel) -> String {
     }
 }
 
-/// A short echo of a step that is safe to log, for a step the engine did not
-/// see. Text to type or set appears as its length only.
+/// A short echo of a step for the reply, for a step the engine did not see.
+/// Text to type or set appears as its length only, but every key is named.
 pub(crate) fn echo(step: &Step) -> String {
     let clip = |s: &str| plain(s, 60);
     let at = |t: &Target| match t {

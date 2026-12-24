@@ -822,6 +822,50 @@ fn caps_show_only_keys_that_cannot_be_text() {
 }
 
 #[test]
+fn the_log_names_only_keys_that_cannot_be_text() {
+    let one = Err("<1 key>".to_string());
+    let length = |n: usize| Err(format!("<{n} chars>"));
+    for (chord, elsewhere, on_a_mac) in [
+        ("enter", Ok(()), Ok(())),
+        ("shift+tab", Ok(()), Ok(())),
+        ("esc", Ok(()), Ok(())),
+        ("up", Ok(()), Ok(())),
+        ("backspace", Ok(()), Ok(())),
+        ("f5", Ok(()), Ok(())),
+        ("shift", Ok(()), Ok(())),
+        ("ctrl+s", Ok(()), Ok(())),
+        ("ctrl++", Ok(()), Ok(())),
+        ("win+r", Ok(()), Ok(())),
+        ("alt+f4", Ok(()), Ok(())),
+        ("cmd+alt+q", Ok(()), Ok(())),
+        ("a", one.clone(), one.clone()),
+        ("A", one.clone(), one.clone()),
+        ("7", one.clone(), one.clone()),
+        ("shift+7", one.clone(), one.clone()),
+        ("+", one.clone(), one.clone()),
+        ("minus", one.clone(), one.clone()),
+        ("space", one.clone(), one.clone()),
+        // AltGr on many keyboards.
+        ("ctrl+alt+q", one.clone(), one.clone()),
+        // Option types characters on a Mac. Alt opens menus elsewhere.
+        ("alt+a", Ok(()), one.clone()),
+        ("shift+alt+a", Ok(()), one.clone()),
+        ("option+a", length(8), one.clone()),
+        ("option+left", length(11), Ok(())),
+        ("command+s", length(9), Ok(())),
+        // No chord, so perhaps a text.
+        ("hunter2", length(7), length(7)),
+        ("ctrl+hunter2", length(12), length(12)),
+        ("a+b", length(3), length(3)),
+        ("\u{e9}", length(1), length(1)),
+        ("", length(0), length(0)),
+    ] {
+        assert_eq!(key_for_log(chord, false), elsewhere, "{chord:?}");
+        assert_eq!(key_for_log(chord, true), on_a_mac, "{chord:?} on a Mac");
+    }
+}
+
+#[test]
 fn presence_knows_the_key_names_the_engines_know() {
     use deskhawk_scene::keys::parse_chord;
     let mut names: Vec<String> = "ctrl control shift alt win meta cmd enter return esc escape tab \

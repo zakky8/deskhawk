@@ -522,6 +522,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The same for what a step waits for, and for the keys that can be part
+    /// of a text.
+    #[test]
+    fn waited_for_text_and_single_keys_are_in_the_answer_and_not_on_the_disk() {
+        use crate::audit::tests::{lines_without_the_text, waits_and_keys, LikeAnEngine, TYPED};
+        let table = waits_and_keys();
+        let steps = json!(table.iter().map(|(step, ..)| step).collect::<Vec<_>>());
+        let steps = crate::steps::steps(Some(&steps)).unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("deskhawk-unit-remote-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let audit = Mutex::new(Audit::at(dir.join("audit")));
+        let desktop = LikeAnEngine(FakeDesktop::new());
+        let params = json!({ "op": "act", "steps": steps, "stop_on_error": false });
+        let v = serve(&desktop, &audit, &params, &|| false);
+        let results: Vec<StepResult> = serde_json::from_value(v["ok"].clone()).unwrap();
+        let lines = lines_without_the_text(&dir);
+        assert_eq!((lines.len(), results.len()), (table.len(), table.len()));
+        for (n, (_, echo, logged)) in table.iter().enumerate() {
+            assert_eq!(results[n].step, echo.replace("TYPED", TYPED));
+            assert_eq!(lines[n]["step"], *logged);
+            assert_eq!(lines[n]["route"], results[n].route);
+            let effect = crate::format::effect_word(results[n].effect);
+            assert_eq!(lines[n]["effect"], effect);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn monitors_and_window_steps_go_through_the_door() {
         use deskhawk_core::place::{Arrange, Display};
