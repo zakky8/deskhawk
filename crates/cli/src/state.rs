@@ -148,11 +148,15 @@ pub fn read_stop(dir: &Path) -> Option<StopRecord> {
         Err(e) => {
             return Some(StopRecord {
                 time: String::new(),
+                // The reason comes first, so that no long path cuts it off.
                 reason: plain(
-                    &format!("stopped (the stop record cannot be read: {e})"),
-                    200,
+                    &format!(
+                        "stopped (the stop record cannot be read: {e}; its place is {})",
+                        path.display()
+                    ),
+                    400,
                 ),
-            })
+            });
         }
     };
     let value: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);

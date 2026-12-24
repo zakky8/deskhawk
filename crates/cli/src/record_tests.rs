@@ -139,6 +139,8 @@ fn reads_as_the_strict_side(dir: &PathBuf, why: &str) {
     let (shown, now) = (dir.display(), SystemTime::now());
     let reason = read_stop(dir).map(|stop| stop.reason).unwrap_or_default();
     assert!(reason.contains(why), "{shown}: {reason}");
+    let path = dir.join(STOP_FILE).display().to_string();
+    assert!(reason.contains(&path), "{path}: {reason}");
     let limit = read_limit(dir);
     assert!(
         matches!(limit, Allowed::Unreadable(_)),

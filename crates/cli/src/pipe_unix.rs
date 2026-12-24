@@ -470,9 +470,15 @@ fn lock_path(name: &str) -> PathBuf {
 
 /// Take the host's lock. `None` when a living host holds it.
 fn try_lock(path: &Path) -> io::Result<Option<File>> {
+    // What the system says names no file.
+    let named = |e: io::Error| match e.raw_os_error() {
+        Some(_) => io::Error::new(e.kind(), format!("the lock file {}: {e}", path.display())),
+        None => e,
+    };
     // A named pipe in its place would hold the host here before it listens.
     let mut options = OpenOptions::new();
-    let file = private::open_in_place(options.create(true).truncate(false).write(true), path)?;
+    let file = private::open_in_place(options.create(true).truncate(false).write(true), path)
+        .map_err(named)?;
     // SAFETY: the descriptor is open for the life of `file`; the call only
     // takes or fails to take an advisory lock on it.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -482,7 +488,7 @@ fn try_lock(path: &Path) -> io::Result<Option<File>> {
     if e.kind() == io::ErrorKind::WouldBlock {
         Ok(None)
     } else {
-        Err(e)
+        Err(named(e))
     }
 }
 
@@ -843,6 +849,20 @@ mod tests {
             assert!(said.contains(".lock"), "{said}");
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    /// Of a folder there the system says only that it is one.
+    #[test]
+    fn a_folder_in_the_place_of_the_lock_is_named() {
+        let (dir, name) = test_name("folder-lock");
+        let lock = lock_path(&name);
+        fs::create_dir(&lock).expect("a folder");
+        let said = match Listener::bind(&name) {
+            Err(BindError::Os(e)) => e.to_string(),
+            _ => panic!("it was taken as a lock"),
+        };
+        assert!(said.contains(&lock.display().to_string()), "{said}");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
