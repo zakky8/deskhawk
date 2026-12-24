@@ -686,10 +686,17 @@ fn status_and_stop_keep_their_shapes() {
     a.json("limit: one that cannot be read", &["limit", "--json"]);
     replies.0.extend(a.replies.0);
 
-    // A state folder that cannot be written: its place is taken by a file.
+    // A state folder that cannot be written: its place is taken by a file. The
+    // file comes after the start of the host: a host that finds it there on
+    // Linux or macOS cannot tell whether a stop is on record, and starts stopped.
     let mut bed = Bed::new("unwritable");
-    std::fs::write(&bed.state, "").expect("a file");
     bed.start_host();
+    let _ = std::fs::remove_dir_all(&bed.state);
+    std::fs::write(&bed.state, "").expect("a file");
+    let (code, out) = bed.run(&["status", "--json"]);
+    let status: Value = serde_json::from_str(&out).expect("the status in JSON");
+    assert_eq!(code, 0, "{status}");
+    assert_eq!(status["state"], "ready", "nothing is stopped yet: {status}");
     let mut a = Asked::of(&bed);
     a.json("confirm: cannot be kept", &["confirm", "on", "--json"]);
     a.json("stop: not on record", &["stop", "--json"]);
