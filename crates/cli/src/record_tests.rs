@@ -107,6 +107,49 @@ fn a_record_that_is_not_read_is_reported_once() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// All three records in `dir` read as the strict side, the stop for the reason
+/// `why`, and none can be written or counts as taken away.
+fn reads_as_the_strict_side(dir: &PathBuf, why: &str) {
+    let (shown, now) = (dir.display(), SystemTime::now());
+    let reason = read_stop(dir).map(|stop| stop.reason).unwrap_or_default();
+    assert!(reason.contains(why), "{shown}: {reason}");
+    let limit = read_limit(dir);
+    assert!(
+        matches!(limit, Allowed::Unreadable(_)),
+        "{shown}: {limit:?}"
+    );
+    assert!(Confirm::new(vec![dir.clone()]).on(), "{shown}");
+    assert!(clear_stops([dir], None).is_err(), "{shown}");
+    assert!(write_limit(dir, None, now).is_err(), "{shown}");
+    assert!(confirm::record(dir, false, now).is_err(), "{shown}");
+    assert!(write_stop(dir, "why", now).is_err(), "{shown}");
+    // What Windows goes by, which says only that nothing was found.
+    assert!(in_the_way(&dir.join(STOP_FILE)).is_some(), "{shown}");
+}
+
+/// A folder that was never made has one above it. On a drive that is not there
+/// not even the root is, so it is not known that there is no stop.
+#[cfg(windows)]
+#[test]
+fn a_folder_on_a_drive_that_is_not_there_is_a_stop_and_allows_nothing() {
+    let is_free = |root: &PathBuf| {
+        fs::metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    let mut roots = ('A'..='Z').rev().map(|c| PathBuf::from(format!(r"{c}:\")));
+    let root = roots.find(is_free).expect("a drive letter that is free");
+    for dir in [root.join("state"), root.join("one").join("two"), root] {
+        reads_as_the_strict_side(&dir, "its drive or network share is missing");
+    }
+}
+
+/// Such a name counts from the current folder, which is there.
+#[test]
+fn a_name_that_is_not_absolute_has_nothing_in_the_way() {
+    let dir = PathBuf::from("deskhawk-never-made").join("one");
+    assert_eq!(in_the_way(&dir.join(STOP_FILE)), None);
+    assert_eq!(read_stop(&dir), None);
+}
+
 /// Something else than a folder in the place of the folder of the records, or
 /// of one above it. It is not known that there is no stop, and none could be
 /// written, so all three records read as the strict side, and none counts as
@@ -127,22 +170,7 @@ fn a_place_that_can_be_no_folder_is_a_stop_and_allows_nothing() {
     }
     let now = SystemTime::now();
     for dir in &dirs {
-        let shown = dir.display();
-        let reason = read_stop(dir).map(|stop| stop.reason).unwrap_or_default();
-        let why = "cannot be used as a folder";
-        assert!(reason.contains(why), "{shown}: {reason}");
-        let limit = read_limit(dir);
-        assert!(
-            matches!(limit, Allowed::Unreadable(_)),
-            "{shown}: {limit:?}"
-        );
-        assert!(Confirm::new(vec![dir.clone()]).on(), "{shown}");
-        assert!(clear_stops([dir], None).is_err(), "{shown}");
-        assert!(write_limit(dir, None, now).is_err(), "{shown}");
-        assert!(confirm::record(dir, false, now).is_err(), "{shown}");
-        assert!(write_stop(dir, "why", now).is_err(), "{shown}");
-        // What Windows goes by, which says only that nothing was found.
-        assert!(in_the_way(&dir.join(STOP_FILE)).is_some(), "{shown}");
+        reads_as_the_strict_side(dir, "cannot be used as a folder");
     }
     if linked {
         assert!(crate::state::tests::unlink_folder(&link));

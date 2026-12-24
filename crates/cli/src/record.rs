@@ -69,7 +69,8 @@ fn explained(path: &Path, e: io::Error) -> io::Error {
 
 /// What is in the way of a record that was not found at `path`: a link in its
 /// place that leads to nothing, or something in the place of its folder, or of
-/// one above it, that is not a folder. No record can be written there either.
+/// one above it, that is not a folder. When not even the root is there, its
+/// drive or network share is missing. No record can be written there either.
 /// `None` when it can: then there is none.
 ///
 /// Windows says "not found" also for a file in the place of a folder, where
@@ -88,7 +89,9 @@ fn in_the_way(path: &Path) -> Option<&'static str> {
             _ => return Some("what is in the place of its folder cannot be used as a folder"),
         }
     }
-    None
+    // A name that is not absolute counts from the current folder, which is there.
+    path.is_absolute()
+        .then_some("no folder above it is there: its drive or network share is missing")
 }
 
 /// Read a whole file of at most `most` bytes.
