@@ -10,7 +10,7 @@ Last updated: 2026-12-24.
 
 For a coding agent on Windows, the main open-source choices include agent-desktop (command line, skill and MCP), Windows-MCP (MCP server), Cua Driver (MCP and command line) and DeskHawk (command line and skill, and an optional MCP server). This page lists what each one gives the agent, how it connects, and when another tool is the better choice.
 
-Each fact links to that project's own source at a fixed commit, with two exceptions: OpenAI Skydive is described from OpenAI's own pages, and "no analytics service found" is the result of a search explained at the end of the page. OpenAI's pages were read on 2026-12-24, agent-desktop and Freefall on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
+Each fact links to that project's own source at a fixed commit, with two exceptions: OpenAI Skydive is described from OpenAI's own pages, and "no analytics service found" is the result of a search explained at the end of the page. OpenAI's pages, Cua Driver and DeskDive were read on 2026-12-24, agent-desktop and Freefall on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
 
 ## What DeskHawk does
 
@@ -38,11 +38,11 @@ DeskHawk's replies start with what changed in every window, it reads windows wit
 
 Choose it when you need macOS or Linux today. DeskHawk's macOS backend has run in CI only, its Linux backend in CI and on virtual displays.
 
-- **What the agent gets on Windows:** The accessibility tree and a screenshot by default; either can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L366-L367))
-- **How an agent connects:** MCP server and command line ([docs](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/docs/content/docs/cua-driver/reference/mcp-tools/index.mdx#L12))
-- **Telemetry:** On by default; can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs#L6))
-- **Better when:** You need macOS or Linux today ([README](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/README.md#L45-L46))
-- **Source read:** [Cua Driver](https://github.com/trycua/cua/tree/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver), 2026-12-18
+- **What the agent gets on Windows:** By default its MCP server offers the tools `apps`, `computer`, `browser` and `recording`, and `computer` returns a screenshot with numbered controls ([documentation](https://github.com/trycua/cua/blob/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/rust/Skills/cua-driver/SKILL.md#L42-L45)). The separate `get_window_state` tool, on the command line and in the full MCP tool list (`--legacy-mcp`), returns the accessibility tree and a screenshot by default; either can be turned off ([documentation](https://github.com/trycua/cua/blob/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/rust/Skills/cua-driver/SKILL.md#L47), [source](https://github.com/trycua/cua/blob/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L325-L326))
+- **How an agent connects:** MCP server and command line ([docs](https://github.com/trycua/cua/blob/202c54051f97dd5f1533a4377aa9bb3860662232/docs/content/docs/cua-driver/reference/mcp-tools/index.mdx#L12))
+- **Telemetry:** On by default; can be turned off ([source](https://github.com/trycua/cua/blob/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs#L6-L8))
+- **Better when:** You need macOS or Linux today ([README](https://github.com/trycua/cua/blob/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/README.md#L44))
+- **Source read:** [Cua Driver](https://github.com/trycua/cua/tree/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver), 2026-12-24
 
 ## When to choose Windows-MCP instead
 
@@ -89,11 +89,11 @@ Choose it when you want a complete assistant with voice and signed installers. D
 
 Choose it when you are on Linux. No person has reported using DeskHawk on their own Linux desktop.
 
-- **What the agent gets on Windows:** A PNG of the screen ([source](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/src/mcp.rs#L216))
-- **How an agent connects:** MCP server with 6 tools ([source](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/src/mcp.rs#L216-L224))
+- **What the agent gets on Windows:** A JPEG of the screen ([source](https://github.com/lymvista/DeskDive/blob/d05fa9a9a4c071d33da37b86f848d7123b40ce1e/src/mcp.rs#L253))
+- **How an agent connects:** MCP server with 6 tools ([source](https://github.com/lymvista/DeskDive/blob/d05fa9a9a4c071d33da37b86f848d7123b40ce1e/src/mcp.rs#L253-L270))
 - **Telemetry:** No analytics service found in its source
-- **Better when:** You are on Linux, where it is live-tested ([README](https://github.com/lymvista/DeskDive/blob/75aff0b9a1c6b59b391aae12839881ed974a10f8/README.md#L221))
-- **Source read:** [DeskDive](https://github.com/lymvista/DeskDive/tree/75aff0b9a1c6b59b391aae12839881ed974a10f8), 2026-12-18
+- **Better when:** You are on Linux; its README lists Linux X11, Linux Wayland, macOS on Apple silicon and Windows 10/11 as verified ([README](https://github.com/lymvista/DeskDive/blob/d05fa9a9a4c071d33da37b86f848d7123b40ce1e/README.md#L141-L148)). On native Wayland it captures the screen but does not send mouse or keyboard input ([docs](https://github.com/lymvista/DeskDive/blob/d05fa9a9a4c071d33da37b86f848d7123b40ce1e/docs/wayland.md#L44))
+- **Source read:** [DeskDive](https://github.com/lymvista/DeskDive/tree/d05fa9a9a4c071d33da37b86f848d7123b40ce1e), 2026-12-24
 
 ## How the telemetry lines were checked
 
