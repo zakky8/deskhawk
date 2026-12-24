@@ -30,9 +30,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use deskhawk_core::background::Choice;
 use deskhawk_core::{
-    FindHit, Look, LookTarget, Program, Query, Result, SeeOptions, Snapshot, Status, StepResult,
-    WaitResult, WaitUntil, WindowInfo, WindowSel,
+    AppsReply, Error, Found, Look, LookTarget, Program, Query, Result, SeeOptions, Snapshot,
+    Status, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 use serde_json::Value;
 
@@ -255,7 +256,9 @@ pub trait Host: Send + Sync {
 
     fn see(&self, window: &WindowSel, options: &SeeOptions) -> Result<Snapshot>;
 
-    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>>;
+    /// The hits, and whether a window was read only in part: then no hit does
+    /// not mean that there is none.
+    fn find(&self, query: &Query, max: usize) -> Result<Found>;
 
     fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult>;
 
@@ -271,6 +274,31 @@ pub trait Host: Send + Sync {
     /// `apps` of the gate (package 2.2). Under an app limit only those inside
     /// it.
     fn apps(&self) -> Result<Vec<Program>>;
+
+    /// Keep this task to these apps from now on, by their names in the app
+    /// limit. A later list can only be narrower; one that is not is an error,
+    /// and changes nothing. The list that holds now comes back. The task
+    /// itself, with the window it never reads, was started before the loop.
+    fn narrow_apps(&self, _apps: &[String]) -> Result<Vec<String>> {
+        Err(Error::unsupported("this host keeps no app list for a task"))
+    }
+
+    /// Have the engine host ask the person about the apps of this task. Only
+    /// [`AppsReply::allows`] is a Yes.
+    fn ask_task_apps(&self) -> Result<AppsReply> {
+        Ok(AppsReply::not_asked(
+            "this host cannot ask about the apps of a task",
+        ))
+    }
+
+    /// Tell the engine host that the person themselves wrote this address or
+    /// file name. The gate (package 2.2) says it only of what stands in a
+    /// sentence the person typed, never of what the screen or the model says.
+    fn person_wrote(&self, _target: &str) -> Result<()> {
+        Err(Error::unsupported(
+            "this host does not keep what the person wrote",
+        ))
+    }
 
     /// Send exactly one step in one request:
     ///
@@ -294,20 +322,30 @@ pub trait Host: Send + Sync {
 }
 
 /// One step on its way to the engine. Its id is given out once in the life of
-/// this program, and it cannot be copied.
+/// this program, and it cannot be copied. It carries the way it goes, which a
+/// [`Host`] hands on as it is and never changes.
 #[derive(Debug)]
 pub struct Step {
     id: u64,
     step: deskhawk_core::Step,
+    choice: Choice,
 }
 
 impl Step {
-    /// Give `step` an id of its own.
+    /// Give `step` an id of its own. It does not say which way it goes, so
+    /// the person's setting decides.
     pub fn new(step: deskhawk_core::Step) -> Self {
+        Self::routed(step, Choice::Unsaid)
+    }
+
+    /// The same for a step that goes in front or in the background, whatever
+    /// the setting says.
+    pub fn routed(step: deskhawk_core::Step, choice: Choice) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             step,
+            choice,
         }
     }
 
@@ -318,6 +356,11 @@ impl Step {
     /// What the engine is asked to do.
     pub fn step(&self) -> &deskhawk_core::Step {
         &self.step
+    }
+
+    /// Which way it goes.
+    pub fn choice(&self) -> Choice {
+        self.choice
     }
 }
 
@@ -417,6 +460,20 @@ mod tests {
     }
 
     #[test]
+    fn a_step_says_which_way_it_goes_in_three_values() {
+        let wait = || deskhawk_core::Step::Wait { ms: 1 };
+        assert_eq!(Step::new(wait()).choice(), Choice::Unsaid);
+        for choice in [Choice::Unsaid, Choice::Front, Choice::Background] {
+            let step = Step::routed(wait(), choice);
+            assert_eq!((step.choice(), step.step()), (choice, &wait()));
+        }
+        assert_ne!(
+            Step::routed(wait(), Choice::Front).id(),
+            Step::new(wait()).id()
+        );
+    }
+
+    #[test]
     fn a_step_id_is_given_out_once() {
         let made = || {
             let wait = || Step::new(deskhawk_core::Step::Wait { ms: 1 });
@@ -428,5 +485,44 @@ mod tests {
             .flat_map(|t| t.join().unwrap())
             .collect();
         assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 800);
+    }
+
+    /// A host with nothing but what every host must have.
+    struct Bare;
+
+    impl Host for Bare {
+        fn windows(&self) -> Result<Vec<WindowInfo>> {
+            Ok(Vec::new())
+        }
+        fn see(&self, _: &WindowSel, _: &SeeOptions) -> Result<Snapshot> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn find(&self, _: &Query, _: usize) -> Result<Found> {
+            Ok(Found::in_part(Vec::new()))
+        }
+        fn wait(&self, _: u64, _: &WaitUntil, _: u64) -> Result<WaitResult> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn status(&self) -> Result<Status> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn look(&self, _: &LookTarget, _: u32) -> Result<Look> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn apps(&self) -> Result<Vec<Program>> {
+            Ok(Vec::new())
+        }
+        fn act(&self, _: Step) -> Result<StepResult> {
+            Err(Error::unsupported("nothing here"))
+        }
+    }
+
+    #[test]
+    fn a_host_that_keeps_nothing_for_a_task_refuses_and_never_says_yes() {
+        let host: &dyn Host = &Bare;
+        assert!(host.narrow_apps(&["mail".into()]).is_err());
+        assert!(host.person_wrote("https://example.com").is_err());
+        let answer = host.ask_task_apps().unwrap();
+        assert!(!answer.allows() && !answer.why.is_empty());
     }
 }
