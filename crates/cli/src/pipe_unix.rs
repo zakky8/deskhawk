@@ -5,6 +5,11 @@
 //! user can enter. The folder is checked before every use: it must be a real
 //! directory, owned by this user and closed to everyone else. A lock file
 //! that the host holds for as long as it lives says whether one is running.
+//!
+//! Where the folder is comes from the system and the user's id, and from no
+//! variable. Programs that start DeskHawk hand it a temporary folder of
+//! their own or leave `XDG_RUNTIME_DIR` out, and a door that then looked in
+//! another place than the host would start a second host.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -83,14 +88,55 @@ fn check_private(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The folder that the system keeps for this user alone: on macOS the
+/// user's temporary folder, which the system names whatever `TMPDIR` says.
+#[cfg(target_os = "macos")]
+fn per_user_dir(_uid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut path = vec![0_u8; 1024];
+    // SAFETY: `path` is valid for `path.len()` bytes for the life of the
+    // call, which writes at most that many.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            path.as_mut_ptr().cast(),
+            path.len(),
+        )
+    };
+    // The length counts the closing NUL; 0 means there is no such folder,
+    // and more than was offered means the path was cut short.
+    if len < 2 || len > path.len() {
+        return None;
+    }
+    path.truncate(len - 1);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
+
+/// The folder that the system keeps for this user alone: on Linux the one
+/// the login service makes, which `XDG_RUNTIME_DIR` names in a login session.
+#[cfg(not(target_os = "macos"))]
+fn per_user_dir(uid: u32) -> Option<PathBuf> {
+    Some(PathBuf::from(format!("/run/user/{uid}")))
+}
+
+/// The temporary folder that every user shares.
+const SHARED_DIR: &str = "/tmp";
+
+/// The folder to make the socket folder in: the user's own one when the
+/// system has it and it is private, otherwise the shared one. Both answers
+/// are the same for every process of the user, whatever variables it got.
+fn base_of(per_user: Option<PathBuf>, shared: &Path) -> PathBuf {
+    match per_user {
+        Some(dir) if check_private(&dir).is_ok() => dir,
+        _ => shared.to_path_buf(),
+    }
+}
+
 /// The private folder that holds the socket, made when it is missing.
 fn socket_dir() -> io::Result<PathBuf> {
-    // `XDG_RUNTIME_DIR` is per user on Linux; the temporary folder is per
-    // user on macOS. The user id in the name keeps users apart where it is not.
-    let base = match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => std::env::temp_dir(),
-    };
+    // The user id in the name keeps users apart in the shared folder.
+    let base = base_of(per_user_dir(user_id()), Path::new(SHARED_DIR));
     let dir = base.join(format!("deskhawk-{}", user_id()));
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
@@ -109,18 +155,75 @@ pub fn name_for(suffix: &str) -> io::Result<String> {
         .map_err(|_| io::Error::other("the socket folder's path is not valid text"))
 }
 
+/// Can a login session's number be part of a socket's name?
+fn usable_session(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 /// The default name: one host per login session where the system numbers
-/// them, otherwise one per user.
-pub fn default_suffix() -> io::Result<String> {
+/// them, otherwise one per user. The fake desktop gets names of its own, so
+/// a fake host can never be mistaken for the real one.
+pub fn default_suffix(fake: bool) -> io::Result<String> {
     let session = std::env::var("XDG_SESSION_ID").unwrap_or_default();
-    let usable = !session.is_empty()
-        && session.len() <= 32
-        && session.bytes().all(|b| b.is_ascii_alphanumeric());
-    Ok(if usable {
-        format!("session-{session}")
+    let session = usable_session(&session).then_some(session.as_str());
+    Ok(suffix_in(&socket_dir()?, session, fake))
+}
+
+/// The default name among the sockets in `dir`.
+///
+/// A process that was told its session has the host of that session. One
+/// that was not told (a program that started it left `XDG_SESSION_ID` out)
+/// has the name `main`, with one exception: when nothing is at `main` and
+/// exactly one session of this user has a host that answers, it takes that
+/// host, where it used to start a second one beside it.
+///
+/// That exception is the only thing this adds to the names of before, and
+/// it cannot fail: `deskhawk stop` finds its host through here too, and
+/// must not get a new way to fail. So with hosts in several sessions, with
+/// a folder that cannot be read and with a socket that the system does not
+/// let this process reach, the name is `main` as before, and the door's own
+/// connection says what is wrong.
+fn suffix_in(dir: &Path, session: Option<&str>, fake: bool) -> String {
+    let kind = if fake { "fake-" } else { "" };
+    if let Some(session) = session {
+        return format!("{kind}session-{session}");
+    }
+    let main = format!("{kind}main");
+    // Only a `main` that is plainly not there lets another host be taken.
+    if !matches!(probe(dir, &main), Err(ConnectError::Absent)) {
+        return main;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return main;
+    };
+    let mut answering = Vec::new();
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let Some(suffix) = file.to_str().and_then(|name| name.strip_suffix(".sock")) else {
+            continue;
+        };
+        let of_a_session = suffix
+            .strip_prefix(kind)
+            .and_then(|rest| rest.strip_prefix("session-"))
+            .is_some_and(usable_session);
+        if of_a_session && probe(dir, suffix).is_ok() {
+            answering.push(suffix.to_string());
+        }
+    }
+    if answering.len() == 1 {
+        answering.remove(0)
     } else {
-        "main".to_string()
-    })
+        main
+    }
+}
+
+/// Connect to the socket for `suffix` in `dir`, say nothing and close: the
+/// check that [`exists`] makes. Only a socket of this user in a private
+/// folder is ever connected to.
+fn probe(dir: &Path, suffix: &str) -> Result<(), ConnectError> {
+    let path = dir.join(format!("{suffix}.sock"));
+    let name = path.to_str().ok_or(ConnectError::Absent)?;
+    connect(name).map(|_| ())
 }
 
 fn lock_path(name: &str) -> PathBuf {
@@ -512,6 +615,156 @@ mod tests {
         assert_eq!(client.join().expect("the client thread"), "welcome\n");
         drop(listener);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_users_own_folder_is_taken_only_when_it_is_private() {
+        let (dir, _) = test_name("base");
+        let shared = Path::new("/shared");
+        assert_eq!(base_of(Some(dir.clone()), shared), dir);
+        // Open to others.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).expect("new permissions");
+        assert_eq!(base_of(Some(dir.clone()), shared), shared);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
+        // A link to a private folder is not a folder.
+        let link = dir.join("link");
+        let real = dir.join("real");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&real)
+            .expect("a private folder");
+        std::os::unix::fs::symlink(&real, &link).expect("a link");
+        assert_eq!(base_of(Some(real.clone()), shared), real);
+        assert_eq!(base_of(Some(link), shared), shared);
+        // A file, a folder that is not there, and a system that has none.
+        let file = dir.join("file");
+        fs::write(&file, b"").expect("a file");
+        assert_eq!(base_of(Some(file), shared), shared);
+        assert_eq!(base_of(Some(dir.join("none")), shared), shared);
+        assert_eq!(base_of(None, shared), shared);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// No variable is read on the way, so no program that starts DeskHawk
+    /// can move the folder: `tests/pipe.rs` runs doors with other variables.
+    #[test]
+    fn the_socket_folder_is_in_the_users_own_folder_or_in_the_shared_one() {
+        let uid = user_id();
+        let dir = socket_dir().expect("the socket folder");
+        assert_eq!(
+            dir.file_name().and_then(|name| name.to_str()),
+            Some(format!("deskhawk-{uid}").as_str())
+        );
+        let base = dir.parent().expect("a folder around it");
+        let own = per_user_dir(uid);
+        assert!(
+            base == Path::new(SHARED_DIR) || Some(base) == own.as_deref(),
+            "{dir:?}"
+        );
+        check_private(&dir).expect("a private folder");
+        assert_eq!(socket_dir().expect("the same again"), dir);
+    }
+
+    /// A host on the socket for `suffix` in `dir`.
+    fn host_on(dir: &Path, suffix: &str) -> Listener {
+        let path = dir.join(format!("{suffix}.sock"));
+        Listener::bind(path.to_str().expect("a text path")).expect("a host")
+    }
+
+    #[test]
+    fn a_process_that_was_told_its_session_has_the_host_of_that_session() {
+        let (dir, _) = test_name("told");
+        assert_eq!(suffix_in(&dir, Some("7"), false), "session-7");
+        assert_eq!(suffix_in(&dir, Some("7"), true), "fake-session-7");
+        // Whatever else runs: sessions that are told apart stay apart.
+        let _main = host_on(&dir, "main");
+        let _other = host_on(&dir, "session-3");
+        let _fake = host_on(&dir, "fake-main");
+        assert_eq!(suffix_in(&dir, Some("7"), false), "session-7");
+        assert_eq!(suffix_in(&dir, Some("7"), true), "fake-session-7");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_process_that_was_not_told_its_session_takes_the_one_host_that_runs() {
+        let (dir, _) = test_name("untold");
+        // No host: the name that one would be started on, as before.
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        assert_eq!(suffix_in(&dir, None, true), "fake-main");
+
+        // None of these is the host of a session: a socket that its host
+        // left behind, a name that somebody chose, session names that no
+        // login service gives, and a host of the fake desktop.
+        drop(UnixListener::bind(dir.join("session-1.sock")).expect("a socket"));
+        assert!(dir.join("session-1.sock").exists());
+        let _chosen = host_on(&dir, "test-1");
+        let _odd = host_on(&dir, "session-a.b");
+        let _empty = host_on(&dir, "session-");
+        let _fake = host_on(&dir, "fake-session-9");
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        // The fake desktop has its own, and never the real one's.
+        assert_eq!(suffix_in(&dir, None, true), "fake-session-9");
+
+        // The host of the one session that has one.
+        let seven = host_on(&dir, "session-7");
+        assert_eq!(suffix_in(&dir, None, false), "session-7");
+        assert_eq!(suffix_in(&dir, None, true), "fake-session-9");
+
+        // A host on `main` is where such a process always went.
+        let main = host_on(&dir, "main");
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        drop(main);
+        assert_eq!(suffix_in(&dir, None, false), "session-7");
+
+        // Hosts in two sessions: it does not guess, and has `main` as before.
+        let three = host_on(&dir, "session-3");
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        assert_eq!(suffix_in(&dir, None, true), "fake-session-9");
+        drop(seven);
+        assert_eq!(suffix_in(&dir, None, false), "session-3");
+        drop(three);
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Whatever is wrong, the name is the one of before and the door's own
+    /// connection reports it: finding the name has no failure of its own.
+    #[test]
+    fn what_cannot_be_looked_at_leaves_the_name_as_it_was() {
+        // A folder that is not there cannot be read.
+        let (dir, _) = test_name("unread");
+        let gone = dir.join("gone");
+        assert_eq!(suffix_in(&gone, None, false), "main");
+        assert_eq!(suffix_in(&gone, Some("7"), false), "session-7");
+
+        // Something at `main` that is no host this process may use: the
+        // folder is open to others, so nothing in it is connected to.
+        let _seven = host_on(&dir, "session-7");
+        let main = host_on(&dir, "main");
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("new permissions");
+        assert!(matches!(probe(&dir, "main"), Err(ConnectError::NotOurs)));
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        // And without it, no host of a session in such a folder is taken.
+        drop(main);
+        assert!(matches!(
+            probe(&dir, "session-7"),
+            Err(ConnectError::NotOurs)
+        ));
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
+        assert_eq!(suffix_in(&dir, None, false), "session-7");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_letters_and_digits_make_a_session_name() {
+        for id in ["7", "c2", "42abcXYZ", &"9".repeat(32)] {
+            assert!(usable_session(id), "{id:?}");
+        }
+        for id in ["", "a b", "7/..", "a.b", "a-b", "\u{e9}", &"9".repeat(33)] {
+            assert!(!usable_session(id), "{id:?}");
+        }
     }
 
     #[test]

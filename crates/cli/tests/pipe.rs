@@ -255,6 +255,24 @@ fn json_of(text: &str) -> Value {
     serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))
 }
 
+/// Where the host of this test listens, as `status --json` names it. The
+/// name ends with the test's own pipe name.
+fn listens_on(bed: &Bed) -> String {
+    let (code, out, err) = bed.run(&["--fake", "status", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let place = json_of(&out)["host_listens_on"]
+        .as_str()
+        .unwrap_or_else(|| panic!("status names no place: {out}"))
+        .to_string();
+    let end = if cfg!(windows) {
+        format!("deskhawk-{}", bed.pipe)
+    } else {
+        format!("/{}.sock", bed.pipe)
+    };
+    assert!(place.ends_with(&end), "{place}");
+    place
+}
+
 // --------------------------------------------------------- without a host
 
 #[test]
@@ -894,9 +912,10 @@ fn the_read_commands_print_what_they_are_asked_for() {
     assert_eq!(
         out,
         format!(
-            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nstate folder: {}\npresence: off (fake desktop)\nengine host: process {pid}\n",
+            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nstate folder: {}\npresence: off (fake desktop)\nengine host: process {pid}\nengine host listens on: {}\n",
             resolved(&bed.audit()),
-            resolved(&bed.state())
+            resolved(&bed.state()),
+            listens_on(&bed)
         )
     );
 
@@ -1490,6 +1509,137 @@ fn a_command_starts_the_host_and_the_next_one_reuses_it() {
     assert_eq!(out, format!("the engine host (process {pid}) has exited\n"));
     assert_eq!(bed.host_pid_now(), None);
     bed.autostarted = None;
+}
+
+/// A folder that only this user can enter.
+#[cfg(unix)]
+fn private_folder(dir: &std::path::Path) {
+    use std::os::unix::fs::DirBuilderExt;
+
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(dir)
+        .expect("a private folder");
+}
+
+/// A program that starts DeskHawk may give it a temporary folder of its own,
+/// or leave out the variable that names the runtime folder: on 2026-12-24
+/// GitHub Copilot CLI did the first and Codex the second to an MCP server.
+/// The door must still look where the host listens, or it starts a second
+/// host.
+#[cfg(unix)]
+#[test]
+fn a_door_finds_the_host_whatever_folders_its_variables_name() {
+    let mut bed = Bed::new("folder-vars");
+    let pid = bed.start_host(&[]);
+    let place = listens_on(&bed);
+    let tmp = bed.dir.join("other-tmp");
+    let run = bed.dir.join("other-run");
+    private_folder(&tmp);
+    private_folder(&run);
+    let cases: [(&str, Option<&PathBuf>, Option<&PathBuf>); 4] = [
+        ("another temporary folder", Some(&tmp), None),
+        ("another runtime folder", None, Some(&run)),
+        ("both", Some(&tmp), Some(&run)),
+        ("neither variable", None, None),
+    ];
+    for (what, tmpdir, runtime) in cases {
+        let mut command = bed.command(&["--fake", "status", "--json"]);
+        for (name, value) in [("TMPDIR", tmpdir), ("XDG_RUNTIME_DIR", runtime)] {
+            match value {
+                Some(dir) => command.env(name, dir),
+                None => command.env_remove(name),
+            };
+        }
+        let (code, out, err) = finish(command.output().expect("the program runs"));
+        assert_eq!(code, 0, "{what}: {err}");
+        let data = json_of(&out);
+        assert_eq!(data["host_pid"], pid, "{what}");
+        assert_eq!(data["host_listens_on"], place.as_str(), "{what}");
+    }
+    // Nothing was made in the folders that the variables named.
+    for dir in [&tmp, &run] {
+        let made: Vec<_> = std::fs::read_dir(dir).expect("the folder").collect();
+        assert!(made.is_empty(), "{dir:?}: {made:?}");
+    }
+}
+
+/// A program may also leave out `XDG_SESSION_ID`, as Codex did to an MCP
+/// server on 2026-12-24. A door that was not told its session uses the host
+/// of this user that is running, when there is one, and does not look for
+/// one named `main` beside it.
+///
+/// This is the one test that goes by the default pipe names, because the
+/// rule is about them. Its session has a name that no login service gives,
+/// and with `--fake` no host reaches the desktop. It fails when a fake host
+/// with a default name is running on the machine for another reason.
+#[cfg(unix)]
+#[test]
+fn a_door_that_was_not_told_its_session_uses_the_host_that_runs() {
+    let mut bed = Bed::new("session");
+    let session = format!("t{}x{}", std::process::id(), NEXT.load(Ordering::SeqCst));
+    let told = |bed: &Bed, args: &[&str], session: Option<&str>| {
+        let mut command = bed.command(args);
+        command.env_remove("DESKHAWK_PIPE");
+        match session {
+            Some(id) => command.env("XDG_SESSION_ID", id),
+            None => command.env_remove("XDG_SESSION_ID"),
+        };
+        command
+    };
+    let status = |bed: &Bed, session: Option<&str>| {
+        let mut command = told(bed, &["--fake", "status", "--json"], session);
+        finish(command.output().expect("the program runs"))
+    };
+
+    // Before any host runs, neither door reaches one, and none is started.
+    assert_eq!(status(&bed, Some(&session)).0, 3);
+    assert_eq!(status(&bed, None).0, 3);
+
+    let mut serve = told(&bed, &["--fake", "serve"], Some(&session));
+    let host = serve
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the host starts");
+    let pid = host.id();
+    bed.hosts.push(host);
+    let begun = Instant::now();
+    let place = loop {
+        let (code, out, err) = status(&bed, Some(&session));
+        if code == 0 {
+            let data = json_of(&out);
+            assert_eq!(data["host_pid"], pid, "another host answered");
+            break data["host_listens_on"].as_str().unwrap().to_string();
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(15),
+            "the host did not come up: {err}"
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    };
+    assert!(
+        place.ends_with(&format!("/fake-session-{session}.sock")),
+        "{place}"
+    );
+
+    // The door that was not told its session reaches that host.
+    let (code, out, err) = status(&bed, None);
+    assert_eq!(code, 0, "{err}");
+    let data = json_of(&out);
+    assert_eq!(data["host_pid"], pid);
+    assert_eq!(data["host_listens_on"], place.as_str());
+    // A door of another session does not: sessions that are told apart stay
+    // apart.
+    let (code, _, err) = status(&bed, Some("t0other"));
+    assert_eq!(code, 3, "{err}");
+
+    bed.kill_host();
+    assert_eq!(status(&bed, None).0, 3);
+    // The host was stopped, not asked to end, so its socket is still there.
+    // Under a default name it is not left behind.
+    let _ = std::fs::remove_file(&place);
+    let _ = std::fs::remove_file(format!("{place}.lock"));
 }
 
 /// The MCP door, in a build that has it.
