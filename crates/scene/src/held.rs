@@ -732,7 +732,7 @@ fn keys_down<K: Keyboard, T>(
 pub(crate) mod tests {
     use super::*;
     use deskhawk_core::Anywhere;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::{mpsc, Mutex, MutexGuard};
 
     /// The count of what is down belongs to the whole process, so a test that
     /// presses anything runs alone.
@@ -916,22 +916,40 @@ pub(crate) mod tests {
 
     #[test]
     fn a_program_that_ends_waits_until_everything_is_up() {
+        /// The most that any wait here may take.
+        const LIMIT: Duration = Duration::from_secs(10);
         let _alone = alone();
         let turn = Turn::default();
         let up = AtomicUsize::new(0);
-        std::thread::scope(|steps| {
-            steps.spawn(|| {
-                let _turn = turn.take(ms(1000), &fine).unwrap();
+        let (seen, was_seen) = mpsc::channel();
+        let (turn_ref, up_ref) = (&turn, &up);
+        // `seen` belongs to the scope's closure: a panic there drops it, and
+        // the step that waits for it ends at once.
+        std::thread::scope(move |steps| {
+            steps.spawn(move || {
+                let _turn = turn_ref.take(LIMIT, &fine).expect("the turn is free");
                 let _held = Held::new(|| {
-                    up.fetch_add(1, Ordering::SeqCst);
+                    up_ref.fetch_add(1, Ordering::SeqCst);
                 });
+                // Down until the test has seen it, however slow the PC is.
+                was_seen
+                    .recv_timeout(LIMIT)
+                    .expect("the test sees that something is down");
                 std::thread::sleep(ms(80));
             });
+            let began = Instant::now();
             while !anything_down() {
+                assert!(began.elapsed() < LIMIT, "the step never held anything down");
                 std::thread::sleep(ms(1));
             }
-            turn.end(ms(5000));
-            assert_eq!(up.load(Ordering::SeqCst), 1);
+            seen.send(()).expect("the step waits to be seen");
+            turn_ref.end(LIMIT);
+            assert_eq!(
+                up_ref.load(Ordering::SeqCst),
+                1,
+                "the end waits until the step has let go"
+            );
+            assert!(!anything_down(), "something still counts as down");
         });
         // Nothing is pressed after that.
         assert_eq!(
@@ -941,9 +959,17 @@ pub(crate) mod tests {
 
         // What never comes up does not keep the program for ever.
         let stuck = Down::new();
-        let began = Instant::now();
-        Turn::default().end(ms(30));
-        assert!(began.elapsed() < ms(3000));
+        let (ended, has_ended) = mpsc::channel();
+        // Not in a scope, which would wait for an end that never comes.
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            Turn::default().end(ms(30));
+            let _ = ended.send(began.elapsed());
+        });
+        let took = has_ended
+            .recv_timeout(LIMIT)
+            .expect("the end gives up on what never comes up");
+        assert!(took < ms(3000), "an end of at most 30 ms took {took:?}");
         drop(stuck);
     }
 
