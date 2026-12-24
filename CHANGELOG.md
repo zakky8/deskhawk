@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The audit log holds only the length of a text that a `type` or `set` step typed or set, such as `<12 chars>`, for every field. Before, it held the first 60 characters, except for a password field and where DeskHawk could not tell whether a field is one. The replies are the same as before, and log files that are there already are not changed.
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time, with and without `--json`. Before, it ended with 0, and a script that looked only at the exit code could not tell. **A script that relied on 0 must be changed:** let it take 1 from `wait` as "not met", or read the reply, which is the same as before. A condition that was met still gives 0. The MCP tool `wait` is unchanged: it gives a normal result, not an error, whose text says that the condition was not met.
 - `install.ps1` and `install.sh` end by naming a first step that shows DeskHawk at work: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop, because the real demo runs on Windows only. Before, it was `deskhawk status`. The line about the skill comes after it. For a 0.1 version, which has no demo, they print the old line.
 
