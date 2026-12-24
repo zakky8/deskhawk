@@ -22,6 +22,7 @@ jobs:
     name: Scoop on Windows
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - name: Install Scoop
         shell: pwsh
@@ -45,6 +46,7 @@ jobs:
   script-windows:
     name: install.ps1 on Windows
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: The PATH test, in Windows PowerShell
@@ -125,6 +127,7 @@ jobs:
   script-unix:
     name: install.sh on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
