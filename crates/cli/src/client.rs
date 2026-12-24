@@ -1,7 +1,7 @@
 //! A door's side of the engine host's pipe: find the host or start it, then
 //! talk to it.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,12 @@ pub const PIPE_OPTION: &str = "--pipe-name";
 pub const NO_AUTOSTART_VAR: &str = "DESKHAWK_NO_AUTOSTART";
 /// How long a door waits for a host it has just started.
 const START_WAIT: Duration = Duration::from_secs(5);
+/// The longest line taken from a host, so that a program that sends one
+/// without end cannot fill the memory. The longest real one holds a picture:
+/// 64 million pixels of four bytes each are 342 million letters in base64.
+const MAX_ANSWER: usize = 512 * 1024 * 1024;
+/// The same for a few words about the host itself.
+const MAX_WORD: usize = crate::server::MAX_LINE;
 
 /// The program whose `serve` command is the engine host, when it is not
 /// this program.
@@ -355,7 +361,8 @@ impl Door {
         door.host = door
             // The command line prints either the text or the JSON, so it
             // takes both from the host; neither costs a model anything here.
-            .request(
+            .request_up_to(
+                MAX_WORD,
                 "deskhawk/hello",
                 json!({ "client": client, "structured": true }),
             )
@@ -366,6 +373,11 @@ impl Door {
     /// Send one request and wait for its result. `Err` carries the message
     /// of a protocol error or of a broken connection.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_up_to(MAX_ANSWER, method, params)
+    }
+
+    /// The same, where no line of the host may be longer than `max` bytes.
+    fn request_up_to(&mut self, max: usize, method: &str, params: Value) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
         let mut line =
@@ -374,17 +386,22 @@ impl Door {
         self.writer
             .write_all(line.as_bytes())
             .map_err(|e| format!("the engine host closed the connection: {e}"))?;
-        let mut text = String::new();
+        let mut text = Vec::new();
         loop {
             text.clear();
-            let read = self
-                .reader
-                .read_line(&mut text)
+            let read = (&mut self.reader)
+                .take(max as u64 + 1)
+                .read_until(b'\n', &mut text)
                 .map_err(|e| format!("the engine host's answer could not be read: {e}"))?;
             if read == 0 {
                 return Err("the engine host closed the connection".into());
             }
-            let Ok(mut message) = serde_json::from_str::<Value>(&text) else {
+            if read > max {
+                return Err(format!(
+                    "the engine host sent a line of more than {max} bytes"
+                ));
+            }
+            let Ok(mut message) = serde_json::from_slice::<Value>(&text) else {
                 return Err("the engine host sent a line that is not JSON".into());
             };
             if message["id"].as_u64() != Some(id) || message.get("method").is_some() {
@@ -486,7 +503,6 @@ fn put_line(line: &[u8]) -> std::io::Result<()> {
 /// exit code.
 #[cfg(feature = "mcp")]
 pub fn proxy(fake: bool) -> Result<i32, Fail> {
-    use std::io::Read;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -659,6 +675,46 @@ mod elsewhere {
         ));
         assert!(host.accept().is_err(), "nothing was sent there");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod long_lines {
+    use super::*;
+
+    /// A program that sends one line without end must not fill the memory,
+    /// and a real picture must still get through.
+    #[test]
+    fn a_line_from_a_host_has_a_limit_that_fits_what_it_is() {
+        let name = pipe::name_for(&format!("test-long-{}", std::process::id())).unwrap();
+        let mut listener = pipe::Listener::bind(&name).unwrap();
+        let long = "x".repeat(MAX_WORD + 1024);
+        let host = std::thread::spawn(move || {
+            // The first client gets the long line at once, the second one
+            // only after it was greeted.
+            for greets in [false, true] {
+                let stream = listener.accept(20_000).unwrap().expect("a client");
+                let (reader, mut writer) = stream.split().unwrap();
+                for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                    let ask: Value = serde_json::from_str(&line).unwrap();
+                    let hello = ask["method"] == "deskhawk/hello";
+                    let result = if hello && greets { "" } else { long.as_str() };
+                    let reply = json!({ "jsonrpc": "2.0", "id": ask["id"], "result": result });
+                    let _ = writer.write_all(format!("{reply}\n").as_bytes());
+                }
+            }
+        });
+        let Err(Fail::Unreachable(why)) = Door::existing_at("test", &name) else {
+            panic!("a greeting of {MAX_WORD} bytes and more was taken");
+        };
+        let says = format!("sent a line of more than {MAX_WORD} bytes");
+        assert!(why.contains(&says), "{why}");
+
+        let mut door = Door::existing_at("test", &name).ok().flatten().unwrap();
+        let picture = door.request("look", json!({})).unwrap();
+        assert_eq!(picture.as_str().unwrap().len(), MAX_WORD + 1024);
+        drop(door);
+        host.join().unwrap();
     }
 }
 
