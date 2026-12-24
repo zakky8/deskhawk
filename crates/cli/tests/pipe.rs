@@ -2300,8 +2300,15 @@ fn a_stop_that_can_start_no_thread_is_on_record_and_says_so() {
     assert_eq!((code, out.as_str()), (3, ""), "after {took:?}: {err}");
     let says = "\ndeskhawk: cannot look for the engine host's socket: no thread could be started";
     assert!(err.contains(says), "{err}");
+    // It is written last, on the only thread there is.
+    let lines: Vec<&str> = err.lines().collect();
     assert!(
-        err.starts_with("deskhawk: the stop is on record in "),
+        lines[0].starts_with("deskhawk: the stop is not on record yet (no thread could be started")
+            && lines[0].ends_with("; writing it now, without a time limit"),
+        "{err}"
+    );
+    assert!(
+        lines[1].starts_with("deskhawk: the stop is on record in "),
         "{err}"
     );
     let record = std::fs::read_to_string(bed.state().join("stopped")).expect("the record");
