@@ -120,7 +120,7 @@ Press `Ctrl+Alt+Shift+X`, or run `deskhawk stop`: no step sends input after it. 
 | 2. End the engine host | `deskhawk serve --shutdown` |
 | 3. Remove the program | With the install script: delete `%LOCALAPPDATA%\Programs\DeskHawk` and take it out of your user `PATH`. With Scoop: `scoop uninstall deskhawk` |
 | 4. Remove the skill | Delete `~/.claude/skills/deskhawk` (Claude Code) or `~/.agents/skills/deskhawk` (Codex) |
-| 5. Delete the records | Delete `%USERPROFILE%\.deskhawk`, and after 0.1.6 or older [the old folder](privacy.md#what-it-keeps-on-your-pc) too. This also removes a stop or an app limit |
+| 5. Delete the records | Delete `%USERPROFILE%\.deskhawk`. If you used 0.1.6 or older on Windows, delete [the old folder](privacy.md#what-it-keeps-on-your-pc) too. This also removes a stop or an app limit |
 
 If another program holds the stop key, `deskhawk status` says so. A program running as you can delete the record of a stop ([safety model](safety.md#what-deskhawk-does-not-protect-against)). More, also for other systems: [uninstall](install.md#uninstall).
 
