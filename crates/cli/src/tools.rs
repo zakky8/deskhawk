@@ -1696,7 +1696,8 @@ impl Session {
         };
         data.insert("audit_log".into(), json!(audit));
         data.insert("state_dir".into(), json!(state_dir));
-        let mut text = format::status_text(&st, audit.as_deref(), state_dir.as_deref());
+        let wayland = crate::on_wayland();
+        let mut text = format::status_text(&st, audit.as_deref(), state_dir.as_deref(), wayland);
         if let Some(presence) = &self.presence {
             presence.add_to(&mut data);
             text.push_str(&presence.line());

@@ -361,6 +361,25 @@ pub(crate) fn warn(text: &str) {
     let _ = writeln!(std::io::stderr().lock(), "deskhawk: {text}");
 }
 
+/// Is this a Wayland session, where no program can take the stop key? The
+/// Linux backend decides in the same way whether to take the key at all.
+pub(crate) fn on_wayland() -> bool {
+    #[cfg(all(feature = "engine", target_os = "linux"))]
+    {
+        use deskhawk_linux::session::{detect_session, SessionKind};
+
+        let var = |name: &str| std::env::var(name).ok();
+        let kind = detect_session(
+            var("XDG_SESSION_TYPE").as_deref(),
+            var("WAYLAND_DISPLAY").as_deref(),
+            var("DISPLAY").as_deref(),
+        );
+        kind == SessionKind::Wayland
+    }
+    #[cfg(not(all(feature = "engine", target_os = "linux")))]
+    false
+}
+
 /// Write to stdout in one piece. A reader that has gone away is not an error.
 pub(crate) fn print(text: &str) {
     let mut out = std::io::stdout().lock();
