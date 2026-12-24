@@ -51,10 +51,10 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ### The temporary folder
 
-Copilot CLI starts an MCP server with a temporary folder of its own: in the test the server's `TMPDIR` was a new folder such as `/tmp/copilot-7f18...`. DeskHawk on Linux and macOS keeps the socket of its engine host in the folder that `XDG_RUNTIME_DIR` names, and in the temporary folder when that variable is not set.
+When your terminal has no `TMPDIR`, which is usual on Linux, Copilot CLI gives an MCP server a temporary folder of its own: in the test the server's `TMPDIR` was a new folder such as `/tmp/copilot-7f18...`. When the terminal had a `TMPDIR`, the server got the same one. DeskHawk on Linux and macOS keeps the socket of its engine host in the folder that `XDG_RUNTIME_DIR` names, and in the temporary folder when that variable is not set.
 
 - With `XDG_RUNTIME_DIR` set, as a desktop login on Linux normally sets it, the plain entry connected.
-- Without it, the server did not find the engine host that a terminal had started, and Copilot CLI reported `MCP server process exited before completing the MCP initialize handshake (exit code 3)`.
+- Without it and without a `TMPDIR` in the terminal, the server did not find the engine host that a terminal had started, and Copilot CLI reported `MCP server process exited before completing the MCP initialize handshake (exit code 3)`.
 
 If you see that message, give the server your terminal's temporary folder. `echo $TMPDIR` in a terminal prints it; when that prints nothing, it is `/tmp`:
 
@@ -63,7 +63,7 @@ copilot mcp remove deskhawk
 copilot mcp add deskhawk --env TMPDIR=/tmp -- deskhawk mcp
 ```
 
-With that entry the server connected in the test. macOS normally has no `XDG_RUNTIME_DIR`, so the same may happen there; that is not tested. Windows uses a named pipe and no temporary folder; that is not tested either.
+With that entry the server connected in the test. macOS has no `XDG_RUNTIME_DIR`, but it gives every program a `TMPDIR`, which Copilot CLI passed on in the test on Linux; whether the plain entry connects on macOS is not tested. Windows uses a named pipe and no temporary folder; that is not tested either.
 
 ## Try it
 
@@ -93,8 +93,10 @@ On 2026-12-24, in an empty test folder with its own home folder, without a model
 | `deskhawk skill --install copilot --prefer`, then `copilot skill list` | `Personal skills: deskhawk` |
 | `copilot instruction list` | `Home copilot-instructions.md`, from `~/.copilot/copilot-instructions.md` |
 | The last two with `COPILOT_HOME` set | both read from that folder |
+| A script as MCP server that writes down three of its variables, with `XDG_RUNTIME_DIR`, `XDG_SESSION_ID` and `TMPDIR` set in the terminal | all three as in the terminal |
+| The same with no `TMPDIR` in the terminal | the first two as in the terminal, `TMPDIR` a new folder `/tmp/copilot-...` |
 
-The failing session ran as the user root, which the engine host refuses, so the server could not start a host of its own either. What happens for another user in that case is not tested.
+The failing session ran as the user root, which the engine host refuses, so the server could not start a host of its own either. Another user would most likely get a second engine host in that private folder: with the fake desktop, two temporary folders gave one user two hosts. A real desktop in that case is not tested.
 
 ## Good to know
 
