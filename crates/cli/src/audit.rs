@@ -161,6 +161,20 @@ fn logged(steps: &[Step], r: &StepResult) -> String {
             Ok(()) => r.step.clone(),
             Err(hidden) => format!("hold {hidden} {ms}ms"),
         },
+        Some(Step::Click {
+            target,
+            button,
+            count,
+            with,
+        }) if !with.is_empty() => match key(with) {
+            Ok(()) => r.step.clone(),
+            Err(hidden) => crate::limit::echo(&Step::Click {
+                target: target.clone(),
+                button: *button,
+                count: *count,
+                with: hidden,
+            }),
+        },
         Some(_) => r.step.clone(),
         None => r.step.split(' ').next().unwrap_or("").to_string(),
     }
@@ -357,6 +371,22 @@ pub(crate) mod tests {
                 "key shift+tab",
             ),
             (json!({ "key": "enter" }), "key enter", "key enter"),
+            // What is held around a click is no text either.
+            (
+                json!({ "click": "e1", "with": "ctrl+shift" }),
+                "click e1 with ctrl+shift",
+                "click e1 with ctrl+shift",
+            ),
+            (
+                json!({ "click": "e1", "with": "7" }),
+                "click e1 with 7",
+                "click e1 with <1 key>",
+            ),
+            (
+                json!({ "click": "e1", "with": TYPED }),
+                "click e1 with TYPED",
+                "click e1 with <23 chars>",
+            ),
             (
                 json!({ "hold": "down", "ms": 10 }),
                 "hold down 10ms",
@@ -635,6 +665,29 @@ pub(crate) mod tests {
         };
         assert_eq!(of(0), "wait_for element <4 chars> gone 5ms");
         assert_eq!(of(1), "wait_for change 5ms");
+    }
+
+    #[test]
+    fn a_click_with_something_that_is_no_held_key_has_its_length_only() {
+        let click = |with: &str| Step::Click {
+            target: deskhawk_core::Target::Ref("e1".into()),
+            button: deskhawk_core::MouseButton::Right,
+            count: 2,
+            with: with.into(),
+        };
+        for (with, expected) in [
+            ("ctrl+shift", "click e1 right x2 with ctrl+shift"),
+            ("7", "click e1 right x2 with <1 key>"),
+            (TYPED, "click e1 right x2 with <23 chars>"),
+            ("", "click e1 right x2"),
+        ] {
+            let mut echo = "click e1 right x2".to_string();
+            if !with.is_empty() {
+                echo.push_str(&format!(" with {with}"));
+            }
+            let r = result(0, &echo, Effect::Refused, Some(ErrorCode::OutOfScope));
+            assert_eq!(logged(&[click(with)], &r), expected);
+        }
     }
 
     #[test]
