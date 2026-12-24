@@ -14,7 +14,7 @@ Last updated: 2026-12-24.
 
 ## Should I use MCP or the command line?
 
-| | Command line and skill | MCP |
+| <span class="sr-only">What is compared</span> | Command line and skill | MCP |
 |---|---|---|
 | Use it when | Your agent can run shell commands (Claude Code, Codex) | Your app has no shell |
 | Added to every session | 275 characters: the skill's description | 8,929 bytes: the tool list (8,030) and the server's instructions (899) |

@@ -65,7 +65,7 @@ Not by default. `see`, `find`, `act` and `wait` return text. `deskhawk look --ou
 
 The accessibility tree is the list of controls that an app gives to screen readers, so an agent gets exact names, values, states and places as text. A screenshot shows everything that is visible, but the model must find the controls in the picture. DeskHawk reads the tree, and each reply says what changed.
 
-| | Accessibility tree, as DeskHawk reads it | Screenshot |
+| <span class="sr-only">What is compared</span> | Accessibility tree, as DeskHawk reads it | Screenshot |
 |---|---|---|
 | Shows | Buttons, fields, text and values that the app lists | All that is visible, also photos, charts and layout |
 | Does not show | What a photo or a chart shows, and what the app draws but does not list | Names, values and states as text: the model reads them from the picture |
