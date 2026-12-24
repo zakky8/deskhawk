@@ -41,7 +41,10 @@ def problems(docs, site, cargo):
             seen.setdefault((kind, value), page.name)
         if not first(r'<link rel="canonical" href="(.*?)"', text):
             found.append("%s: no canonical link" % page.name)
-        for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', text, re.S):
+        blocks = re.findall(r'<script type="application/ld\+json">(.*?)</script>', text, re.S)
+        if not blocks:
+            found.append("%s: no structured data" % page.name)
+        for block in blocks:
             try:
                 data = json.loads(block)
             except ValueError as e:
