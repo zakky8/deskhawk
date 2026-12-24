@@ -24,8 +24,9 @@ use super::gtk4::RESIZED;
 use super::MAX_ACTIONS;
 use crate::places::{self, Inside};
 use crate::roles::{self, Extra, Facts, Ifaces, MAX_VALUE};
+use crate::rows::Block;
 use crate::system::{Handle, ReadOut};
-use crate::tree::{self, CacheEntry, Row, Source, Walked, MAX_ELEMENTS};
+use crate::tree::{self, CacheEntry, Row, Source, Unread, Walked, MAX_ELEMENTS};
 
 /// `Component.GetExtents` coordinate types (atspi-common `CoordType`).
 pub const COORD_SCREEN: u32 = 0;
@@ -85,6 +86,11 @@ fn entry(
 
 struct AppSource<'a> {
     a11y: &'a A11y,
+    /// The window that is read.
+    frame: &'a Handle,
+    /// The coordinate type for the places of cells, where the app is one that
+    /// is asked for those that show.
+    cells_by_place: Option<u32>,
     /// The app the window belongs to; the cache is this app's.
     bus: &'a str,
     cache: HashMap<String, Row>,
@@ -182,6 +188,13 @@ impl Source for AppSource<'_> {
             .map(|reply| bus::handles(reply, MAX_ELEMENTS))
             .collect())
     }
+
+    fn cells(&mut self, lists: &[Handle]) -> Result<Vec<Option<Block>>> {
+        match self.cells_by_place {
+            Some(coord) => super::rows::of_lists(self.a11y, self.frame, lists, coord, self.end),
+            None => Ok(vec![None; lists.len()]),
+        }
+    }
 }
 
 /// Ask the app for its cache, and learn whether that leaves out the menus.
@@ -259,12 +272,21 @@ pub enum Places<'a> {
 
 type Locate<'a> = dyn Fn(Rect) -> Option<Inside> + 'a;
 
+/// What is particular about the lists of an app.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Lists {
+    /// [`roles::made_with_gtk4`].
+    pub rows_tell_late: bool,
+    /// [`roles::made_with_gtk3`].
+    pub cells_by_place: bool,
+}
+
 /// Read the window whose frame object is `frame`.
 pub fn read(
     a11y: &A11y,
     frame: &Handle,
     places: &Places<'_>,
-    rows_tell_late: bool,
+    lists: Lists,
     deadline: Duration,
 ) -> Result<ReadOut> {
     let (coord, shift) = match places {
@@ -280,6 +302,8 @@ pub fn read(
     let cached = cache.len();
     let mut source = AppSource {
         a11y,
+        frame,
+        cells_by_place: lists.cells_by_place.then_some(coord),
         bus: &frame.bus,
         cache,
         uncounted: uncounted.then_some(frame.bus.as_str()),
@@ -293,7 +317,7 @@ pub fn read(
         // The frame itself did not answer: the window is gone.
         return Err(deskhawk_core::Error::stale("the window is gone"));
     }
-    let facts = tree::all_facts(&walked, rows_tell_late);
+    let facts = tree::all_facts(&walked, lists.rows_tell_late);
     let needs = tree::plan_reads(&walked, &facts);
 
     // One batch: rectangles, numbers and the lengths of texts.
@@ -374,7 +398,8 @@ pub fn read(
     }
 
     let nodes = tree::build_nodes(&walked, &facts, &extras, shift);
-    let unread = (0..walked.len()).filter(|i| walked[*i].unread).collect();
+    let unread = walked.iter().map(|w| w.unread).enumerate();
+    let unread = unread.filter(|(_, u)| *u != Unread::Nothing).collect();
     let default_off = tree::default_is_off(&walked);
     let handles: Vec<Handle> = walked.into_iter().map(|w| w.handle).collect();
     let ms = started.elapsed().as_secs_f64() * 1000.0;

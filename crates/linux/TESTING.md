@@ -262,6 +262,26 @@ openbox) and in a headless Wayland session (weston 13):
   at, Enter went to the folder `/`. A line break inside a `type` step does not
   wait.
 
+- The rows of a GTK 3 list or tree (`GtkTreeView`, GTK 3.24.41). Such a list
+  says that it manages its cells itself, and there can be a million of them. So
+  only those that show are asked for: the list is asked which cell is at points
+  down its middle and along one row, and then for the places of the cells found.
+  A cell counts when its middle is inside the list and the list names its row
+  there; the ones under the column headers do not. The bounds are in
+  `crates/linux/src/rows.rs`. On X11 this gave the rows, columns and marks of small
+  programs with a plain list, one of 100,000 rows, one with 20 columns, a tree
+  and a sorted list, of the list view of Thunar 4.18.8 and of the file chooser of
+  Mousepad 0.6.1, also after scrolling. In the Wayland session the rows of a list
+  and of a tree were read, and a click was refused.
+- To activate a row of such a list hands that row to the program, and the
+  program can take the selected one instead. In the file chooser of Mousepad
+  `invoke` on one file opened the file that was selected before, and the step
+  was `confirmed`. So `invoke` is refused unless the row is the only one that is
+  selected. `click` and then `invoke` opened the right file in every try, and the
+  right folder in Thunar.
+- Clicks and presses on named rows while the list was scrolled, sorted, or lost
+  and got a row: each reached the row that it named or was not done.
+
 A name with a dot in it, such as "window.close" or "clipboard.copy", is a
 command of GTK 4. The engine takes none of those but the two that open and close
 a row of a list.
@@ -522,13 +542,15 @@ Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
 - `select` on most tabs of a GTK 4 notebook that has a hidden page which is not
   its last one, see section 6. The step is refused. Another page can show for a
   moment before the one from before is asked for again.
-- The rows of a GTK 3 list or tree (`GtkTreeView`) are not read, so `see` and
-  `find` show none of them: the list view and the side pane of Thunar 4.18.8,
-  the file list of the GTK 3 file chooser, a list of yad. Such a list says that
-  it manages its cells itself, and the reading leaves the cells of those out on
-  purpose, because there can be a million of them. It has the state word
-  `rows_not_read`, and a `find` without a match names it. The icon view of
-  Thunar tells of no items at all, so nothing marks it. Seen on 2026-12-24.
+- Of a GTK 3 list or tree (`GtkTreeView`) only the rows that show are read, up
+  to a bound, see section 6. The others are marked by `more_rows_not_read`.
+- `select` on a row of such a list, and the check mark in a cell: the list
+  answers no to the first and tells nothing of the second.
+- The rows of a list that manages them itself and is no table, such as the
+  places in the GTK 3 file chooser (a `GtkListBox`). It has the state word
+  `rows_not_read`, and a `find` without a match names it.
+- The items of the icon view of Thunar 4.18.8. Its view reports no children
+  and names nothing at any point that it is asked about, so nothing marks it.
 - Wayland: real input, bringing a window to the front, the guard, the stop
   key and `look` (the portal routes are not built).
 - Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,

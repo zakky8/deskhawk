@@ -48,7 +48,7 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
   e32 button "Save" [1392,842 92x32] invoke
 ```
 
-A control line holds, in order: the ref, the role, the name, `= "value"` when the control has one, the rectangle as `[x,y WxH]` in screen pixels, state words such as `disabled`, `focused` or `checked`, and the actions the control supports. `closes_window` marks the close button of the window's own title bar. After 0.2.1, `rows_not_read` on Linux marks a list, table or tree whose rows are not among the controls: what `find` does not find can be in one of them. `find` then names such lists in a note under `no matches`, and in `not_read` in the JSON; `look` shows them, where it works.
+A control line holds, in order: the ref, the role, the name, `= "value"` when the control has one, the rectangle as `[x,y WxH]` in screen pixels, state words such as `disabled`, `focused` or `checked`, and the actions the control supports. `closes_window` marks the close button of the window's own title bar. After 0.2.1, two state words on Linux mark a list, table or tree with rows that are not among the controls: with `rows_not_read` none of them are, with `more_rows_not_read` only those are that show, or some of them. What `find` does not find can be in one of the others. `find` then names such lists in a note under `no matches`, and in `not_read` in the JSON. In the second kind, scroll and look again; `look` shows both, where it works.
 
 | Option | Meaning |
 |---|---|
@@ -119,7 +119,7 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 | Step | What it does |
 |---|---|
-| `invoke <ref>` | Press a control through its own action. The pointer does not move. After 0.2.1, on Linux a control that is `disabled` is first given up to one second to be enabled by its program, and is then pressed as it is, unless its name, its role or its place in the window changed meanwhile: then the step ends with `stale_ref` |
+| `invoke <ref>` | Press a control through its own action. The pointer does not move. After 0.2.1, on Linux a control that is `disabled` is first given up to one second to be enabled by its program, and is then pressed as it is, unless its name, its role or its place in the window changed meanwhile: then the step ends with `stale_ref`. A row of a list in a GTK 3 program is pressed only while it is the one row that is selected, because such a program can act on the selected rows instead of the one that is pressed: `click` it first. This does what a double click does |
 | `set <ref> <text>` | Replace the text of an edit field. `confirmed` when the field then holds that text, also when the field tidied it: case and spaces, and in a text of one line a slash at the end, the format of a number, or the digits a float adds to it (`0.3` read back as `0.30000001192092896`). The reply then shows the value it holds. Line breaks inside the text must be kept. Anything else is not `confirmed`, and the reply shows the value when it can be read |
 | <code>toggle &lt;ref&gt; [on&#124;off]</code> | Set a checkbox or switch |
 | `select <ref>` | Select a list item, tab or radio button. After 0.2.1, on Linux it is refused in a list of a GTK 4 program that holds rows it does not show, such as a long or a filtered one, because the program does not tell which of all its rows this one is. The same goes for the tabs of a GTK 4 notebook that has a page whose tab it does not show: a step that is refused there can show another page for a moment, and then asks for the one from before again |

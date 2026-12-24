@@ -31,6 +31,7 @@ use crate::plan::{self, Ev, KeyState, Unit};
 use crate::roles;
 use crate::system::MenuOp;
 use crate::system::{Caps, ElementOp, Handle, ReadOut, Sent, System, WindowEvent};
+use crate::tree::Unread;
 use crate::under::Under;
 use crate::{Key, LinuxConfig, LinuxDesktop};
 
@@ -41,6 +42,7 @@ const CT_COMBOBOX: i32 = 50003;
 const CT_EDIT: i32 = 50004;
 const CT_LISTITEM: i32 = 50007;
 const CT_LIST: i32 = 50008;
+const CT_DATAITEM: i32 = 50029;
 const CT_TEXT: i32 = 50020;
 const CT_WINDOW: i32 = 50032;
 
@@ -1611,18 +1613,21 @@ fn a_list_whose_rows_are_left_out_says_so_in_a_default_see() {
     fake.add(window(1, "Open", true), vec![list, read]);
     let named = |d: &LinuxDesktop| {
         let see = d.see(&WindowSel::Focused, &SeeOptions::default()).unwrap();
-        let unread = |e: &&deskhawk_core::Element| {
-            e.states.iter().any(|s| s == deskhawk_core::ROWS_NOT_READ)
-        };
-        let lists = see.elements.iter().filter(unread);
-        lists.map(|e| e.name.clone()).collect::<Vec<_>>()
+        let lists = see.elements.iter().filter(|e| !e.states.is_empty());
+        let told = lists.map(|e| format!("{} {}", e.name, e.states.join(" ")));
+        told.collect::<Vec<_>>()
     };
     assert_eq!(named(&fake.desktop()), [""; 0]);
     let at = fake.state().trees[&1]
         .iter()
         .position(|n| n.name == "Files");
-    fake.state().desk.unread = vec![at.unwrap()];
-    assert_eq!(named(&fake.desktop()), ["Files"]);
+    for (unread, told) in [
+        (Unread::All, "Files rows_not_read"),
+        (Unread::Some, "Files more_rows_not_read"),
+    ] {
+        fake.state().desk.unread = vec![(at.unwrap(), unread)];
+        assert_eq!(named(&fake.desktop()), [told]);
+    }
 }
 
 #[test]
@@ -1846,6 +1851,28 @@ fn a_click_without_a_mouse_asks_about_the_action_that_it_does() {
             assert!(fake.state().inputs.is_empty());
         }
     }
+}
+
+/// To press the cell of a list is what a double click does. Where it cannot
+/// be selected, nothing stands in for a click on it.
+#[test]
+fn a_click_without_a_mouse_does_not_press_a_cell() {
+    let fake = Fake::quiet(wayland());
+    let cell = RawNode {
+        can_invoke: true,
+        ..node(CT_DATAITEM, "letter.txt", 1)
+    };
+    fake.add(window(1, "Files", true), vec![cell]);
+    let d = fake.desktop();
+    let target = ref_of(&d, "letter.txt");
+    let r = d.act(&[click_with(on(&target), "")], true).remove(0);
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Refused, Some(ErrorCode::Unsupported))
+    );
+    assert!(fake.state().ops.is_empty());
+    let r = d.act(&[Step::Invoke { target }], true).remove(0);
+    assert_eq!(r.error, None, "{r:?}");
 }
 
 #[test]

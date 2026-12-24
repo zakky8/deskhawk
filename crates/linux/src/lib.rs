@@ -47,6 +47,7 @@ pub mod pairs;
 pub mod places;
 pub mod plan;
 pub mod roles;
+pub mod rows;
 pub mod session;
 pub mod signals;
 pub mod system;

@@ -35,6 +35,7 @@ mod menus;
 mod pretend;
 mod programs;
 mod reader;
+mod rows;
 mod selection;
 mod x11;
 mod xwatch;
@@ -53,7 +54,7 @@ use deskhawk_scene::paste::{Clipboard, Lent};
 
 use self::bus::{A11y, Args, Call, ObjectRef, Speed};
 use self::events::Events;
-use self::reader::Places;
+use self::reader::{Lists, Places};
 use self::x11::X;
 use self::xwatch::Watch;
 use crate::engine::{lock, Hub};
@@ -723,8 +724,11 @@ impl System for LinuxSystem {
             Counts::Content => Places::Inside(Some(&inside)),
             Counts::Wrong => Places::Inside(None),
         };
-        let rows_tell_late = self.is_gtk4(&frame.bus)?;
-        reader::read(&self.a11y, &frame, &places, rows_tell_late, deadline)
+        let lists = Lists {
+            rows_tell_late: self.is_gtk4(&frame.bus)?,
+            cells_by_place: self.is_gtk3(&frame.bus)?,
+        };
+        reader::read(&self.a11y, &frame, &places, lists, deadline)
     }
 
     fn is_silent(&self, id: u64) -> bool {
@@ -734,7 +738,9 @@ impl System for LinuxSystem {
 
     fn element_op(&self, handle: &Handle, op: &ElementOp) -> Result<()> {
         match op {
-            ElementOp::Invoke => self.do_action(handle, ActionWant::Default, &|| Ok(())),
+            ElementOp::Invoke => {
+                self.do_action(handle, ActionWant::Default, &|| self.is_what_opens(handle))
+            }
             ElementOp::Set(text) => self.set(handle, text),
             ElementOp::Toggle(to) => {
                 if let Some(to) = to {
@@ -809,6 +815,9 @@ impl System for LinuxSystem {
     fn reaches(&self, window: u64, handle: &Handle, x: i32, y: i32) -> Result<()> {
         if self.is_told_inside(window)? {
             return self.answers_at(window, handle, (x, y));
+        }
+        if self.is_gtk3(&handle.bus)? {
+            return self.is_cell_at(window, handle, (x, y));
         }
         Ok(())
     }
@@ -1147,6 +1156,7 @@ impl System for LinuxSystem {
 mod tests {
     use super::pretend::{Kind, Pretend};
     use super::*;
+    use crate::tree::Unread;
 
     #[test]
     fn a_window_that_is_not_listed_any_more_closed() {
@@ -1290,5 +1300,98 @@ mod tests {
         let rows = read.nodes.iter().filter(|n| !n.name.is_empty());
         let offered: Vec<bool> = rows.map(|n| n.can_select).collect();
         assert_eq!(offered, [true; 4]);
+    }
+
+    const ROWS: [&str; 9] = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"];
+
+    /// A GTK 3 list of these many rows, scrolled so that `top` is the first.
+    /// Four of them fit below its headers.
+    fn table(rows: usize, top: usize) -> Pretend {
+        let rows: Vec<(&'static str, bool)> = ROWS[..rows].iter().map(|r| (*r, true)).collect();
+        let p = Pretend::new(Kind::Table, &rows, None);
+        lock(&p.program).top = top;
+        p
+    }
+
+    fn rows_read(p: &Pretend) -> (Vec<String>, Vec<(usize, Unread)>) {
+        let read = p.sys.read_window(p.window, Duration::from_secs(5)).unwrap();
+        let rows = read.nodes.iter().filter(|n| !n.name.is_empty());
+        for row in rows.clone() {
+            assert!(row.can_invoke && !row.can_select, "{row:?}");
+        }
+        (rows.map(|n| n.name.clone()).collect(), read.unread)
+    }
+
+    #[test]
+    fn a_read_holds_the_rows_of_a_gtk_3_list_that_show() {
+        let owned = |rows: &[&str]| rows.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            rows_read(&table(9, 0)),
+            (owned(&ROWS[..4]), vec![(1, Unread::Some)])
+        );
+        let scrolled = table(9, 3);
+        assert_eq!(rows_read(&scrolled).0, ROWS[3..7]);
+        // Of the others it asks only for the ones beside those.
+        assert!(lock(&scrolled.program).cells_told <= 8);
+        // All of a short list is there, and nothing says that it is not.
+        assert_eq!(rows_read(&table(3, 0)), (owned(&ROWS[..3]), Vec::new()));
+    }
+
+    #[test]
+    fn only_the_lists_of_the_program_itself_are_asked_and_only_some_of_them() {
+        let p = table(9, 0);
+        let (own, other) = (p.list(), Handle::new(":1.99", "/list"));
+        let frame = Handle::new(&own.bus, "/window");
+        let end = Instant::now() + Duration::from_secs(5);
+        let read = |lists: &[Handle]| -> Vec<usize> {
+            let blocks = rows::of_lists(&p.sys.a11y, &frame, lists, 0, end).unwrap();
+            let cells = blocks
+                .iter()
+                .map(|b| b.as_ref().map_or(0, |b| b.cells.len()));
+            cells.collect()
+        };
+        assert_eq!(read(&[other.clone(), own.clone(), other]), [0, 4, 0]);
+        let many = vec![own; crate::rows::MAX_LISTS + 1];
+        let mut told = vec![4; crate::rows::MAX_LISTS];
+        told.push(0);
+        assert_eq!(read(&many), told);
+    }
+
+    #[test]
+    fn a_click_goes_to_a_row_only_while_that_is_still_there() {
+        let p = table(9, 0);
+        let (row, at) = (p.item("r2"), (50, 70));
+        let reaches = |at: (i32, i32)| p.sys.reaches(p.window, &row, at.0, at.1);
+        assert_eq!(reaches(at), Ok(()));
+        // The headers, and the row beside it.
+        for other in [(50, 10), (50, 50), (50, 90)] {
+            assert_eq!(reaches(other).unwrap_err().code, ErrorCode::Refused);
+        }
+        lock(&p.program).top = 1;
+        let refused = reaches(at).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Refused);
+        assert!(refused.message.contains("something else"), "{refused:?}");
+        // Only a cell is asked about.
+        assert_eq!(p.sys.reaches(p.window, &p.list(), 50, 10), Ok(()));
+    }
+
+    #[test]
+    fn only_the_one_selected_row_of_a_gtk_3_list_is_activated() {
+        let p = table(9, 0);
+        let row = p.item("r2");
+        for (selected, others) in [(None, 0), (Some(3), 0), (Some(2), 1)] {
+            {
+                let mut program = lock(&p.program);
+                (program.selected, program.others_selected) = (selected, others);
+            }
+            let refused = p.sys.element_op(&row, &ElementOp::Invoke).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Refused);
+            assert!(refused.message.ends_with("click it first"), "{refused:?}");
+            assert!(lock(&p.program).asked.is_empty(), "{selected:?} {others}");
+        }
+        lock(&p.program).others_selected = 0;
+        assert_eq!(p.sys.element_op(&row, &ElementOp::Invoke), Ok(()));
+        // By its third action: the first would open or close a branch.
+        assert_eq!(lock(&p.program).asked, ["2 r2"]);
     }
 }

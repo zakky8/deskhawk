@@ -11,6 +11,7 @@ use deskhawk_scene::scene::RawNode;
 use crate::roles::{self, Extra, Facts, Ifaces, TextUse, STATE_MANAGES_DESCENDANTS};
 use crate::roles::{ROLE_MENU, STATE_ENABLED, STATE_EXPANDED, STATE_IS_DEFAULT};
 use crate::roles::{STATE_SELECTABLE, STATE_SELECTED, STATE_SENSITIVE, STATE_SHOWING};
+use crate::rows::Block;
 use crate::system::Handle;
 
 /// A read stops here and is marked truncated.
@@ -51,6 +52,23 @@ pub struct Row {
 pub trait Source {
     fn rows(&mut self, objects: &[Handle]) -> Result<Vec<Option<Row>>>;
     fn children(&mut self, objects: &[Handle]) -> Result<Vec<Vec<Handle>>>;
+    /// The cells that show of lists that manage their cells themselves.
+    /// `None` for a list that cannot be asked for them.
+    fn cells(&mut self, lists: &[Handle]) -> Result<Vec<Option<Block>>> {
+        Ok(vec![None; lists.len()])
+    }
+}
+
+/// What of a list that manages its cells itself is not among the objects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unread {
+    /// Nothing, as for everything that is not such a list.
+    #[default]
+    Nothing,
+    /// Some rows or cells: those out of sight, or beyond a bound.
+    Some,
+    /// Any row, if it has rows.
+    All,
 }
 
 /// One object of the walk, in document order.
@@ -61,9 +79,10 @@ pub struct Walked {
     pub depth: u16,
     /// Index of the parent in the walk's output.
     pub parent: Option<usize>,
-    /// Its children are left out, if it has any, because it manages them
+    pub unread: Unread,
+    /// It is a cell, or a part of one, of a list that manages its cells
     /// itself.
-    pub unread: bool,
+    pub cell: bool,
 }
 
 struct Slot {
@@ -71,22 +90,25 @@ struct Slot {
     row: Option<Row>,
     kids: Vec<usize>,
     depth: u16,
-    unread: bool,
+    unread: Unread,
+    cell: bool,
 }
 
 /// Walk the tree under `root`, level by level, to at most `cap` objects.
 /// Returns the objects in document order and whether the tree was cut.
 ///
 /// The children of an object that manages its descendants (a table with a
-/// million virtual cells) are not walked. An object reached twice is kept
-/// once, so a tree with a loop ends.
+/// million virtual cells) are not asked for. The source can know the cells
+/// that show, and those are walked. An object reached twice is kept once, so
+/// a tree with a loop ends.
 pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walked>, bool)> {
     let mut arena = vec![Slot {
         handle: root.clone(),
         row: None,
         kids: Vec::new(),
         depth: 0,
-        unread: false,
+        unread: Unread::Nothing,
+        cell: false,
     }];
     let mut seen: HashSet<Handle> = HashSet::new();
     seen.insert(root.clone());
@@ -97,16 +119,23 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
         let handles: Vec<Handle> = level.iter().map(|i| arena[*i].handle.clone()).collect();
         let rows = src.rows(&handles)?;
         let mut ask: Vec<usize> = Vec::new();
+        let mut managing: Vec<usize> = Vec::new();
         let mut known: Vec<(usize, Vec<Handle>)> = Vec::new();
         for (i, row) in level.iter().zip(rows) {
             let Some(mut row) = row else { continue };
             let kids = std::mem::replace(&mut row.children, Kids::None);
             let deep = arena[*i].depth >= MAX_DEPTH;
             let manages = row.states & STATE_MANAGES_DESCENDANTS != 0;
+            let asked = roles::has_cells(row.role) && row.states & STATE_SHOWING != 0;
             arena[*i].row = Some(row);
             match kids {
                 Kids::None => {}
-                _ if manages => arena[*i].unread = true,
+                _ if manages => {
+                    arena[*i].unread = Unread::All;
+                    if asked && !deep {
+                        managing.push(*i);
+                    }
+                }
                 Kids::Known(list) if deep => truncated |= !list.is_empty(),
                 Kids::Ask if deep => truncated = true,
                 Kids::Known(list) => known.push((*i, list)),
@@ -117,8 +146,18 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
             let handles: Vec<Handle> = ask.iter().map(|i| arena[*i].handle.clone()).collect();
             let lists = src.children(&handles)?;
             known.extend(ask.into_iter().zip(lists));
-            known.sort_by_key(|(i, _)| *i);
         }
+        if !managing.is_empty() {
+            let handles: Vec<Handle> = managing.iter().map(|i| arena[*i].handle.clone()).collect();
+            for (i, block) in managing.into_iter().zip(src.cells(&handles)?) {
+                let Some(Block { cells, more }) = block else {
+                    continue;
+                };
+                arena[i].unread = if more { Unread::Some } else { Unread::Nothing };
+                known.push((i, cells));
+            }
+        }
+        known.sort_by_key(|(i, _)| *i);
         let mut next = Vec::new();
         'level: for (parent, list) in known {
             for h in list {
@@ -134,12 +173,15 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
                 }
                 let index = arena.len();
                 let depth = arena[parent].depth + 1;
+                let managed = |row: &Row| row.states & STATE_MANAGES_DESCENDANTS != 0;
+                let cell = arena[parent].cell || arena[parent].row.as_ref().is_some_and(managed);
                 arena.push(Slot {
                     handle: h,
                     row: None,
                     kids: Vec::new(),
                     depth,
-                    unread: false,
+                    unread: Unread::Nothing,
+                    cell,
                 });
                 arena[parent].kids.push(index);
                 next.push(index);
@@ -163,6 +205,7 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
             depth: arena[i].depth,
             parent,
             unread: arena[i].unread,
+            cell: arena[i].cell,
         });
         let me = placed[i];
         for kid in arena[i].kids.iter().rev() {
@@ -215,7 +258,7 @@ pub fn cache_rows(bus: &str, entries: Vec<CacheEntry>) -> HashMap<String, Row> {
             Some(list) if list.is_empty() => Kids::None,
             Some(list) => Kids::Known(list),
             None if e.count < 0 && open_menu(e.role, e.states) => Kids::Ask,
-            // The walk does not ask for these, and marks their list.
+            // The walk does not ask for these, only for the cells that show.
             None if e.count < 0 && e.states & STATE_MANAGES_DESCENDANTS != 0 => Kids::Ask,
             None if e.count <= 0 => Kids::None,
             None => match by_parent.remove(&e.object.path) {
@@ -307,7 +350,12 @@ pub fn all_facts(walked: &[Walked], rows_tell_late: bool) -> Vec<Facts> {
             } else {
                 w.row.states
             };
-            roles::facts(w.row.role, states, w.row.ifaces, parent_selects)
+            let facts = roles::facts(w.row.role, states, w.row.ifaces, parent_selects);
+            if w.cell {
+                roles::facts_of_a_cell(facts, w.row.ifaces)
+            } else {
+                facts
+            }
         })
         .collect()
 }
@@ -433,6 +481,9 @@ mod tests {
         row_calls: usize,
         kid_calls: usize,
         fail_after: Option<usize>,
+        /// What is told of the lists that manage their cells.
+        blocks: HashMap<Handle, Block>,
+        lists_asked: Vec<Handle>,
     }
 
     impl Fake {
@@ -466,6 +517,10 @@ mod tests {
                 .iter()
                 .map(|o| self.kids.get(o).cloned().unwrap_or_default())
                 .collect())
+        }
+        fn cells(&mut self, lists: &[Handle]) -> Result<Vec<Option<Block>>> {
+            self.lists_asked.extend_from_slice(lists);
+            Ok(lists.iter().map(|l| self.blocks.get(l).cloned()).collect())
         }
     }
 
@@ -563,8 +618,8 @@ mod tests {
             let (walked, _) = walk(&h("w"), &mut f, MAX_ELEMENTS).unwrap();
             walked.last().unwrap().unread
         };
-        assert!(list(STATE_MANAGES_DESCENDANTS));
-        assert!(!list(0), "nothing is known about its rows");
+        assert_eq!(list(STATE_MANAGES_DESCENDANTS), Unread::All);
+        assert_eq!(list(0), Unread::Nothing, "nothing is known about its rows");
     }
 
     #[test]
@@ -708,8 +763,100 @@ mod tests {
         assert!(!cut);
         assert_eq!(names(&walked), vec![pair("win", 0), pair("table", 1)]);
         // The table is marked for what was left out, and only the table.
-        let unread: Vec<bool> = walked.iter().map(|w| w.unread).collect();
-        assert_eq!(unread, vec![false, true]);
+        let unread: Vec<Unread> = walked.iter().map(|w| w.unread).collect();
+        assert_eq!(unread, vec![Unread::Nothing, Unread::All]);
+    }
+
+    /// A window with a list between two buttons. The list has a cell of two
+    /// parts and one of its own, and says so when it is asked.
+    fn with_a_list(more: bool) -> Fake {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["before", "list", "after"]);
+        f.add("before", ROLE_BUTTON, &[]);
+        f.add("after", ROLE_BUTTON, &[]);
+        f.add("list", ROLE_TABLE, &["never asked for"]);
+        f.rows.get_mut(&h("list")).unwrap().states |= STATE_MANAGES_DESCENDANTS;
+        f.rows.get_mut(&h("list")).unwrap().ifaces = Ifaces(Ifaces::SELECTION);
+        f.add("cell", ROLE_TABLE_CELL, &["icon", "text"]);
+        for name in ["icon", "text", "size"] {
+            f.add(name, ROLE_TABLE_CELL, &[]);
+        }
+        for name in ["text", "size"] {
+            let cell = f.rows.get_mut(&h(name)).unwrap();
+            cell.states |= STATE_SELECTABLE;
+            cell.ifaces = Ifaces(Ifaces::ACTION | Ifaces::TEXT);
+        }
+        let cells = vec![h("cell"), h("size")];
+        f.blocks.insert(h("list"), Block { cells, more });
+        f
+    }
+
+    #[test]
+    fn the_cells_that_a_list_tells_are_walked_in_its_place() {
+        for (more, unread) in [(true, Unread::Some), (false, Unread::Nothing)] {
+            let mut f = with_a_list(more);
+            let (walked, cut) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+            assert!(!cut);
+            let told = [
+                ("win", 0),
+                ("before", 1),
+                ("list", 1),
+                ("cell", 2),
+                ("icon", 3),
+                ("text", 3),
+                ("size", 2),
+                ("after", 1),
+            ];
+            assert_eq!(names(&walked), told.map(|(n, d)| pair(n, d)));
+            for w in &walked {
+                let list = w.row.name == "list";
+                let left_out = if list { unread } else { Unread::Nothing };
+                assert_eq!(w.unread, left_out, "{}", w.row.name);
+                let cell = ["cell", "icon", "text", "size"].contains(&w.row.name.as_str());
+                assert_eq!(w.cell, cell, "{}", w.row.name);
+            }
+            // Its cells offer less than other elements like them.
+            let facts = all_facts(&walked, false);
+            let selects = walked.iter().zip(&facts).filter(|(_, f)| f.can_select);
+            assert_eq!(selects.count(), 0);
+            let presses = walked.iter().zip(&facts).filter(|(_, f)| f.can_invoke);
+            let presses: Vec<&str> = presses.map(|(w, _)| w.row.name.as_str()).collect();
+            assert_eq!(presses, ["text", "size"]);
+        }
+    }
+
+    #[test]
+    fn only_a_table_that_shows_is_asked_for_its_cells() {
+        let asked = |role: u32, states: u64| {
+            let mut f = with_a_list(false);
+            let list = f.rows.get_mut(&h("list")).unwrap();
+            (list.role, list.states) = (role, states);
+            let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+            (f.lists_asked.len(), walked[2].unread)
+        };
+        let manages = LIVE | STATE_MANAGES_DESCENDANTS;
+        assert_eq!(asked(ROLE_TABLE, manages), (1, Unread::Nothing));
+        assert_eq!(asked(ROLE_TREE_TABLE, manages), (1, Unread::Nothing));
+        assert_eq!(asked(ROLE_LIST, manages), (0, Unread::All));
+        assert_eq!(
+            asked(ROLE_TABLE, STATE_MANAGES_DESCENDANTS),
+            (0, Unread::All)
+        );
+        // Any other table is read through its children, as ever.
+        assert_eq!(asked(ROLE_TABLE, LIVE), (0, Unread::Nothing));
+    }
+
+    #[test]
+    fn cells_count_towards_the_most_elements_of_a_window() {
+        let mut f = with_a_list(false);
+        // Beside the list is a pane, so both are asked for at one time. What
+        // comes first in the window is kept.
+        f.add("after", ROLE_PANEL, &["last"]);
+        f.add("last", ROLE_BUTTON, &[]);
+        let (walked, cut) = walk(&h("win"), &mut f, 6).unwrap();
+        assert!(cut);
+        let kept: Vec<&str> = walked.iter().map(|w| w.row.name.as_str()).collect();
+        assert_eq!(kept, ["win", "before", "list", "cell", "size", "after"]);
     }
 
     #[test]
@@ -721,7 +868,7 @@ mod tests {
         table.states |= STATE_MANAGES_DESCENDANTS;
         table.children = Kids::None;
         let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
-        assert!(walked.iter().all(|w| !w.unread));
+        assert!(walked.iter().all(|w| w.unread == Unread::Nothing));
     }
 
     #[test]

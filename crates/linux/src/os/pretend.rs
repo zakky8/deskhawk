@@ -3,13 +3,16 @@
 //!
 //! What it answers is what programs made with GTK 4.14.5 answered on
 //! 2026-12-24: a list tells the rows that it shows and selects by the number
-//! among all that it holds, and a notebook does the same with its pages.
+//! among all that it holds, and a notebook does the same with its pages. The
+//! table does as a list of GTK 3.24.41 did on that day: it tells which cell is
+//! at a point, and a cell that is out of sight has no place.
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use deskhawk_core::Rect;
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::message::Type;
@@ -37,19 +40,36 @@ pub enum Kind {
     Notebook,
     /// Tabs that are buttons.
     Switcher,
+    /// Rows of a GTK 3 list, with one cell each: see [`Program::top`].
+    Table,
 }
+
+/// The place of the table. The column headers are as high as one row.
+pub const TABLE: Rect = Rect {
+    x: 0,
+    y: 0,
+    w: 100,
+    h: 100,
+};
+const ROW: i32 = 20;
 
 pub struct Program {
     kind: Kind,
     /// Every row or page that there is, and whether it shows.
     items: Vec<(&'static str, bool)>,
     /// The number of the selected one, among all.
-    selected: Option<usize>,
+    pub selected: Option<usize>,
     /// A press shows after its item was asked for its states this often, as
     /// GTK 4 lets a button look pressed first.
     pressed: Option<(usize, u32)>,
+    /// The first row of a table that shows, below its headers.
+    pub top: usize,
     /// What happens while the program is asked to select something.
     pub meanwhile: Option<Box<dyn Fn() + Send>>,
+    /// So many rows of a table are selected besides that one.
+    pub others_selected: i32,
+    /// How many cells a table was asked for.
+    pub cells_told: usize,
     /// Each request that changes something.
     pub asked: Vec<String>,
 }
@@ -64,6 +84,21 @@ impl Program {
         self.selected.map(|i| self.items[i].0)
     }
 
+    /// The place of a row of the table.
+    fn row_place(&self, item: usize) -> (i32, i32, i32, i32) {
+        let below = (item as i32 - self.top as i32) * ROW + ROW;
+        if (ROW..TABLE.h).contains(&below) {
+            (0, below, TABLE.w, ROW)
+        } else {
+            (i32::MIN, i32::MIN, TABLE.w, ROW)
+        }
+    }
+
+    fn row_at(&self, y: i32) -> Option<usize> {
+        let row = usize::try_from(y / ROW - 1).ok()? + self.top;
+        (row < self.items.len()).then_some(row)
+    }
+
     fn select(&mut self, item: usize) {
         // Hidden pages do not come to the front. Hidden rows are selected.
         if self.items.get(item).is_some_and(|i| i.1) || self.kind == Kind::List {
@@ -73,6 +108,9 @@ impl Program {
 
     fn states(&self, path: &str) -> u64 {
         let there = STATE_ENABLED | STATE_SENSITIVE | STATE_SHOWING | STATE_VISIBLE;
+        if path == "/list" && self.kind == Kind::Table {
+            return there | STATE_MANAGES_DESCENDANTS;
+        }
         match item_of(path) {
             Some(item) if self.selected == Some(item) => there | STATE_SELECTED,
             _ => there,
@@ -102,6 +140,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
     let number = || body.deserialize::<i32>().ok();
     let list_role = match p.kind {
         Kind::List => ROLE_LIST,
+        Kind::Table => ROLE_TABLE,
         _ => ROLE_PAGE_TAB_LIST,
     };
     macro_rules! say {
@@ -116,10 +155,22 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             say!(match property {
                 "IsEnabled" => Value::from(true),
                 "ToolkitName" => Value::from("GTK"),
+                "Version" if p.kind == Kind::Table => Value::from("3.24.41"),
                 "Version" => Value::from("4.14.5"),
+                "NRows" if p.kind == Kind::Table => Value::from(p.items.len() as i32),
+                "NColumns" if p.kind == Kind::Table => Value::from(1),
+                "NSelectedRows" if p.kind == Kind::Table => {
+                    Value::from(p.selected.map_or(0, |_| 1) + p.others_selected)
+                }
+                "Position" if p.kind == Kind::Table => Value::from((item? as i32, 0)),
+                "Table" if p.kind == Kind::Table => Value::from(object("/list")),
                 "Name" => Value::from(item.map_or("", |i| p.items[i].0)),
                 "ChildCount" => Value::from(shown),
-                "NActions" if item.is_some() => Value::from((p.kind == Kind::Switcher) as i32),
+                "NActions" if item.is_some() => Value::from(match p.kind {
+                    Kind::Switcher => 1,
+                    Kind::Table => 3,
+                    _ => 0,
+                }),
                 "Parent" if item.is_some() => Value::from(object("/list")),
                 "Parent" => Value::from(object("/window")),
                 _ => return None,
@@ -129,6 +180,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             ("/window", _) => ROLE_FRAME,
             ("/list", _) => list_role,
             (_, Kind::List) => ROLE_LIST_ITEM,
+            (_, Kind::Table) => ROLE_TABLE_CELL,
             _ => ROLE_PAGE_TAB,
         }),
         "GetState" => {
@@ -142,6 +194,9 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
         }
         "GetInterfaces" => say!(match at.as_str() {
             "/list" => vec![bus::ACCESSIBLE, bus::COMPONENT, bus::SELECTION],
+            _ if p.kind == Kind::Table => {
+                vec![bus::ACCESSIBLE, bus::COMPONENT, bus::ACTION, bus::TEXT]
+            }
             _ => vec![bus::ACCESSIBLE, bus::COMPONENT, bus::ACTION],
         }),
         "GetChildren" => {
@@ -152,8 +207,27 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             };
             say!(paths.iter().map(|c| object(c)).collect::<Vec<_>>())
         }
-        "GetExtents" => say!((0, item.unwrap_or(0) as i32 * 20, 100, 20)),
+        "GetExtents" => say!(match (at.as_str(), item) {
+            ("/window" | "/list", _) if p.kind == Kind::Table =>
+                (TABLE.x, TABLE.y, TABLE.w, TABLE.h),
+            (_, Some(item)) if p.kind == Kind::Table => p.row_place(item),
+            _ => (0, item.unwrap_or(0) as i32 * 20, 100, 20),
+        }),
+        "GetAccessibleAt" => {
+            let (row, _) = body.deserialize::<(i32, i32)>().ok()?;
+            p.cells_told += 1;
+            say!(object(&path(usize::try_from(row).ok()?)))
+        }
+        "GetAccessibleAtPoint" if p.kind == Kind::Table => {
+            let (_, y, _) = body.deserialize::<(i32, i32, u32)>().ok()?;
+            let row = p.row_at(y).map(path);
+            say!(object(row.as_deref().unwrap_or(NULL_PATH)))
+        }
         "GetIndexInParent" => say!(p.shown().position(|i| Some(i) == item)? as i32),
+        "GetName" if p.kind == Kind::Table => {
+            let names = ["expand or contract", "edit", "activate"];
+            say!(*names.get(usize::try_from(number()?).ok()?)?)
+        }
         "GetName" => say!("select"),
         "IsChildSelected" => {
             let asked = usize::try_from(number()?).ok()?;
@@ -173,6 +247,10 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
                 happens();
             }
             p.select(asked);
+            say!(true)
+        }
+        "DoAction" if p.kind == Kind::Table => {
+            p.asked.push(format!("{} {}", number()?, p.items[item?].0));
             say!(true)
         }
         "DoAction" => {
@@ -198,6 +276,9 @@ impl Pretend {
             items: items.to_vec(),
             selected,
             pressed: None,
+            top: 0,
+            others_selected: 0,
+            cells_told: 0,
             meanwhile: None,
             asked: Vec::new(),
         }));

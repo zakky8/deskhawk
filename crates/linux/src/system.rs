@@ -14,6 +14,7 @@ use deskhawk_scene::paste::Clipboard;
 use deskhawk_scene::scene::RawNode;
 
 use crate::session::SessionKind;
+use crate::tree::Unread;
 use crate::under::Under;
 use crate::Key;
 
@@ -44,8 +45,9 @@ pub struct ReadOut {
     pub nodes: Vec<RawNode>,
     pub handles: Vec<Handle>,
     pub truncated: bool,
-    /// The lists whose rows are left out, by their place in `nodes`.
-    pub unread: Vec<usize>,
+    /// The lists whose rows are left out, all or some of them, by their place
+    /// in `nodes`.
+    pub unread: Vec<(usize, Unread)>,
     /// The button that Enter presses is in the window and is disabled.
     pub default_off: bool,
     /// How long the read took, in milliseconds.
@@ -142,7 +144,8 @@ pub trait System: Send + Sync {
 
     /// Would a click at this point, on the window that is there, go to this
     /// element? An error says why not. An app that knows where its controls
-    /// are on the screen is not asked.
+    /// are on the screen is asked only for a cell of a GTK 3 list, whose rows
+    /// can have moved since they were read.
     fn reaches(&self, window: u64, handle: &Handle, x: i32, y: i32) -> Result<()>;
 
     /// Does the element with keyboard focus hide its text? `None` when that

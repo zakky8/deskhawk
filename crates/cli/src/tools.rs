@@ -19,8 +19,9 @@ use deskhawk_core::ErrorCode;
 use deskhawk_core::{
     Change, ChangeKind, Desktop, Effect, Element, Error, FindHit, LookTarget, Query, Rect,
     RunState, Scope, SeeOptions, StepResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX,
-    MAX_WAIT_MS, ROWS_NOT_READ,
+    MAX_WAIT_MS,
 };
+use deskhawk_scene::scene::leaves_rows_out;
 use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
@@ -1368,7 +1369,7 @@ impl Session {
         Ok(ToolReply::new(out, data, false))
     }
 
-    /// The lists in these windows whose rows are not among the elements, so
+    /// The lists in these windows with rows that are not among the elements, so
     /// that a search does not find what is in one of them. Only the engine for
     /// Linux leaves rows out, so nothing is read for this elsewhere.
     fn unread_lists(&self, window: &WindowSel) -> Vec<FindHit> {
@@ -1395,9 +1396,8 @@ impl Session {
             .iter()
             .filter_map(|w| self.desktop.see(w, &opts).ok());
         read.flat_map(|snap| {
-            let unread = |e: &Element| e.states.iter().any(|s| s == ROWS_NOT_READ);
             let window = snap.window;
-            let lists = snap.elements.into_iter().filter(unread);
+            let lists = snap.elements.into_iter().filter(leaves_rows_out);
             lists
                 .map(|element| FindHit {
                     window: window.clone(),
@@ -1777,6 +1777,7 @@ mod tests {
     use super::*;
     use crate::fake::FakeDesktop;
     use crate::format::DETAIL_MAX;
+    use deskhawk_core::{MORE_ROWS_NOT_READ, ROWS_NOT_READ};
     use std::cell::Cell;
 
     fn session() -> Session {
@@ -2687,6 +2688,21 @@ hint: that control is gone; call see or find again for fresh refs"
         let r = call(&mut s, "find", json!({"query": "Save"}));
         assert!(!r.text().contains("note:"), "{}", r.text());
         assert!(r.structured.get("not_read").is_none());
+
+        // One that was read in part says so, and what helps is another thing.
+        let fake = Arc::new(FakeDesktop::new());
+        fake.alter("e12", |e| {
+            e.role = "table".into();
+            e.states.push(MORE_ROWS_NOT_READ.into());
+        });
+        let mut s = Session::new(fake, Audit::off(), Instant::now());
+        let r = call(&mut s, "find", json!({"query": "zebra"}));
+        assert!(
+            r.text().ends_with("no matches for \"zebra\"\nnote: e12 table \"Save\" in \"Fake Notes\" has more rows than were read, so it can be in one of those; scroll the list and look for it again"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["not_read"], json!(["e12"]));
     }
 
     #[test]

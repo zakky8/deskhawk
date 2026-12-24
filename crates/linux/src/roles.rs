@@ -511,6 +511,30 @@ pub fn facts(role: u32, states: u64, ifaces: Ifaces, parent_selects: bool) -> Fa
     }
 }
 
+/// What is left of that for a cell of a list that manages its cells itself.
+/// Such a list is one of GTK 3, and this is what its cells did on 2026-12-24
+/// (GTK 3.24.41):
+///
+/// - A cell with text has three actions, "expand or contract", "edit" and
+///   "activate", and each did what its name says, in the right row.
+/// - A cell with a check mark names a "toggle" that activates the row and
+///   does not change the mark, and it does not tell whether the mark is set.
+/// - The list answers no to every request to select a cell.
+///
+/// So only a cell with text offers a step, and never one of the other two.
+pub fn facts_of_a_cell(facts: Facts, ifaces: Ifaces) -> Facts {
+    let text = ifaces.has(Ifaces::TEXT);
+    Facts {
+        can_invoke: facts.can_invoke && text,
+        can_expand: facts.can_expand && text,
+        can_toggle: false,
+        can_select: false,
+        selected_by_parent: false,
+        can_set: false,
+        ..facts
+    }
+}
+
 /// The key an object is remembered by across reads: two hashes, of the
 /// app's bus name and of the object path. Both stay the same for as long as
 /// the object lives.
@@ -672,6 +696,11 @@ pub fn pick_action(names: &[String], op: ActionWant) -> Option<usize> {
             .position(|n| !is_command(n) && words.iter().any(|w| n.to_lowercase().contains(w)))
     };
     let command = |name: &str| names.iter().position(|n| n == name);
+    // A cell of a GTK 3 list. What it is for is the last of its actions, and
+    // the first would do nothing in most rows and answer that it did it.
+    if op == ActionWant::Default && names.first().is_some_and(|n| n == "expand or contract") {
+        return names.iter().position(|n| n == "activate");
+    }
     let found = match op {
         ActionWant::Default => None,
         ActionWant::Toggle => find(&["toggle"]),
@@ -781,6 +810,18 @@ pub fn held_by_a_press(toolkit: &str, version: &str) -> bool {
 /// [`all_rows_show`].
 pub fn made_with_gtk4(toolkit: &str, version: &str) -> bool {
     toolkit.eq_ignore_ascii_case("gtk") && major(version).is_some_and(|major| major >= 4)
+}
+
+/// Is this program made with GTK 3? Its lists manage their cells themselves
+/// and tell which one is at a point: see [`crate::rows`]. LibreOffice draws
+/// with GTK 3, has tables of its own and gives another name.
+pub fn made_with_gtk3(toolkit: &str, version: &str) -> bool {
+    toolkit.eq_ignore_ascii_case("gtk") && major(version) == Some(3)
+}
+
+/// Can an object of this role have rows and columns of cells?
+pub fn has_cells(role: u32) -> bool {
+    matches!(role, ROLE_TABLE | ROLE_TREE_TABLE)
 }
 
 /// Does a list show every row that it holds? `next` is its answer to whether
@@ -1450,5 +1491,72 @@ mod tests {
         assert_eq!(scrolled_value(50.0, 0.0, 100.0, 0.0, 1), 65.0);
         assert_eq!(scrolled_value(99.0, 0.0, 100.0, 1.0, 5), 100.0);
         assert_eq!(scrolled_value(1.0, 0.0, 100.0, 1.0, -5), 0.0);
+    }
+
+    #[test]
+    fn a_cell_of_a_gtk_3_list_offers_only_what_it_does() {
+        let cell = |more: u64, ifaces: u8| {
+            let states = LIVE | STATE_SELECTABLE | more;
+            let ifaces = Ifaces(Ifaces::ACTION | Ifaces::COMPONENT | ifaces);
+            facts_of_a_cell(facts(ROLE_TABLE_CELL, states, ifaces, true), ifaces)
+        };
+        let does = |f: Facts| {
+            [
+                f.can_invoke,
+                f.can_expand,
+                f.can_toggle,
+                f.can_select,
+                f.can_set,
+            ]
+        };
+        let nothing = [false; 5];
+        assert_eq!(
+            does(cell(0, Ifaces::TEXT)),
+            [true, false, false, false, false]
+        );
+        assert_eq!(
+            does(cell(STATE_EXPANDABLE, Ifaces::TEXT)),
+            [true, true, false, false, false]
+        );
+        // One with a check mark or a picture has no text. The toggle of the
+        // first does not change the mark.
+        assert_eq!(does(cell(0, 0)), nothing);
+        assert_eq!(does(cell(STATE_CHECKABLE | STATE_EXPANDABLE, 0)), nothing);
+        let entry = Ifaces::TEXT | Ifaces::EDITABLE_TEXT;
+        assert!(!cell(STATE_EDITABLE | STATE_CHECKABLE, entry).can_set);
+        assert!(!cell(STATE_EDITABLE | STATE_CHECKABLE, entry).can_toggle);
+        // What it is and shows stays.
+        assert_eq!(cell(STATE_SELECTED, Ifaces::TEXT).selected, Some(true));
+        assert!(!cell(0, Ifaces::TEXT).selected_by_parent);
+    }
+
+    #[test]
+    fn a_cell_is_pressed_by_what_activates_it() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cell = names(&["expand or contract", "edit", "activate"]);
+        assert_eq!(pick_action(&cell, ActionWant::Default), Some(2));
+        assert_eq!(pick_action(&cell, ActionWant::Open), Some(0));
+        assert_eq!(pick_action(&cell, ActionWant::Close), Some(0));
+        // Never by another one that comes first.
+        let other = names(&["expand or contract", "edit"]);
+        assert_eq!(pick_action(&other, ActionWant::Default), None);
+    }
+
+    #[test]
+    fn only_gtk_3_is_asked_for_the_cells_that_show() {
+        for (toolkit, version, is) in [
+            ("gtk", "3.24.41", true),
+            ("GTK", "3.0", true),
+            ("GTK", "4.14.5", false),
+            ("gtk", "2.24.33", false),
+            ("VCL", "3.24.41", false),
+            ("Qt", "3.3", false),
+            ("gtk", "", false),
+            ("", "", false),
+        ] {
+            assert_eq!(made_with_gtk3(toolkit, version), is, "{toolkit} {version}");
+        }
+        assert!(has_cells(ROLE_TABLE) && has_cells(ROLE_TREE_TABLE));
+        assert!(!has_cells(ROLE_LIST) && !has_cells(ROLE_TREE));
     }
 }

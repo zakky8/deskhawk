@@ -1515,7 +1515,9 @@ impl Engine {
                             bounds,
                         );
                     }
-                    if has_action(&target, "invoke") {
+                    // Nor does it stand in for a cell that cannot be selected,
+                    // as those of a GTK 3 list: a click only chooses its row.
+                    if has_action(&target, "invoke") && target.element.role != "dataitem" {
                         return self.pattern_step(
                             &Step::Invoke { target: r.clone() },
                             target,

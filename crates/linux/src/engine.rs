@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::{
     Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status, WaitResult,
-    WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS, ROWS_NOT_READ,
+    WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS, MORE_ROWS_NOT_READ,
+    ROWS_NOT_READ,
 };
 use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
@@ -22,6 +23,7 @@ use deskhawk_scene::timeline::Timeline;
 use crate::guard::GuardState;
 use crate::signals::{Signals, Work};
 use crate::system::{Handle, ReadOut, System, WindowEvent};
+use crate::tree::Unread;
 use crate::under::Under;
 use crate::winlog::{self, WindowLog};
 use crate::{debug, LinuxConfig};
@@ -532,9 +534,14 @@ impl Engine {
             .refs
             .assign(info.id, &keys, &scene::node_prints(&nodes));
         let mut elements = scene::build_elements(&nodes, &numbers);
-        for i in unread {
+        for (i, what) in unread {
+            let word = match what {
+                Unread::Nothing => continue,
+                Unread::Some => MORE_ROWS_NOT_READ,
+                Unread::All => ROWS_NOT_READ,
+            };
             if let Some(list) = elements.get_mut(i) {
-                list.states.push(ROWS_NOT_READ.to_string());
+                list.states.push(word.to_string());
             }
         }
         let has_tree = scene::worth_using(&elements);

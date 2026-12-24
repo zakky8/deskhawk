@@ -103,7 +103,7 @@ pub(super) struct Desk {
     /// Reads do not get to the end of the window.
     pub(super) cut: bool,
     /// The nodes with rows that are left out.
-    pub(super) unread: Vec<usize>,
+    pub(super) unread: Vec<(usize, Unread)>,
     /// The element with this name is not there while a menu is open.
     hides: Option<&'static str>,
     /// An app like one made with GTK 3: it offers no action that closes a

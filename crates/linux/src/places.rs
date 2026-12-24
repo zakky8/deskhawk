@@ -433,7 +433,8 @@ mod tests {
             },
             depth: 0,
             parent,
-            unread: false,
+            unread: crate::tree::Unread::Nothing,
+            cell: false,
         }
     }
 
