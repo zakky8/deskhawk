@@ -2273,6 +2273,48 @@ fn a_stop_prints_what_its_own_host_says_and_reaches_the_other() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The last line of a stop that did not arrive names the stop key only where
+/// there can be one. The variables decide it, as they do for the engine.
+/// Without `--fake`, because the pretend desktop has no such line: a stop
+/// starts no engine, and this one asks for the test's own name only.
+#[cfg(all(target_os = "linux", feature = "engine"))]
+#[test]
+fn a_stop_that_did_not_arrive_names_no_stop_key_on_wayland() {
+    let mut bed = Bed::new("wayland");
+    bed.pipe = format!("w{}", std::process::id());
+    const NONE: &str = "If an agent still acts, use the stop command again or the stop tool: there is no stop key on Wayland.";
+    const KEY: &str = "If an agent still acts, the person at the PC can press the stop key, if it is active: Ctrl+Alt+Shift+X.";
+    let displays = ["XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"];
+    for (n, (values, last)) in [
+        // On Wayland DISPLAY is there too: it is XWayland.
+        ([Some("wayland"), Some("wayland-0"), Some(":0")], NONE),
+        ([None, Some("wayland-0"), None], NONE),
+        ([Some("x11"), None, Some(":0")], KEY),
+        ([None, None, None], KEY),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (base, socket) = older_folder(&bed, &format!("way{n}"));
+        let listener = std::os::unix::net::UnixListener::bind(socket).expect("a socket");
+        // It takes the connection and ends it without an answer.
+        let host = std::thread::spawn(move || drop(first_client(&listener)));
+        let mut stop = bed.command(&["stop", "the", "test"]);
+        stop.env_remove("XDG_RUNTIME_DIR").env("TMPDIR", &base);
+        for (variable, value) in displays.iter().zip(values) {
+            match value {
+                Some(value) => stop.env(variable, value),
+                None => stop.env_remove(variable),
+            };
+        }
+        let (code, out, err, _) = stopped(stop);
+        host.join().expect("the stand-in");
+        assert_eq!((code, out.as_str()), (3, ""), "{err}");
+        assert_eq!(err.lines().last(), Some(last), "{values:?}: {err}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
 /// A system that starts no more threads: nobody can be asked without the risk
 /// of a wait without end, so the stop goes on record and says the cause.
 #[cfg(target_os = "linux")]
