@@ -106,6 +106,7 @@ impl Stop {
             | ErrorCode::Invalid
             | ErrorCode::NoAccess
             | ErrorCode::OutOfScope
+            | ErrorCode::NeedsForeground
             | ErrorCode::Stopped
             | ErrorCode::Paused
             | ErrorCode::Unsupported => Stop {

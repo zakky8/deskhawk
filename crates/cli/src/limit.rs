@@ -32,20 +32,22 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
+use deskhawk_core::background::{self, Choice};
 use deskhawk_core::marks::{is_mark, unseen};
 use deskhawk_core::menu;
 use deskhawk_core::place::{fits_in_call, time_left_in_call, Display};
 use deskhawk_core::risk::can_be_pressed;
 use deskhawk_core::{
     drag_echo, listed_owners, program_called, program_named, Bounds, Change, ChangeKind, Desktop,
-    Effect, Element, ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook,
+    Effect, Element, ElementColors, Error, ErrorCode, FindHit, Found, Look, LookTarget, MarkedLook,
     MouseButton, Program, Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step,
-    StepNotice, StepResult, StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo,
-    WindowSel, MAX_STEPS, MAX_WAIT_MS,
+    StepNotice, StepResult, StepWatcher, Target, TextPage, WaitResult, WaitUntil, WatcherSlot,
+    WindowInfo, WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
 
 use crate::audit::{Audit, Utc};
+use crate::background::Background;
 use crate::clipboard::Waits;
 use crate::confirm::{self, Confirm, Pressing, AFTER_A_TAB, ASKS_FIRST};
 use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
@@ -395,6 +397,9 @@ pub struct LimitStore {
     /// Whether the person is asked before a risky press, kept in the same
     /// folders.
     pub confirm: Confirm,
+    /// Which way steps go when a call does not say, kept there too.
+    #[allow(dead_code)] // Asked once the background route is there.
+    pub background: Background,
 }
 
 /// What a store knows between two reads of the records.
@@ -422,6 +427,7 @@ impl LimitStore {
         let store = Self {
             pace: Pace::new(default.clone().or_else(|| own.clone())),
             confirm: Confirm::new(own.iter().chain(&default).cloned().collect()),
+            background: Background::new(own.iter().chain(&default).cloned().collect()),
             own,
             default,
             old: None,
@@ -1340,7 +1346,12 @@ impl Limited {
 
     /// Is the person asked before a risky press?
     pub fn asks(&self) -> bool {
-        self.store.confirm.on()
+        self.confirm().on()
+    }
+
+    /// The setting of the question before a risky press.
+    pub fn confirm(&self) -> &Confirm {
+        &self.store.confirm
     }
 
     /// Answer a request about the limit where no engine host runs. Nobody
@@ -1620,6 +1631,60 @@ impl Limited {
         self.inner.status().state == RunState::Stopped
     }
 
+    /// The refusal of a stopped engine, in its own words.
+    fn unless_stopped(&self) -> Result<()> {
+        match self.inner.status() {
+            Status {
+                state: RunState::Stopped,
+                reason,
+                ..
+            } => Err(Error::new(
+                ErrorCode::Stopped,
+                reason.unwrap_or_else(|| "the engine is stopped".into()),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// May the text of a control of this window be read by the caller, as
+    /// things are now? The stop and the rules of the caller's task count, and
+    /// the limit.
+    fn may_read_text(&self, r: &str) -> Result<u64> {
+        self.unless_stopped()?;
+        let allowed = self.allowed();
+        let window = if allowed.is_limited() {
+            self.window_of(&allowed, r)?
+        } else {
+            // One that nobody was given: which window it is in is not known.
+            let known = locked(&self.seen).refs.get(r).copied();
+            known.ok_or_else(|| {
+                Error::not_found(format!(
+                    "{} is not known; refs come from see and find",
+                    plain(r, 40)
+                ))
+            })?
+        };
+        if let Some(task) = crate::strict::now().task() {
+            if task.excludes(window) {
+                return Err(Error::refused(
+                    "this window is the one that the task never reads",
+                ));
+            }
+            // `find` notes the window of a ref and not its app.
+            let app = self.app_of(window).or_else(|| {
+                self.note_windows();
+                self.app_of(window)
+            });
+            if !task.allows(&app.unwrap_or_default()) {
+                return Err(Error::new(
+                    ErrorCode::OutOfScope,
+                    "outside the app list of the task",
+                ));
+            }
+        }
+        Ok(window)
+    }
+
     /// `wait_for` under a limit, as the engine runs it.
     fn wait_for(&self, until: &WaitUntil, timeout_ms: u64) -> StepResult {
         let total = timeout_ms.min(MAX_WAIT_MS);
@@ -1680,6 +1745,26 @@ impl Limited {
     /// Tell the watcher how steps ended that the engine never saw.
     fn told(&self, results: Vec<StepResult>) -> Vec<StepResult> {
         results.iter().for_each(|r| self.watcher.ends(r));
+        results
+    }
+
+    /// The one way in for the steps of a call, whichever door they came
+    /// through and whichever way they are to go. The changes of every window
+    /// stay in the results.
+    ///
+    /// No step for the background runs in this version, and none goes to the
+    /// engine.
+    pub fn act_by(&self, steps: &[Step], stop_on_error: bool, choice: Choice) -> Vec<StepResult> {
+        if choice != Choice::Background {
+            return self.act_raw(steps, stop_on_error);
+        }
+        let why = self
+            .unless_stopped()
+            .err()
+            .unwrap_or_else(background::not_on_this_system);
+        let results = background::none_runs(steps, stop_on_error, &why, echo);
+        let ended = results.iter().filter(|r| r.effect != Effect::Skipped);
+        ended.for_each(|r| self.watcher.ends(r));
         results
     }
 
@@ -2325,7 +2410,9 @@ impl Limited {
     /// A wait whose condition sees only the windows inside the limit. It looks
     /// again every 50 ms. `change` and `quiet` count only the changes the
     /// limit lets through; `quiet` counts from the start of the wait,
-    /// or from where `quiet` says the wait before this one had got to.
+    /// or from where `quiet` says the wait before this one had got to. It says
+    /// that all was read only for a control, and only when the engine says so
+    /// of each window it was looked for in.
     fn wait_limited(
         &self,
         since: u64,
@@ -2352,10 +2439,12 @@ impl Limited {
             }
             last_seen = last_seen.max(seq);
             quiet.set(Some((quiet_since, last_seen)));
+            let mut in_part = true;
             let met = match until {
                 WaitUntil::AnyChange => changes.iter().any(|c| self.keeps(&allowed, c)),
                 WaitUntil::Quiet { ms } => quiet_since.elapsed() >= Duration::from_millis(*ms),
                 WaitUntil::Element { query, present } => {
+                    in_part = false;
                     let found = self
                         .waited_on(&allowed, &query.window)
                         .into_iter()
@@ -2364,8 +2453,9 @@ impl Limited {
                                 window,
                                 ..query.clone()
                             };
-                            self.find_within(&allowed, &one, 1)
-                                .is_ok_and(|hits| !hits.is_empty())
+                            let found = self.search_within(&allowed, &one, 1);
+                            in_part |= found.as_ref().map_or(true, |found| found.in_part);
+                            found.is_ok_and(|found| !found.hits.is_empty())
                         });
                     found == *present
                 }
@@ -2393,6 +2483,7 @@ impl Limited {
                     changes,
                     seq,
                     waited_ms: begun.elapsed().as_millis() as u64,
+                    in_part,
                 });
             }
             std::thread::sleep((deadline - now).min(POLL));
@@ -2467,10 +2558,11 @@ impl Limited {
         }))
     }
 
-    /// `find` within the limit: one window, or every window inside it, front
-    /// to back.
-    fn find_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Vec<FindHit>> {
-        let windows = match &query.window {
+    /// `search` within the limit: one window, or every window inside it, front
+    /// to back. All was read when there is such a window and the engine says
+    /// so of each.
+    fn search_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Found> {
+        let windows: Vec<WindowInfo> = match &query.window {
             WindowSel::All => self
                 .list()?
                 .into_iter()
@@ -2479,20 +2571,26 @@ impl Limited {
             one => vec![self.pick(allowed, one)?],
         };
         let mut hits = Vec::new();
+        let mut in_part = windows.is_empty();
         for w in windows {
             if hits.len() >= max {
+                in_part = true;
                 break;
             }
             let one = Query {
                 window: WindowSel::Id(w.id),
                 ..query.clone()
             };
-            let found = match self.inner.find(&one, max - hits.len()) {
+            let found = match self.inner.search(&one, max - hits.len()) {
                 Ok(found) => found,
                 Err(e) if query.window != WindowSel::All => return Err(e),
-                Err(_) => continue,
+                Err(_) => {
+                    in_part = true;
+                    continue;
+                }
             };
-            for hit in found {
+            in_part |= found.in_part;
+            for hit in found.hits {
                 self.note_refs(hit.window.id, [&hit.element.r]);
                 if hit.window.id == w.id && allowed.allows(&hit.window.app) {
                     hits.push(hit);
@@ -2500,7 +2598,7 @@ impl Limited {
             }
         }
         hits.truncate(max);
-        Ok(hits)
+        Ok(Found { hits, in_part })
     }
 
     /// The refusal of a picture that is not of one window inside the limit.
@@ -2923,20 +3021,50 @@ impl Desktop for Limited {
         Ok(snap)
     }
 
+    /// For everyone nothing is read after a stop, of a password field, or of a
+    /// control in a window that is outside the limit or closed to the task of
+    /// the caller. That is looked at before, again with the app that the window
+    /// was just read with, and again before the text goes out, as the read can
+    /// take a while.
+    fn read_text(&self, r: &str, from: u64) -> Result<TextPage> {
+        self.may_read_text(r)?;
+        // Never told of a part of a picture, which has no window here.
+        let Some((snap, at)) = self.holding(r)? else {
+            return Err(Error::refused("a part of a picture has no text to read"));
+        };
+        if snap.elements[at].password {
+            return Err(Error::refused("a password field is never read"));
+        }
+        locked(&self.seen).note_app(snap.window.id, &snap.window.app);
+        self.may_read_text(r)?;
+        let page = self.inner.read_text(r, from)?;
+        self.may_read_text(r)?;
+        page.check(from)?;
+        Ok(page)
+    }
+
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.search(query, max).map(|found| found.hits)
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
         let allowed = self.allowed();
         if allowed.is_limited() {
-            return self.find_within(&allowed, query, max);
+            return self.search_within(&allowed, query, max);
         }
-        let hits = self.inner.find(query, max)?;
-        for hit in &hits {
+        let found = self.inner.search(query, max)?;
+        for hit in &found.hits {
             self.note_refs(hit.window.id, [&hit.element.r]);
         }
-        Ok(hits)
+        Ok(found)
     }
 
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
-        let mut results = self.act_raw(steps, stop_on_error);
+        self.act_routed(steps, stop_on_error, Choice::Unsaid)
+    }
+
+    fn act_routed(&self, steps: &[Step], stop_on_error: bool, choice: Choice) -> Vec<StepResult> {
+        let mut results = self.act_by(steps, stop_on_error, choice);
         let allowed = self.allowed();
         for r in &mut results {
             r.changes = self.keep(&allowed, std::mem::take(&mut r.changes));

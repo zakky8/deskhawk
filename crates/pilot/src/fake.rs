@@ -804,6 +804,7 @@ impl Desktop for FakeDesktop {
             capabilities,
             seq: inner.seq,
             tracked_windows: inner.windows.len(),
+            person_idle_ms: None,
         }
     }
 
@@ -995,6 +996,7 @@ impl Desktop for FakeDesktop {
                         .collect(),
                     seq: inner.seq,
                     waited_ms: began.elapsed().as_millis() as u64,
+                    in_part: true,
                 });
             }
             // "Quiet" turns true with time alone, so it is polled.

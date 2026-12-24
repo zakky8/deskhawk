@@ -3,9 +3,10 @@
 
 use super::*;
 use crate::fake::{FakeDesktop, EDITOR_ID, NOTES_ID};
+use deskhawk_core::background::Choice;
 use deskhawk_core::place::Arrange;
 use deskhawk_core::{
-    ChangeKind, Effect, ErrorCode, MouseButton, Rect, RunState, Scope, Target, MAX_STEPS,
+    ChangeKind, Effect, ErrorCode, MouseButton, Rect, RunState, Scope, Target, TextPage, MAX_STEPS,
 };
 use serde_json::json;
 use std::fs;
@@ -3419,4 +3420,484 @@ fn only_a_ref_right_before_a_name_in_quotes_is_taken_from_a_menu_text() {
     ] {
         assert!(named_refs(none).is_empty(), "{none}");
     }
+}
+
+#[test]
+fn a_search_carries_the_mark_of_the_engine_with_and_without_a_limit() {
+    let query = |text: &str, window| Query {
+        text: text.into(),
+        role: None,
+        window,
+    };
+    for (name, apps) in [("mark-none", None), ("mark-limit", Some(&["fakeedit"][..]))] {
+        let (desktop, lim, dir) = limited(name, apps);
+        let editor = WindowSel::Id(EDITOR_ID);
+        // The pretend engine says nothing at first, which is "in part".
+        let found = lim.search(&query("Zebra", editor.clone()), 9).unwrap();
+        assert_eq!((found.hits.len(), found.in_part), (0, true), "{name}");
+        desktop.read_whole(true);
+        let found = lim.search(&query("Zebra", editor.clone()), 9).unwrap();
+        assert_eq!((found.hits.len(), found.in_part), (0, false), "{name}");
+        // `find` gives the same hits.
+        let add = query("Add", WindowSel::All);
+        let found = lim.search(&add, 9).unwrap();
+        assert_eq!(lim.find(&add, 9).unwrap(), found.hits, "{name}");
+        assert!(!found.hits.is_empty());
+        // The ref of a hit can be used, as one of `find`.
+        let ran = lim.act(&[invoke(&found.hits[0].element.r)], true);
+        assert_eq!(ran[0].effect, Effect::Confirmed, "{name}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_search_under_a_limit_is_in_part_when_a_window_was_not_looked_at() {
+    let (desktop, lim, dir) = limited("mark-parts", Some(&["fakeedit", "fakenotes"]));
+    desktop.read_whole(true);
+    let query = Query {
+        text: String::new(),
+        role: Some("button".into()),
+        window: WindowSel::All,
+    };
+    assert!(!lim.search(&query, 50).unwrap().in_part);
+    // The first window has enough hits, so the second is not read.
+    let one = lim.search(&query, 1).unwrap();
+    assert_eq!((one.hits.len(), one.in_part), (1, true));
+    // No window inside the limit: nobody said anything about one.
+    write_limit(&dir, Some(&set(&["calculator"])), SystemTime::now()).unwrap();
+    lim.store.reload();
+    let none = lim.search(&query, 50).unwrap();
+    assert_eq!((none.hits.len(), none.in_part), (0, true));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_search_under_a_limit_is_in_part_when_a_window_could_not_be_read() {
+    let apps = Some(&["fakeedit", "fakenotes"][..]);
+    let (engine, lim, dir) = reading("mark-unread", Reads::new(1), apps);
+    engine.desktop.read_whole(true);
+    let query = |window| Query {
+        text: String::new(),
+        role: Some("button".into()),
+        window,
+    };
+    assert!(!lim.search(&query(WindowSel::All), 50).unwrap().in_part);
+    *engine.unread.lock().unwrap() = Some(NOTES_ID);
+    let found = lim.search(&query(WindowSel::All), 50).unwrap();
+    assert!(found.in_part && !found.hits.is_empty());
+    // The one window that was asked for: its error is told.
+    let notes = query(WindowSel::Id(NOTES_ID));
+    assert_eq!(refusal(lim.search(&notes, 50)).0, ErrorCode::Os);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_wait_carries_the_mark_of_the_engine_with_and_without_a_limit() {
+    let gone = WaitUntil::Element {
+        query: Query {
+            text: "Zebra".into(),
+            role: None,
+            window: WindowSel::Id(EDITOR_ID),
+        },
+        present: false,
+    };
+    for (name, apps) in [
+        ("wait-mark-none", None),
+        ("wait-mark-limit", Some(&["fakeedit"][..])),
+    ] {
+        let (desktop, lim, dir) = limited(name, apps);
+        let waited = lim.wait(0, &gone, 10).unwrap();
+        assert!(waited.met && waited.in_part, "{name}");
+        desktop.read_whole(true);
+        let waited = lim.wait(0, &gone, 10).unwrap();
+        assert!(waited.met && !waited.in_part, "{name}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // A window outside the limit was not read: nothing says it is whole.
+    let (desktop, lim, dir) = limited("wait-mark-outside", Some(&["fakenotes"]));
+    desktop.read_whole(true);
+    assert!(lim.wait(0, &gone, 10).unwrap().in_part);
+    // Nor is anything read for a wait that is not for a control.
+    let change = WaitUntil::AnyChange;
+    assert!(lim.wait(0, &change, 10).unwrap().in_part);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------ the background route
+
+#[test]
+fn a_background_call_is_refused_whole_and_no_step_of_it_runs() {
+    let steps = [
+        invoke("e1"),
+        Step::Wait { ms: 1 },
+        Step::Type {
+            text: "hunter2".into(),
+            into: Some("e6".into()),
+        },
+    ];
+    for (name, apps) in [
+        ("bg-none", None),
+        ("bg-limit", Some(&["fakeedit"][..])),
+        ("bg-other", Some(&["calculator"][..])),
+    ] {
+        let (desktop, lim, dir) = limited(name, apps);
+        let told = Arc::new(Ends::default());
+        lim.tell(told.clone());
+        let results = lim.act_routed(&steps, false, Choice::Background);
+        assert_eq!(results.len(), 3);
+        for r in &results {
+            assert_eq!(r.effect, Effect::Refused, "{r:?}");
+            assert_eq!(r.error, Some(ErrorCode::NeedsForeground), "{r:?}");
+            assert_eq!(r.route, "background");
+            assert!(r.detail.contains("--foreground"), "{r:?}");
+        }
+        // Each says what it was, and never the text.
+        assert_eq!(results[0].step, "invoke e1");
+        assert_eq!(results[2].step, "type <7 chars> into e6");
+        assert_eq!(told.0.lock().unwrap().len(), 3, "each end is told once");
+        assert_eq!(desktop.status().seq, 0, "{name}: nothing ran");
+
+        // The rest is skipped, as after every refusal.
+        let results = lim.act_routed(&steps, true, Choice::Background);
+        assert_eq!(results[1].effect, Effect::Skipped);
+        assert_eq!(told.0.lock().unwrap().len(), 4, "no end of a skipped one");
+        assert_eq!(desktop.status().seq, 0);
+        // The person's stop is told before anything else.
+        desktop.stop("enough");
+        let results = lim.act_routed(&steps, true, Choice::Background);
+        assert_eq!(results[0].error, Some(ErrorCode::Stopped));
+        assert_eq!(results[0].detail, "enough");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Notes the end of every step that it is told of.
+#[derive(Default)]
+struct Ends(Mutex<Vec<StepResult>>);
+
+impl StepWatcher for Ends {
+    fn begins(&self, _: &StepNotice) {}
+    fn ends(&self, result: &StepResult) {
+        self.0.lock().unwrap().push(result.clone());
+    }
+}
+
+#[test]
+fn a_call_for_the_front_or_with_no_word_runs_as_ever() {
+    for choice in [Choice::Unsaid, Choice::Front] {
+        let (_, routed, dir) = limited("bg-front", Some(&["fakeedit"]));
+        routed.see(&WindowSel::Focused, &see_all()).unwrap();
+        let mut went = routed.act_routed(&[invoke("e1"), invoke("e11")], true, choice);
+        let (_, plain, dir2) = limited("bg-plain", Some(&["fakeedit"]));
+        plain.see(&WindowSel::Focused, &see_all()).unwrap();
+        let mut as_ever = plain.act(&[invoke("e1"), invoke("e11")], true);
+        for r in went.iter_mut().chain(&mut as_ever) {
+            r.ms = 0.0;
+            r.changes.iter_mut().for_each(|c| c.t_ms = 0);
+        }
+        assert_eq!(went, as_ever, "{choice:?}");
+        assert_eq!(went[0].effect, Effect::Confirmed);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+}
+
+// ------------------------------------------------------- a text in pages
+
+/// The fake desktop, with an engine behind it that hands out the text of
+/// every control without a look, a password too.
+pub(crate) struct Reads {
+    pub(crate) desktop: Arc<FakeDesktop>,
+    /// What was asked for.
+    pub(crate) asked: Mutex<Vec<(String, u64)>>,
+    /// The way of each call of steps.
+    pub(crate) sent: Mutex<Vec<Choice>>,
+    /// A window that no search can read.
+    unread: Mutex<Option<u64>>,
+    /// The app that every window belongs to when it is read, in place of its
+    /// own.
+    app_now: Mutex<Option<String>>,
+    /// Runs while the text is read.
+    meanwhile: Box<dyn Fn(&FakeDesktop) + Send + Sync>,
+    bytes: usize,
+}
+
+impl Reads {
+    pub(crate) fn new(bytes: usize) -> Self {
+        Self::while_reading(bytes, |_| {})
+    }
+
+    fn while_reading(
+        bytes: usize,
+        meanwhile: impl Fn(&FakeDesktop) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            desktop: Arc::new(FakeDesktop::new()),
+            asked: Mutex::default(),
+            sent: Mutex::default(),
+            unread: Mutex::default(),
+            app_now: Mutex::default(),
+            meanwhile: Box::new(meanwhile),
+            bytes,
+        }
+    }
+}
+
+impl Desktop for Reads {
+    fn status(&self) -> Status {
+        self.desktop.status()
+    }
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        self.desktop.windows()
+    }
+    fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        let mut snap = self.desktop.see(window, opts)?;
+        if let Some(app) = &*self.app_now.lock().unwrap() {
+            snap.window.app = app.clone();
+        }
+        Ok(snap)
+    }
+    fn read_text(&self, r: &str, from: u64) -> Result<TextPage> {
+        self.asked.lock().unwrap().push((r.to_string(), from));
+        (self.meanwhile)(&self.desktop);
+        Ok(TextPage {
+            text: "s".repeat(self.bytes),
+            next: Some(from + 1),
+            changed: Some(false),
+            selected: "some".into(),
+            selected_cut: false,
+        })
+    }
+    fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.desktop.find(query, max)
+    }
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        match (&query.window, *self.unread.lock().unwrap()) {
+            (WindowSel::Id(id), Some(unread)) if *id == unread => {
+                Err(Error::os("this window cannot be read"))
+            }
+            _ => self.desktop.search(query, max),
+        }
+    }
+    fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+        self.desktop.act(steps, stop_on_error)
+    }
+    fn act_routed(&self, steps: &[Step], stop_on_error: bool, choice: Choice) -> Vec<StepResult> {
+        self.sent.lock().unwrap().push(choice);
+        self.desktop.act_routed(steps, stop_on_error, choice)
+    }
+    fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+        self.desktop.changes_since(since)
+    }
+    fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+        self.desktop.wait(since, until, timeout_ms)
+    }
+    fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
+        self.desktop.look(target, max_px)
+    }
+    fn stop(&self, reason: &str) {
+        self.desktop.stop(reason)
+    }
+}
+
+/// This engine behind a limit, with every ref handed out before the limit
+/// came.
+fn reading(name: &str, engine: Reads, apps: Option<&[&str]>) -> (Arc<Reads>, Limited, PathBuf) {
+    let dir = scratch(name);
+    let engine = Arc::new(engine);
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let lim = Limited::new(engine.clone(), store, false);
+    for window in [EDITOR_ID, NOTES_ID] {
+        lim.see(&WindowSel::Id(window), &see_all()).unwrap();
+    }
+    if let Some(apps) = apps {
+        lim.store.save(Some(&set(apps))).unwrap();
+    }
+    (engine, lim, dir)
+}
+
+fn refusal<T: std::fmt::Debug>(r: Result<T>) -> (ErrorCode, String) {
+    let e = r.expect_err("a refusal");
+    assert!(!e.message.contains('\n'), "{e}");
+    (e.code, e.message)
+}
+
+#[test]
+fn a_page_of_text_comes_through_with_and_without_a_limit() {
+    for (name, apps) in [
+        ("text-none", None),
+        ("text-limit", Some(&["fakenotes"][..])),
+    ] {
+        let (engine, lim, dir) = reading(name, Reads::new(8192), apps);
+        let page = lim.read_text("e11", 7).unwrap();
+        assert_eq!((page.text.len(), page.next), (8192, Some(8)));
+        assert_eq!(page.selected, "some");
+        assert_eq!(*engine.asked.lock().unwrap(), [("e11".to_string(), 7)]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn no_text_is_read_outside_the_limit_of_a_password_or_after_a_stop() {
+    let (engine, lim, dir) = reading("text-no", Reads::new(5), Some(&["fakeedit"]));
+    // e11 is in the notes window, e6 is the password field of the editor.
+    assert_eq!(refusal(lim.read_text("e11", 0)).0, ErrorCode::OutOfScope);
+    let (code, message) = refusal(lim.read_text("e6", 0));
+    assert_eq!(code, ErrorCode::Refused);
+    assert!(message.contains("password"), "{message}");
+    // One nobody was given says nothing about any window.
+    assert_eq!(refusal(lim.read_text("e999", 0)).0, ErrorCode::OutOfScope);
+    assert!(lim.read_text("e3", 0).is_ok());
+    engine.desktop.stop("enough");
+    let (code, message) = refusal(lim.read_text("e3", 0));
+    assert_eq!((code, message.as_str()), (ErrorCode::Stopped, "enough"));
+    assert_eq!(
+        engine.asked.lock().unwrap().len(),
+        1,
+        "only the one that ran"
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    let (engine, lim, dir) = reading("text-no-2", Reads::new(5), None);
+    assert_eq!(refusal(lim.read_text("e6", 0)).0, ErrorCode::Refused);
+    assert_eq!(refusal(lim.read_text("e999", 0)).0, ErrorCode::NotFound);
+    assert_eq!(refusal(lim.read_text("p1", 0)).0, ErrorCode::NotFound);
+    assert!(engine.asked.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_task_reads_no_text_of_its_excluded_window_or_outside_its_apps() {
+    use crate::strict::{acting_on, Connection, Tasks};
+    let (engine, lim, dir) = reading("text-task", Reads::new(5), None);
+    let tasks = Tasks::default();
+    let task = tasks.start(Some(NOTES_ID));
+    let mut connection = Connection::default();
+    let greeting = json!({ "strict": true, "task": task.id() });
+    connection.greet(&greeting, Some(&tasks)).unwrap();
+    acting_on(&connection, || {
+        let (code, message) = refusal(lim.read_text("e11", 0));
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(message.contains("task"), "{message}");
+        assert!(lim.read_text("e3", 0).is_ok());
+        task.narrow(set(&["fakenotes"])).unwrap();
+        assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::OutOfScope);
+        // Its own window stays closed to it, whatever the list says.
+        assert_eq!(refusal(lim.read_text("e11", 0)).0, ErrorCode::Refused);
+    });
+    assert_eq!(engine.asked.lock().unwrap().len(), 1);
+    // Another client of the same host notices nothing.
+    assert!(lim.read_text("e11", 0).is_ok());
+    assert!(lim.read_text("e3", 0).is_ok());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_text_is_asked_for_when_the_window_turns_out_to_be_of_another_app() {
+    use crate::strict::{acting_on, Connection, Tasks};
+    let (engine, lim, dir) = reading("text-app-limit", Reads::new(5), Some(&["fakeedit"]));
+    *engine.app_now.lock().unwrap() = Some("fakenotes".into());
+    assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::OutOfScope);
+    assert!(engine.asked.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+
+    let (engine, lim, dir) = reading("text-app-task", Reads::new(5), None);
+    let tasks = Tasks::default();
+    let task = tasks.start(None);
+    task.narrow(set(&["fakeedit"])).unwrap();
+    let mut connection = Connection::default();
+    let greeting = json!({ "strict": true, "task": task.id() });
+    connection.greet(&greeting, Some(&tasks)).unwrap();
+    *engine.app_now.lock().unwrap() = Some("fakenotes".into());
+    acting_on(&connection, || {
+        assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::OutOfScope);
+    });
+    assert!(engine.asked.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_task_reads_a_text_in_its_apps_when_only_find_has_met_the_window() {
+    use crate::strict::{acting_on, Connection, Tasks};
+    let tasks = Tasks::default();
+    for (name, app, allowed) in [
+        ("text-found", "fakeedit", true),
+        ("text-found-other", "fakenotes", false),
+    ] {
+        let dir = scratch(name);
+        let engine = Arc::new(Reads::new(5));
+        let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+        let lim = Limited::new(engine.clone(), store, false);
+        let add = Query {
+            text: "Add".into(),
+            role: None,
+            window: WindowSel::Id(EDITOR_ID),
+        };
+        let r = lim.find(&add, 1).unwrap().remove(0).element.r;
+        let task = tasks.start(None);
+        task.narrow(set(&[app])).unwrap();
+        let mut connection = Connection::default();
+        let greeting = json!({ "strict": true, "task": task.id() });
+        connection.greet(&greeting, Some(&tasks)).unwrap();
+        let read = acting_on(&connection, || lim.read_text(&r, 0));
+        if allowed {
+            assert!(read.is_ok(), "{read:?}");
+        } else {
+            assert_eq!(refusal(read).0, ErrorCode::OutOfScope);
+        }
+        assert_eq!(engine.asked.lock().unwrap().len(), usize::from(allowed));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_task_reads_no_text_in_a_window_whose_app_is_not_known() {
+    use crate::strict::{acting_on, Connection, Tasks};
+    let (engine, lim, dir) = reading("text-app-unknown", Reads::new(5), None);
+    // A window that is in no list.
+    lim.note_refs(0x9999, [&"e3".to_string()]);
+    let tasks = Tasks::default();
+    let task = tasks.start(None);
+    task.narrow(set(&["fakeedit"])).unwrap();
+    let mut connection = Connection::default();
+    let greeting = json!({ "strict": true, "task": task.id() });
+    connection.greet(&greeting, Some(&tasks)).unwrap();
+    acting_on(&connection, || {
+        assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::OutOfScope);
+    });
+    assert!(engine.asked.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_text_is_not_handed_out_when_a_stop_or_the_limit_came_while_it_was_read() {
+    let stops = Reads::while_reading(5, |desktop| desktop.stop("now"));
+    let (_, lim, dir) = reading("text-late-stop", stops, None);
+    assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::Stopped);
+    let _ = fs::remove_dir_all(&dir);
+
+    let dir = scratch("text-late-limit");
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let narrower = store.clone();
+    let engine = Reads::while_reading(5, move |_| {
+        narrower.save(Some(&set(&["fakenotes"]))).unwrap();
+    });
+    let lim = Limited::new(Arc::new(engine), store, false);
+    lim.see(&WindowSel::Id(EDITOR_ID), &see_all()).unwrap();
+    assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::OutOfScope);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_page_that_is_too_long_is_not_handed_out_and_an_engine_without_pages_says_so() {
+    let (_, lim, dir) = reading("text-long", Reads::new(8193), None);
+    assert_eq!(refusal(lim.read_text("e3", 0)).0, ErrorCode::Os);
+    let _ = fs::remove_dir_all(&dir);
+    // The pretend desktop reads no pages, as every engine of this version.
+    let (_, lim, dir) = limited("text-unknown", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Id(EDITOR_ID), &see_all()).unwrap();
+    let (code, message) = refusal(lim.read_text("e3", 0));
+    assert_eq!(code, ErrorCode::Unsupported);
+    assert!(message.contains("on this system"), "{message}");
+    let _ = fs::remove_dir_all(&dir);
 }

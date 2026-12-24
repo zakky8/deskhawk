@@ -161,6 +161,7 @@ pub fn code_word(code: ErrorCode) -> &'static str {
         ErrorCode::Paused => "paused",
         ErrorCode::NoAccess => "no_access",
         ErrorCode::OutOfScope => "out_of_scope",
+        ErrorCode::NeedsForeground => "needs_foreground",
         ErrorCode::Unsupported => "unsupported",
         ErrorCode::Invalid => "invalid",
         ErrorCode::Os => "os",
@@ -561,6 +562,22 @@ mod tests {
         assert_eq!(
             text,
             "1 invoke e2 confirmed pattern (1 changes, sent as events)"
+        );
+    }
+
+    #[test]
+    fn a_step_that_needs_the_front_says_so_with_the_word_of_the_code() {
+        use deskhawk_core::background;
+        let results = background::none_runs(
+            &[deskhawk_core::Step::Wait { ms: 1 }],
+            true,
+            &background::not_on_this_system(),
+            |_| "wait 1ms".into(),
+        );
+        let text = PlainRenderer.step_results(&results);
+        assert!(
+            text.starts_with("1 wait 1ms refused background needs_foreground"),
+            "{text}"
         );
     }
 

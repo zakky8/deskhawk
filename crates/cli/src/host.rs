@@ -34,7 +34,7 @@ use crate::pipe::{BindError, Listener};
 use crate::question::Answer;
 use crate::server::{self, Caller, HostLink};
 use crate::tools::{CursorSlot, Session};
-use crate::{apps, clipboard, confirm, format, presence, state};
+use crate::{apps, clipboard, confirm, format, presence, state, strict};
 
 /// The host exits after this long with no connection and no call.
 pub const DEFAULT_IDLE_EXIT_S: u64 = 600;
@@ -112,6 +112,8 @@ struct Host {
     /// Asks the person before the clipboard is read, and before a risky press.
     /// Without one, nobody is asked.
     ask_within: TimedAsk,
+    /// The tasks of strict connections. They end with this host.
+    tasks: strict::Tasks,
 }
 
 impl Host {
@@ -146,6 +148,7 @@ impl Host {
             default_problem: Mutex::new(None),
             stop_calls: AtomicUsize::new(0),
             ask_within: Arc::new(|_, _, _| Err(NOBODY.into())),
+            tasks: strict::Tasks::default(),
         }
     }
 
@@ -417,6 +420,10 @@ impl HostLink for Host {
         // Through the limit, like every connection.
         let limited = Limited::new(self.desktop.clone(), self.limits.clone(), false);
         apps::answer(&limited, params)
+    }
+
+    fn tasks(&self) -> Option<&strict::Tasks> {
+        Some(&self.tasks)
     }
 
     fn clipboard(&self, gone: &dyn Fn() -> bool) -> Value {

@@ -12,12 +12,18 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub mod background;
 pub mod closing;
+pub mod contract;
 pub mod gate;
 pub mod marks;
 pub mod menu;
+pub mod paste_words;
 pub mod place;
 pub mod risk;
+pub mod rules;
+
+pub use contract::{AppsAnswer, AppsReply, Found, TextPage};
 
 /// Most steps one `act` call may carry.
 pub const MAX_STEPS: usize = 32;
@@ -151,6 +157,10 @@ pub enum ErrorCode {
     /// The target lies outside the apps the person allowed with
     /// `deskhawk limit`. Only the person can change that.
     OutOfScope,
+    /// The step was sent on the background route (see [`background`]) and
+    /// cannot run there. Nothing was done. It runs only when the caller sends
+    /// it again for the foreground.
+    NeedsForeground,
     /// Not available on this platform or in this build.
     Unsupported,
     /// The request itself is malformed.
@@ -463,6 +473,14 @@ pub struct WaitResult {
     /// Latest timeline position; pass it as the next `since`.
     pub seq: u64,
     pub waited_ms: u64,
+    /// A window that the condition was checked on was read only in part or
+    /// not at all, or nobody says. Then a control or a text that was not seen
+    /// can still be there. False only when every one was read whole.
+    #[serde(
+        default = "contract::in_part",
+        skip_serializing_if = "contract::is_in_part"
+    )]
+    pub in_part: bool,
 }
 
 // ----------------------------------------------------------------- actions
@@ -596,7 +614,8 @@ pub struct StepResult {
     pub step: String,
     pub effect: Effect,
     /// "pattern", "input", "clipboard", "shell", "wait" or "none".
-    /// "window" for a step that moves, sizes, hides or shows one.
+    /// "window" for a step that moves, sizes, hides or shows one. On the
+    /// background route one of the words in [`background`].
     pub route: String,
     /// Reason or error text; empty on plain success.
     pub detail: String,
@@ -696,6 +715,11 @@ pub struct Status {
     /// Latest timeline position.
     pub seq: u64,
     pub tracked_windows: usize,
+    /// How long ago the person used the mouse or the keyboard, in
+    /// milliseconds. Input that a program sent does not count. `None` when it
+    /// is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_idle_ms: Option<u64>,
 }
 
 // ---------------------------------------------------------------- watching
@@ -1076,8 +1100,26 @@ pub trait Desktop: Send + Sync {
     /// Calling `see` on a window makes it a tracked window.
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot>;
 
+    /// One page of the text of the control `r`, from `from` on: 0 for its
+    /// beginning, else what [`TextPage::next`] of the page before said. Also
+    /// what is selected in it. A page keeps to
+    /// [`MAX_PAGE_BYTES`](contract::MAX_PAGE_BYTES). A backend refuses a
+    /// password field, and looks whether it is one right before it reads.
+    fn read_text(&self, _r: &str, _from: u64) -> Result<TextPage> {
+        Err(Error::unsupported(
+            "a long text cannot be read in pages on this system",
+        ))
+    }
+
     /// Elements matching the query, best matches first, at most `max`.
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>>;
+
+    /// Like [`Desktop::find`], and says too whether every window it looked at
+    /// was read whole. A backend that does not say counts as one that read in
+    /// part.
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        self.find(query, max).map(Found::in_part)
+    }
 
     /// Run steps in order. Returns one result per step, always the same
     /// length as `steps`: after a failure with `stop_on_error`, the rest are
@@ -1090,6 +1132,45 @@ pub trait Desktop: Send + Sync {
         Err(Error::unsupported(
             "this backend cannot keep real input inside the app limit",
         ))
+    }
+
+    /// Run one step on the background route (see [`background`]): without
+    /// touching the window in front, the keyboard focus, the pointer or what
+    /// the person types. `bounds` is asked right before each request to the
+    /// app. What cannot run so is refused with
+    /// [`ErrorCode::NeedsForeground`]; it must never run another way.
+    fn act_background(&self, _step: &Step, _bounds: &dyn Bounds) -> Result<StepResult> {
+        Err(background::not_on_this_system())
+    }
+
+    /// Like [`Desktop::act`], for a call that can choose the way of its steps.
+    /// By default the background is refused for all of them, waits included,
+    /// and no step runs. A stop is told first.
+    fn act_routed(
+        &self,
+        steps: &[Step],
+        stop_on_error: bool,
+        choice: background::Choice,
+    ) -> Vec<StepResult> {
+        match choice {
+            background::Choice::Unsaid | background::Choice::Front => {
+                self.act(steps, stop_on_error)
+            }
+            background::Choice::Background => {
+                let why = match self.status() {
+                    Status {
+                        state: RunState::Stopped,
+                        reason,
+                        ..
+                    } => Error::new(
+                        ErrorCode::Stopped,
+                        reason.unwrap_or_else(|| "the engine is stopped".into()),
+                    ),
+                    _ => background::not_on_this_system(),
+                };
+                background::none_runs(steps, stop_on_error, &why, |_| String::new())
+            }
+        }
     }
 
     /// Timeline entries with `seq > since`, and the latest position.
@@ -1392,6 +1473,123 @@ mod tests {
     }
 
     #[test]
+    fn the_code_for_a_step_that_needs_the_front_has_its_own_name() {
+        let v = serde_json::to_value(ErrorCode::NeedsForeground).unwrap();
+        assert_eq!(v, "needs_foreground");
+        let back: ErrorCode = serde_json::from_value(v).unwrap();
+        assert_eq!(back, ErrorCode::NeedsForeground);
+    }
+
+    /// An engine with nothing but what every engine must have. It counts the
+    /// steps it runs.
+    struct Bare {
+        ran: Mutex<usize>,
+        stopped: bool,
+    }
+
+    impl Desktop for Bare {
+        fn status(&self) -> Status {
+            Status {
+                version: String::new(),
+                platform: "none".into(),
+                state: if self.stopped {
+                    RunState::Stopped
+                } else {
+                    RunState::Ready
+                },
+                reason: None,
+                capabilities: Vec::new(),
+                seq: 0,
+                tracked_windows: 0,
+                person_idle_ms: None,
+            }
+        }
+        fn windows(&self) -> Result<Vec<WindowInfo>> {
+            Ok(Vec::new())
+        }
+        fn see(&self, _: &WindowSel, _: &SeeOptions) -> Result<Snapshot> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn find(&self, _: &Query, _: usize) -> Result<Vec<FindHit>> {
+            Ok(Vec::new())
+        }
+        fn act(&self, steps: &[Step], _: bool) -> Vec<StepResult> {
+            *self.ran.lock().unwrap() += steps.len();
+            Vec::new()
+        }
+        fn act_within(&self, _: &Step, _: &dyn Bounds) -> Result<StepResult> {
+            *self.ran.lock().unwrap() += 1;
+            Err(Error::os("it ran"))
+        }
+        fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+            (Vec::new(), since)
+        }
+        fn wait(&self, _: u64, _: &WaitUntil, _: u64) -> Result<WaitResult> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn look(&self, _: &LookTarget, _: u32) -> Result<Look> {
+            Err(Error::unsupported("nothing here"))
+        }
+        fn stop(&self, _: &str) {}
+    }
+
+    #[test]
+    fn an_engine_that_knows_no_background_route_refuses_it_and_runs_nothing() {
+        use background::Choice;
+        let engine = |stopped| Bare {
+            ran: Mutex::new(0),
+            stopped,
+        };
+        let steps = [typed("a"), Step::Wait { ms: 1 }];
+        let bare = engine(false);
+        let e = bare.act_background(&steps[0], &Anywhere).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NeedsForeground);
+        assert!(!e.message.contains('\n') && e.message.contains("on this system"));
+        let results = bare.act_routed(&steps, false, Choice::Background);
+        assert_eq!(results.len(), 2);
+        for r in &results {
+            assert_eq!(r.error, Some(ErrorCode::NeedsForeground), "{r:?}");
+            assert_eq!(r.route, background::NOT_RUN);
+        }
+        assert_eq!(*bare.ran.lock().unwrap(), 0);
+        // Without the word for the background it is the `act` of ever.
+        for choice in [Choice::Unsaid, Choice::Front] {
+            bare.act_routed(&steps, true, choice);
+        }
+        assert_eq!(*bare.ran.lock().unwrap(), 4);
+        // After a stop the advice to take the foreground would be wrong.
+        let stopped = engine(true);
+        let results = stopped.act_routed(&steps, true, Choice::Background);
+        assert_eq!(results[0].error, Some(ErrorCode::Stopped));
+        assert_eq!(*stopped.ran.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_search_by_an_engine_that_does_not_say_counts_as_read_in_part() {
+        let bare = Bare {
+            ran: Mutex::new(0),
+            stopped: false,
+        };
+        let query = Query {
+            text: "a".into(),
+            role: None,
+            window: WindowSel::All,
+        };
+        assert_eq!(bare.search(&query, 5), Ok(Found::in_part(Vec::new())));
+    }
+
+    #[test]
+    fn an_engine_that_reads_no_text_in_pages_says_so_in_one_line() {
+        let bare = Bare {
+            ran: Mutex::new(0),
+            stopped: false,
+        };
+        let e = bare.read_text("e1", 0).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported);
+        assert!(e.message.contains("on this system") && !e.message.contains('\n'));
+    }
+
+    #[test]
     fn a_click_without_modifiers_reads_and_writes_as_it_always_did() {
         let old = r#"{"click":{"target":{"ref":"e1"},"button":"left","count":1}}"#;
         let plain: Step = serde_json::from_str(old).unwrap();
@@ -1617,5 +1815,36 @@ mod tests {
         };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["ref"], "e1");
+    }
+
+    const NOTHING_MET: &str = r#"{"met":false,"changes":[],"seq":7,"waited_ms":20}"#;
+
+    #[test]
+    fn a_wait_that_does_not_say_how_much_was_read_counts_as_read_in_part() {
+        // Of an engine or a host that does not know the mark.
+        let old: WaitResult = serde_json::from_str(NOTHING_MET).unwrap();
+        assert!(old.in_part);
+        // And what is in part is written as it always was, byte for byte.
+        let written = serde_json::to_string(&old).unwrap();
+        assert_eq!(written, NOTHING_MET);
+        // Only a whole read is said, and it arrives.
+        let whole = WaitResult {
+            in_part: false,
+            ..old
+        };
+        let written = serde_json::to_string(&whole).unwrap();
+        assert!(written.ends_with(r#""in_part":false}"#), "{written}");
+        assert_eq!(serde_json::from_str::<WaitResult>(&written).unwrap(), whole);
+    }
+
+    #[test]
+    fn the_time_since_the_persons_last_input_is_empty_when_it_is_not_known() {
+        let old = r#"{"version":"0.2.1","platform":"fake","state":"ready","reason":null,"capabilities":[],"seq":0,"tracked_windows":0}"#;
+        let mut status: Status = serde_json::from_str(old).unwrap();
+        assert_eq!(status.person_idle_ms, None);
+        assert_eq!(serde_json::to_string(&status).unwrap(), old);
+        status.person_idle_ms = Some(0);
+        let written = serde_json::to_string(&status).unwrap();
+        assert_eq!(serde_json::from_str::<Status>(&written).unwrap(), status);
     }
 }

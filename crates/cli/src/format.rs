@@ -156,6 +156,7 @@ pub fn code_word(code: ErrorCode) -> &'static str {
         ErrorCode::Paused => "paused",
         ErrorCode::NoAccess => "no_access",
         ErrorCode::OutOfScope => "out_of_scope",
+        ErrorCode::NeedsForeground => "needs_foreground",
         ErrorCode::Unsupported => "unsupported",
         ErrorCode::Invalid => "invalid",
         ErrorCode::Os => "os",
@@ -193,6 +194,8 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
         ErrorCode::OutOfScope => Some(
             "hint: this is outside the apps the person allowed; ask the person: only the person at the PC can widen the limit",
         ),
+        // Its own text says what to do.
+        ErrorCode::NeedsForeground => None,
         ErrorCode::Refused | ErrorCode::Unsupported | ErrorCode::Invalid | ErrorCode::Os => None,
     }
 }
@@ -1565,6 +1568,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             capabilities: vec!["see".into(), "act".into()],
             seq: 414,
             tracked_windows: 2,
+            person_idle_ms: None,
         };
         assert_eq!(
             status_text(&st, None, None),

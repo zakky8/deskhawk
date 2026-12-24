@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use deskhawk_core::AppsReply;
 #[cfg(feature = "mcp")]
 use deskhawk_core::Desktop;
 use serde_json::{json, Value};
@@ -37,6 +38,7 @@ use serde_json::{json, Value};
 use crate::confirm::for_caller;
 use crate::format::plain;
 use crate::presence::acting_as;
+use crate::strict;
 #[cfg(feature = "mcp")]
 use crate::tools;
 use crate::tools::{ChangeView, CursorSlot, Session};
@@ -492,6 +494,7 @@ fn does_something(method: &str, params: &Value) -> bool {
     match method {
         "tools/call" => matches!(field("name"), Some("act" | "limit" | "clipboard")),
         "deskhawk/limit" | "deskhawk/clipboard" | "deskhawk/confirm" => true,
+        "deskhawk/task" => field("op") == Some("ask_apps"),
         m if m == crate::remote::METHOD => field("op") == Some("act"),
         _ => false,
     }
@@ -639,6 +642,19 @@ pub trait HostLink: Send + Sync {
             "this engine host does not read the clipboard",
         ))
     }
+    /// The tasks of strict connections. A host without them starts none.
+    fn tasks(&self) -> Option<&strict::Tasks> {
+        None
+    }
+    /// The request `ask_apps` of `deskhawk/task`: one question to the person
+    /// about the apps of this task. `caller` is as for [`HostLink::limit`].
+    /// Nobody is asked by a host that does not say otherwise, and that is a
+    /// No.
+    fn ask_task_apps(&self, _task: &strict::Task, _caller: Caller<'_>) -> AppsReply {
+        AppsReply::not_asked(
+            "not asked, refused: this engine host cannot ask about the apps of a task",
+        )
+    }
 }
 
 /// Notification a pipe client sends when it has no more to say: a pipe has
@@ -659,6 +675,8 @@ pub struct Core {
     #[cfg(feature = "mcp")]
     said_hello: bool,
     host: Option<Arc<dyn HostLink>>,
+    /// Whether it is strict, and its task. Nothing makes it laxer.
+    line: strict::Connection,
     /// Tool results also carry `structuredContent`. Off unless asked for:
     /// it repeats the text, and a model pays for both.
     structured: bool,
@@ -688,6 +706,7 @@ impl Core {
             #[cfg(feature = "mcp")]
             said_hello: false,
             host,
+            line: strict::Connection::default(),
             structured,
             gone: Arc::new(|| false),
             left: Arc::new(|| false),
@@ -708,7 +727,21 @@ impl Core {
                         None,
                     ));
                 }
-                let (slot, info) = host.hello(name);
+                if let Err(why) = self.line.greet(params, host.tasks()) {
+                    return Some(match why {
+                        strict::Refusal::Mistake(why) => {
+                            error(id, INVALID_PARAMS, format!("Invalid params: {why}"), None)
+                        }
+                        strict::Refusal::UnknownTask => error(
+                            id,
+                            strict::UNKNOWN_TASK,
+                            "Unknown task: this engine host did not start it, or has started many since; start it again",
+                            None,
+                        ),
+                    });
+                }
+                let (slot, mut info) = host.hello(name);
+                self.line.add_to(&mut info, strict::KEPT);
                 self.session.bind(slot);
                 self.client = name.to_string();
                 // A named client needs no further handshake.
@@ -751,6 +784,26 @@ impl Core {
                     left: &*left,
                 };
                 let answer = acting_as(&self.client, || host.confirm(params, caller));
+                Some(result(id, answer))
+            }
+            "deskhawk/task" => {
+                if !self.handshake_done {
+                    return Some(error(
+                        id,
+                        INVALID_PARAMS,
+                        "Invalid params: say who is calling first, with deskhawk/hello",
+                        None,
+                    ));
+                }
+                let (gone, left) = (self.gone.clone(), self.left.clone());
+                let caller = Caller {
+                    gone: &*gone,
+                    left: &*left,
+                };
+                let line = &mut self.line;
+                let answer = acting_as(&self.client, || {
+                    strict::answer(line, &*host, params, caller)
+                });
                 Some(result(id, answer))
             }
             "deskhawk/apps" => Some(result(id, host.apps(params))),
@@ -896,10 +949,23 @@ impl Core {
         method_not_found(id, method)
     }
 
+    /// Answer one request. While it runs, [`strict::now`] tells the work for
+    /// it which connection it belongs to.
+    pub fn handle(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        stop: &dyn Fn() -> bool,
+    ) -> Outcome {
+        let line = self.line.clone();
+        strict::acting_on(&line, || self.answer(id, method, params, stop))
+    }
+
     /// Without the MCP door the conversation is the commands' own: a
     /// greeting, then calls.
     #[cfg(not(feature = "mcp"))]
-    pub fn handle(
+    fn answer(
         &mut self,
         id: &Value,
         method: &str,
@@ -931,7 +997,7 @@ impl Core {
     }
 
     #[cfg(feature = "mcp")]
-    pub fn handle(
+    fn answer(
         &mut self,
         id: &Value,
         method: &str,
@@ -1540,9 +1606,11 @@ mod tests {
     use super::*;
     use crate::audit::Audit;
     use crate::fake::FakeDesktop;
+    use deskhawk_core::AppsAnswer;
     #[cfg(not(feature = "mcp"))]
     use deskhawk_core::Desktop;
     use std::io::Cursor;
+    use std::sync::atomic::AtomicUsize;
 
     // The tests of the MCP door are marked with the `mcp` feature. The rest
     // are about the lines themselves and the commands' own conversation
@@ -2344,6 +2412,14 @@ mod tests {
         /// Why `deskhawk/shutdown` is refused, when it is.
         refuse_shutdown: Option<String>,
         notes: Vec<String>,
+        tasks: strict::Tasks,
+        /// For each request for the programs: was its connection strict, and
+        /// which task did it belong to?
+        lines: Mutex<Vec<(bool, Option<String>)>>,
+        /// What the person says about the apps of a task; `None` when nobody
+        /// can be asked. And how often they were asked.
+        says: Mutex<Option<AppsReply>>,
+        asked: AtomicUsize,
     }
 
     impl TestHost {
@@ -2388,6 +2464,327 @@ mod tests {
         fn call_ended(&self) {
             self.note("ended");
         }
+        fn apps(&self, params: &Value) -> Value {
+            let line = strict::now();
+            let task = line.task().map(|task| task.id().to_string());
+            self.lines.lock().unwrap().push((line.is_strict(), task));
+            NobodyAsks.apps(params)
+        }
+        fn tasks(&self) -> Option<&strict::Tasks> {
+            Some(&self.tasks)
+        }
+        fn ask_task_apps(&self, task: &strict::Task, caller: Caller<'_>) -> AppsReply {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            match self.says.lock().unwrap().clone() {
+                Some(says) => says,
+                None => NobodyAsks.ask_task_apps(task, caller),
+            }
+        }
+    }
+
+    /// A host with none of the methods that a host may leave out.
+    struct NobodyAsks;
+
+    impl HostLink for NobodyAsks {
+        fn hello(&self, _: &str) -> (CursorSlot, Value) {
+            (CursorSlot::default(), json!({}))
+        }
+        fn shutdown(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop_requested(&self) {}
+        fn stop_request_done(&self) {}
+        fn status_notes(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn call_begun(&self) {}
+        fn call_handled(&self) {}
+        fn call_ended(&self) {}
+    }
+
+    // --------------------------------------------- the strict connection
+
+    /// The connection of the last request for the programs, as the work for
+    /// it saw it.
+    fn line_now(core: &mut Core, host: &TestHost) -> (bool, Option<String>) {
+        reply(core, "deskhawk/apps", json!({}));
+        host.lines.lock().unwrap().last().cloned().unwrap()
+    }
+
+    fn desk_and_host() -> (Arc<FakeDesktop>, Arc<TestHost>) {
+        (Arc::new(FakeDesktop::new()), Arc::new(TestHost::default()))
+    }
+
+    /// A strict connection with a task of its own, and the id of the task.
+    fn with_task(
+        desktop: &Arc<FakeDesktop>,
+        host: &Arc<TestHost>,
+        excluded: Value,
+    ) -> (Core, String) {
+        let mut c = connection(desktop, host);
+        reply(
+            &mut c,
+            "deskhawk/hello",
+            json!({ "client": "a", "strict": true }),
+        );
+        let start = json!({ "op": "start", "excluded": excluded });
+        let v = reply(&mut c, "deskhawk/task", start);
+        let id = v["result"]["ok"]["task"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{v}"));
+        let id = id.to_string();
+        (c, id)
+    }
+
+    fn task_err(v: &Value) -> &str {
+        assert!(v["result"].get("ok").is_none(), "{v}");
+        v["result"]["err"]["code"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{v}"))
+    }
+
+    #[test]
+    fn a_greeting_without_a_new_field_is_answered_as_ever() {
+        let (desktop, host) = desk_and_host();
+        for hello in [
+            json!({ "client": "cli" }),
+            json!({ "client": "cli", "strict": null, "task": null }),
+            json!({ "client": "cli", "strict": false }),
+        ] {
+            let mut c = connection(&desktop, &host);
+            let v = reply(&mut c, "deskhawk/hello", hello);
+            assert_eq!(
+                v.to_string(),
+                result(&json!(1), json!({ "pid": 7, "client": "cli" })).to_string()
+            );
+            assert_eq!(line_now(&mut c, &host), (false, None));
+        }
+    }
+
+    #[test]
+    fn a_strict_greeting_is_answered_with_the_rules_the_host_keeps() {
+        let (desktop, host) = desk_and_host();
+        let mut c = connection(&desktop, &host);
+        let v = reply(
+            &mut c,
+            "deskhawk/hello",
+            json!({ "client": "a", "strict": true }),
+        );
+        assert_eq!(v["result"]["strict"], json!(strict::KEPT));
+        assert_eq!(v["result"]["pid"], 7);
+        assert!(v["result"].get("task").is_none());
+        assert_eq!(line_now(&mut c, &host), (true, None));
+        // Another connection of the same name is as it was.
+        let mut other = connection(&desktop, &host);
+        reply(&mut other, "deskhawk/hello", json!({ "client": "a" }));
+        assert_eq!(line_now(&mut other, &host), (false, None));
+    }
+
+    #[test]
+    fn a_second_hello_cannot_take_strictness_or_the_task_away() {
+        let (desktop, host) = desk_and_host();
+        let (mut c, id) = with_task(&desktop, &host, Value::Null);
+        for hello in [
+            json!({ "client": "a" }),
+            json!({ "client": "b", "strict": false }),
+            json!({ "client": "b", "strict": null, "task": null }),
+            json!({ "client": "b", "strict": true }),
+        ] {
+            let v = reply(&mut c, "deskhawk/hello", hello);
+            assert_eq!(v["result"]["strict"], json!(strict::KEPT), "{v}");
+            assert_eq!(v["result"]["task"], json!(id), "{v}");
+            assert_eq!(line_now(&mut c, &host), (true, Some(id.clone())));
+        }
+        // Nor can it be moved to another task, or start one.
+        let (_, other) = with_task(&desktop, &host, Value::Null);
+        let v = reply(
+            &mut c,
+            "deskhawk/hello",
+            json!({ "client": "a", "strict": true, "task": other }),
+        );
+        assert_eq!(v["error"]["code"], INVALID_PARAMS);
+        let again = json!({ "op": "start", "excluded": null });
+        assert_eq!(task_err(&reply(&mut c, "deskhawk/task", again)), "refused");
+        #[cfg(feature = "mcp")]
+        init(&mut c, "2025-06-18");
+        assert_eq!(line_now(&mut c, &host), (true, Some(id)));
+    }
+
+    #[test]
+    fn an_unknown_task_id_is_refused_and_the_connection_may_call_nothing() {
+        let (desktop, host) = desk_and_host();
+        let (_, id) = with_task(&desktop, &host, Value::Null);
+        // The same id at a host that was started again.
+        let (_, restarted) = desk_and_host();
+        for (host, id) in [(&host, "1"), (&host, ""), (&restarted, id.as_str())] {
+            let mut c = connection(&desktop, host);
+            let v = reply(
+                &mut c,
+                "deskhawk/hello",
+                json!({ "client": "a", "strict": true, "task": id }),
+            );
+            assert_eq!(v["error"]["code"], strict::UNKNOWN_TASK, "{v}");
+            let v = reply(&mut c, "deskhawk/desktop", json!({ "op": "windows" }));
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+            let v = reply(&mut c, "tools/call", json!({ "name": "see" }));
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+            // What it asked for holds although it was refused: a client that
+            // goes on without the task is still strict.
+            reply(&mut c, "deskhawk/hello", json!({ "client": "a" }));
+            assert!(line_now(&mut c, host).0);
+        }
+    }
+
+    #[test]
+    fn a_greeting_that_cannot_be_read_is_a_mistake_and_never_a_lax_one() {
+        let (desktop, host) = desk_and_host();
+        let (_, id) = with_task(&desktop, &host, Value::Null);
+        for hello in [
+            json!({ "client": "a", "strict": "yes" }),
+            json!({ "client": "a", "strict": 1 }),
+            json!({ "client": "a", "strict": true, "task": 7 }),
+            // A task has no meaning on a connection that is not strict.
+            json!({ "client": "a", "task": id }),
+            json!({ "client": "a", "strict": false, "task": id }),
+        ] {
+            let mut c = connection(&desktop, &host);
+            let v = reply(&mut c, "deskhawk/hello", hello);
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+            let v = reply(&mut c, "deskhawk/desktop", json!({ "op": "windows" }));
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+        }
+    }
+
+    #[test]
+    fn what_belongs_to_a_task_holds_on_every_connection_of_it_and_on_no_other() {
+        let (desktop, host) = desk_and_host();
+        let (mut first, id) = with_task(&desktop, &host, json!(0x1002));
+        let mut second = connection(&desktop, &host);
+        let hello = json!({ "client": "a", "strict": true, "task": id });
+        let v = reply(&mut second, "deskhawk/hello", hello);
+        assert_eq!(v["result"]["task"], json!(id));
+        let (_, other) = with_task(&desktop, &host, Value::Null);
+        assert_ne!(id, other);
+
+        let v = reply(
+            &mut first,
+            "deskhawk/task",
+            json!({ "op": "apps", "apps": ["Notes", "mail"] }),
+        );
+        assert_eq!(v["result"], json!({ "ok": { "apps": ["mail", "notes"] } }));
+        // The list cannot grow, also not over the second connection.
+        let wider = json!({ "op": "apps", "apps": ["mail", "notes", "shell"] });
+        assert_eq!(
+            task_err(&reply(&mut second, "deskhawk/task", wider)),
+            "refused"
+        );
+        let v = reply(
+            &mut second,
+            "deskhawk/task",
+            json!({ "op": "written", "target": "https://example.com" }),
+        );
+        assert_eq!(v["result"], json!({ "ok": null }));
+
+        let (mine, others) = (host.tasks.find(&id), host.tasks.find(&other));
+        let (mine, others) = (mine.unwrap(), others.unwrap());
+        assert!(mine.excludes(0x1002) && !others.excludes(0x1002));
+        assert!(!mine.allows("shell") && others.allows("shell"));
+        assert!(mine.person_wrote("https://example.com"));
+        assert!(!others.person_wrote("https://example.com"));
+    }
+
+    #[test]
+    fn a_request_of_a_task_with_a_mistake_changes_nothing() {
+        let (desktop, host) = desk_and_host();
+        // Before the greeting, and on a connection that is not strict.
+        let start = json!({ "op": "start", "excluded": null });
+        let mut c = connection(&desktop, &host);
+        let v = reply(&mut c, "deskhawk/task", start.clone());
+        assert_eq!(v["error"]["code"], INVALID_PARAMS);
+        reply(&mut c, "deskhawk/hello", json!({ "client": "a" }));
+        assert_eq!(task_err(&reply(&mut c, "deskhawk/task", start)), "refused");
+
+        reply(
+            &mut c,
+            "deskhawk/hello",
+            json!({ "client": "a", "strict": true }),
+        );
+        for (params, code) in [
+            // The excluded window is always said, also that there is none.
+            (json!({ "op": "start" }), "invalid"),
+            (json!({ "op": "start", "excluded": "notes" }), "invalid"),
+            (json!({ "op": "start", "excluded": 0 }), "invalid"),
+            (json!({ "op": "fly" }), "invalid"),
+            (json!({}), "invalid"),
+            // Without a task.
+            (json!({ "op": "apps", "apps": ["mail"] }), "refused"),
+            (json!({ "op": "ask_apps" }), "refused"),
+            (json!({ "op": "written", "target": "a" }), "refused"),
+        ] {
+            let v = reply(&mut c, "deskhawk/task", params.clone());
+            assert_eq!(task_err(&v), code, "{params}");
+        }
+        assert_eq!(line_now(&mut c, &host), (true, None));
+
+        let (mut c, id) = with_task(&desktop, &host, Value::Null);
+        for params in [
+            json!({ "op": "apps" }),
+            json!({ "op": "apps", "apps": "mail" }),
+            json!({ "op": "apps", "apps": ["mail", 1] }),
+            json!({ "op": "apps", "apps": ["C:/mail.exe"] }),
+            json!({ "op": "apps", "apps": vec!["a"; crate::limit::MAX_APPS + 1] }),
+            json!({ "op": "ask_apps" }),
+            json!({ "op": "written" }),
+            json!({ "op": "written", "target": "" }),
+        ] {
+            let v = reply(&mut c, "deskhawk/task", params.clone());
+            assert_eq!(task_err(&v), "invalid", "{params}");
+        }
+        assert_eq!(host.tasks.find(&id).unwrap().apps(), None);
+        assert_eq!(host.asked.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_question_about_the_apps_is_not_asked_and_refused_until_a_host_can_ask() {
+        let (desktop, host) = desk_and_host();
+        let (mut c, id) = with_task(&desktop, &host, Value::Null);
+        reply(
+            &mut c,
+            "deskhawk/task",
+            json!({ "op": "apps", "apps": ["mail"] }),
+        );
+        let ask = |c: &mut Core| {
+            let v = reply(c, "deskhawk/task", json!({ "op": "ask_apps" }));
+            serde_json::from_value::<AppsReply>(v["result"]["ok"].clone()).unwrap()
+        };
+        let task = host.tasks.find(&id).unwrap();
+        let answer = ask(&mut c);
+        assert_eq!(answer.answer, AppsAnswer::NotAsked);
+        assert!(!answer.allows() && !answer.why.is_empty());
+        for no in [AppsAnswer::No, AppsAnswer::Silence] {
+            *host.says.lock().unwrap() = Some(AppsReply::new(no, "why"));
+            assert_eq!(ask(&mut c).answer, no);
+            assert!(!task.apps_agreed());
+        }
+        // A Yes belongs to the task: it is asked for once, and holds on its
+        // other connections and for no other task.
+        *host.says.lock().unwrap() = Some(AppsReply::new(AppsAnswer::Yes, ""));
+        assert!(ask(&mut c).allows());
+        let asked = host.asked.load(Ordering::SeqCst);
+        let mut second = connection(&desktop, &host);
+        let hello = json!({ "client": "a", "strict": true, "task": id });
+        reply(&mut second, "deskhawk/hello", hello);
+        assert!(ask(&mut second).allows() && task.apps_agreed());
+        assert_eq!(host.asked.load(Ordering::SeqCst), asked);
+        let (_, other) = with_task(&desktop, &host, Value::Null);
+        assert!(!host.tasks.find(&other).unwrap().apps_agreed());
+    }
+
+    #[test]
+    fn a_question_about_the_apps_is_not_asked_for_a_caller_that_left() {
+        let op = |op: &str| does_something("deskhawk/task", &json!({ "op": op }));
+        assert!(op("ask_apps"));
+        assert!(!op("start") && !op("apps") && !op("written"));
     }
 
     /// A new connection to `host`, on the same desktop.
@@ -2418,7 +2815,12 @@ mod tests {
     fn the_pipe_only_methods_do_not_exist_on_stdio() {
         let mut c = core();
         init(&mut c, "2025-06-18");
-        for method in ["deskhawk/hello", "deskhawk/shutdown", "deskhawk/options"] {
+        for method in [
+            "deskhawk/hello",
+            "deskhawk/shutdown",
+            "deskhawk/options",
+            "deskhawk/task",
+        ] {
             let v = reply(&mut c, method, json!({ "client": "cli" }));
             assert_eq!(v["error"]["code"], METHOD_NOT_FOUND, "{method}");
         }

@@ -1577,6 +1577,12 @@ fn a_step_that_does_not_work_says_why_in_the_tools_own_words() {
         ),
         (
             Refused,
+            ErrorCode::NeedsForeground,
+            "Refused",
+            "Refused: it cannot run in the background",
+        ),
+        (
+            Refused,
             ErrorCode::Refused,
             "Refused",
             "Refused: the step was not run",

@@ -1485,6 +1485,7 @@ fn reason(ending: &Ending, control: Option<&str>) -> Reason {
         Some(ErrorCode::Timeout) => ("it took too long".into(), " for "),
         Some(ErrorCode::NoAccess) => ("the system does not allow it".into(), " for "),
         Some(ErrorCode::OutOfScope) => ("outside the app limit".into(), ""),
+        Some(ErrorCode::NeedsForeground) => ("it cannot run in the background".into(), ""),
         Some(ErrorCode::Unsupported) => ("not available here".into(), " for "),
         Some(ErrorCode::Invalid) => ("the step is not valid".into(), " for "),
         Some(ErrorCode::Os) => ("a system error".into(), " at "),

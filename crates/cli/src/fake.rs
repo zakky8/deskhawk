@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use deskhawk_core::place::{fits_in_call, numbered, Display};
 use deskhawk_core::{
     drag_echo, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect, Element,
-    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Program, Query, Rect,
-    Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice, StepResult,
+    ElementColors, Error, ErrorCode, FindHit, Found, Look, LookTarget, MouseButton, Program, Query,
+    Rect, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice, StepResult,
     StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel, MAX_DRAG_VIA,
     MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
@@ -95,6 +95,10 @@ struct Inner {
     copies: u64,
     /// The person uses the mouse or keyboard until then.
     busy_until: Option<Instant>,
+    /// How long ago the person used them, when `status` says so.
+    person_idle: Option<u64>,
+    /// It says that every window was read whole. At first it says nothing.
+    whole: bool,
     keeps_clipboard: bool,
     /// What `status` names the system.
     platform: &'static str,
@@ -1231,6 +1235,8 @@ impl FakeDesktop {
                 copied: Copied::Text("fake copied text".into()),
                 copies: 1,
                 busy_until: None,
+                person_idle: None,
+                whole: false,
                 keeps_clipboard: false,
                 platform: "fake",
                 desk: desk::Desk::new(),
@@ -1639,6 +1645,19 @@ impl FakeDesktop {
         self.lock().busy_until = Some(Instant::now() + time);
     }
 
+    /// Say in `status` how long ago the person used the mouse or keyboard.
+    #[cfg(test)]
+    pub(crate) fn person_idle(&self, ms: Option<u64>) {
+        self.lock().person_idle = ms;
+    }
+
+    /// Say of every search and wait from now on that all was read, or say
+    /// nothing.
+    #[cfg(test)]
+    pub(crate) fn read_whole(&self, whole: bool) {
+        self.lock().whole = whole;
+    }
+
     /// Let the pretend clipboard depend on this program, or not.
     #[cfg(test)]
     pub(crate) fn keep_clipboard(&self, keeps: bool) {
@@ -1741,6 +1760,7 @@ impl Desktop for FakeDesktop {
                 .to_vec(),
             seq: g.latest(),
             tracked_windows: g.seen.len(),
+            person_idle_ms: g.person_idle,
         }
     }
 
@@ -1797,6 +1817,13 @@ impl Desktop for FakeDesktop {
                 element: g.windows[wi].elements[ei].clone(),
             })
             .collect())
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        Ok(Found {
+            hits: self.find(query, max)?,
+            in_part: !self.lock().whole,
+        })
     }
 
     fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
@@ -1947,6 +1974,7 @@ impl Desktop for FakeDesktop {
                     changes: g.since(since),
                     seq: g.latest(),
                     waited_ms: begun.elapsed().as_millis() as u64,
+                    in_part: !g.whole,
                 });
             }
             let mut nap = (deadline - now).min(Duration::from_millis(50));

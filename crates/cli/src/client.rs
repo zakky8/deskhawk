@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::format::plain;
 use crate::pipe::{self, ConnectError, Stream};
-use crate::Fail;
+use crate::{strict, Fail};
 
 /// Replaces the part of the pipe name after `deskhawk-`.
 pub const PIPE_VAR: &str = "DESKHAWK_PIPE";
@@ -164,6 +164,32 @@ pub fn host_is_up(fake: bool) -> Result<bool, Fail> {
     Ok(pipe::exists(&pipe_name(fake)?))
 }
 
+/// Why the host gave no result.
+struct NoResult {
+    /// The code of its error; `None` when no answer came.
+    code: Option<i64>,
+    message: String,
+}
+
+impl From<String> for NoResult {
+    fn from(message: String) -> Self {
+        Self {
+            code: None,
+            message,
+        }
+    }
+}
+
+/// Why there is no strict connection.
+pub(crate) enum NotStrict {
+    /// The host does not say that it is strict enough: the one line for the
+    /// person.
+    Laxer(String),
+    /// The host does not know the task, as after it was started again.
+    UnknownTask(String),
+    Failed(Fail),
+}
+
 /// One conversation with the host.
 pub struct Door {
     reader: BufReader<pipe::Reader>,
@@ -192,13 +218,7 @@ impl Door {
     }
 
     pub(crate) fn over(stream: Stream, client: &str) -> Result<Self, Fail> {
-        let (reader, writer) = stream.split().map_err(|e| unreachable(&e.to_string()))?;
-        let mut door = Self {
-            reader: BufReader::new(reader),
-            writer,
-            next_id: 0,
-            host: Value::Null,
-        };
+        let mut door = Self::on(stream)?;
         door.host = door
             // The command line prints either the text or the JSON, so it
             // takes both from the host; neither costs a model anything here.
@@ -210,9 +230,48 @@ impl Door {
         Ok(door)
     }
 
+    /// Greet as a strict client that needs the rules `needed`, for this task
+    /// when it has one. The connection is closed again unless the host says
+    /// that all of it holds.
+    pub(crate) fn over_strict(
+        stream: Stream,
+        client: &str,
+        needed: &[&str],
+        task: Option<&str>,
+    ) -> Result<Self, NotStrict> {
+        let mut door = Self::on(stream).map_err(NotStrict::Failed)?;
+        let mut hello = json!({ "client": client, "structured": true, "strict": true });
+        if let Some(task) = task {
+            hello["task"] = json!(task);
+        }
+        door.host = door
+            .result_of("deskhawk/hello", hello)
+            .map_err(|e| match e.code {
+                Some(strict::UNKNOWN_TASK) => NotStrict::UnknownTask(e.message),
+                _ => NotStrict::Failed(unreachable(&e.message)),
+            })?;
+        strict::confirmed(&door.host, needed, task).map_err(NotStrict::Laxer)?;
+        Ok(door)
+    }
+
+    /// A conversation in which nothing was said yet.
+    fn on(stream: Stream) -> Result<Self, Fail> {
+        let (reader, writer) = stream.split().map_err(|e| unreachable(&e.to_string()))?;
+        Ok(Self {
+            reader: BufReader::new(reader),
+            writer,
+            next_id: 0,
+            host: Value::Null,
+        })
+    }
+
     /// Send one request and wait for its result. `Err` carries the message
     /// of a protocol error or of a broken connection.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.result_of(method, params).map_err(|e| e.message)
+    }
+
+    fn result_of(&mut self, method: &str, params: Value) -> Result<Value, NoResult> {
         self.next_id += 1;
         let id = self.next_id;
         let mut line =
@@ -229,16 +288,21 @@ impl Door {
                 .read_line(&mut text)
                 .map_err(|e| format!("the engine host's answer could not be read: {e}"))?;
             if read == 0 {
-                return Err("the engine host closed the connection".into());
+                return Err("the engine host closed the connection".to_string().into());
             }
             let Ok(mut message) = serde_json::from_str::<Value>(&text) else {
-                return Err("the engine host sent a line that is not JSON".into());
+                return Err("the engine host sent a line that is not JSON"
+                    .to_string()
+                    .into());
             };
             if message["id"].as_u64() != Some(id) || message.get("method").is_some() {
                 continue;
             }
             if let Some(error) = message.get("error") {
-                return Err(plain(error["message"].as_str().unwrap_or("error"), 400));
+                return Err(NoResult {
+                    code: error["code"].as_i64(),
+                    message: plain(error["message"].as_str().unwrap_or("error"), 400),
+                });
             }
             return Ok(message["result"].take());
         }
@@ -461,6 +525,10 @@ mod tests {
             (
                 r#"{"jsonrpc":"2.0","id":4,"method":"deskhawk/options","params":{}}"#,
                 "deskhawk/options",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":9,"method":"deskhawk/task","params":{"op":"start","excluded":null}}"#,
+                "deskhawk/task",
             ),
             (
                 r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,

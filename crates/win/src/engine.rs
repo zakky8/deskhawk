@@ -348,6 +348,7 @@ impl Engine {
             capabilities,
             seq: self.timeline.seq(),
             tracked_windows: lock(&self.scene).tracked.len(),
+            person_idle_ms: None,
         }
     }
 
@@ -933,6 +934,7 @@ impl Engine {
             changes,
             seq,
             waited_ms: started.elapsed().as_millis() as u64,
+            in_part: true,
         })
     }
 

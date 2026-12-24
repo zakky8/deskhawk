@@ -259,6 +259,7 @@ impl Desktop for WinDesktop {
             capabilities: Vec::new(),
             seq: 0,
             tracked_windows: 0,
+            person_idle_ms: None,
         }
     }
     fn windows(&self) -> Result<Vec<WindowInfo>> {
