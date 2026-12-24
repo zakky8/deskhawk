@@ -12,7 +12,7 @@
 //! a line as well.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +21,7 @@ use deskhawk_core::StepResult;
 use serde_json::{json, Value};
 
 use crate::format::{code_word, effect_word};
+use crate::private;
 
 /// Environment variable that names the folder, or `off`.
 pub const DIR_VAR: &str = "DESKHAWK_AUDIT_DIR";
@@ -100,8 +101,9 @@ impl Audit {
     fn append(&mut self, stamp: &Utc, text: &str) {
         let Some(dir) = self.dir.clone() else { return };
         let path = dir.join(format!("{}.jsonl", stamp.date()));
-        let written = fs::create_dir_all(&dir).and_then(|()| {
-            let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let written = private::make_dir(&dir).and_then(|()| {
+            let mut options = OpenOptions::new();
+            let mut file = private::open_in_place(options.create(true).append(true), &path)?;
             file.write_all(text.as_bytes())
         });
         if let Err(e) = written {
@@ -235,6 +237,7 @@ mod tests {
     use super::*;
     use deskhawk_core::{Effect, ErrorCode};
     use serde_json::Value;
+    use std::fs;
     use std::time::Duration;
 
     /// A fresh folder under the workspace `target/`, never anywhere else.
@@ -368,6 +371,73 @@ mod tests {
         audit.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
         audit.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
         assert!(audit.reported);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Neither a link to a file nor one to nothing is followed, and the call
+    /// goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_logs_place_is_refused() {
+        let base = scratch("audit-link");
+        let dir = base.join("audit");
+        fs::create_dir_all(&dir).unwrap();
+        let when = UNIX_EPOCH + Duration::from_millis(20_805 * 86_400 * 1000);
+        let link = dir.join("2026-12-18.jsonl");
+        let target = base.join("target");
+        for text in [Some("mine"), None] {
+            let _ = fs::remove_file(&link);
+            let _ = fs::remove_file(&target);
+            if let Some(text) = text {
+                fs::write(&target, text).unwrap();
+            }
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let mut audit = Audit::at(&dir);
+            let steps = [result(0, "click e1", Effect::Confirmed, None)];
+            audit.record_at(when, "cli", &steps);
+            audit.record_at(when, "cli", &steps);
+            assert_eq!(fs::read_to_string(&target).ok().as_deref(), text);
+            assert!(audit.reported, "it is said once on stderr");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A named pipe there would hold the host for ever when nobody reads it,
+    /// and give the log to whoever does.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_at_the_logs_place_is_refused_at_once() {
+        use std::io::Read as _;
+        use std::os::unix::{ffi::OsStrExt as _, fs::OpenOptionsExt as _};
+        let base = scratch("audit-pipe");
+        fs::create_dir_all(&base).unwrap();
+        let when = UNIX_EPOCH + Duration::from_millis(20_805 * 86_400 * 1000);
+        let pipe = base.join("2026-12-18.jsonl");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a text that ends in a zero and lives long enough.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        // In a thread, so that a write that waits fails the test and does not
+        // hold it.
+        let refused = || {
+            let (done, wait) = std::sync::mpsc::channel();
+            let dir = base.clone();
+            std::thread::spawn(move || {
+                let mut audit = Audit::at(dir);
+                let steps = [result(0, "click e1", Effect::Confirmed, None)];
+                audit.record_at(when, "cli", &steps);
+                let _ = done.send(audit.reported);
+            });
+            wait.recv_timeout(Duration::from_secs(10))
+        };
+        assert_eq!(refused(), Ok(true), "nobody reads the pipe");
+        let mut reader = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        assert_eq!(refused(), Ok(true), "somebody reads the pipe");
+        let mut text = String::new();
+        assert_eq!(reader.read_to_string(&mut text).unwrap(), 0, "{text}");
         let _ = fs::remove_dir_all(&base);
     }
 }

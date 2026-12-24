@@ -54,6 +54,14 @@ Its records are in one folder of your user account:
 | `questions.open` | Always empty: a program that shows you a box holds it open meanwhile |
 | `pilot-consent.json` | Only if you agreed to a voice pilot session: the providers, microphone or typing, and the time |
 
+**Who can read these files.**
+
+- **Windows:** DeskHawk sets no rights of its own. The rights of the folder that they are in count, normally those of your user folder.
+- **macOS and Linux, after 0.2.1:** only you, and root. A folder that DeskHawk makes has mode 700 and a file mode 600, whatever your umask is. The folder in the table above, and `audit` in it, lose wider rights that an older version gave them when DeskHawk next writes there, and a file when it is next written. So an audit file of an earlier day keeps its mode, but nobody else can get to it in that folder once the folder has mode 700. A folder that you name with one of the two variables and that is there already keeps its rights, and only the files that DeskHawk writes in it are closed to others; older files there keep their mode. If the folder in the table, or `audit` in it, is itself a link, the folder it leads to keeps its rights too. `deskhawk-pilot` does not set a mode for `pilot-consent.json`; the folder in the table protects it once the engine has written there, and in a folder that you name with `DESKHAWK_STATE_DIR` your umask decides. A disk that knows no such modes, such as one with FAT, cannot keep them.
+- **macOS and Linux, 0.2.1 and older:** your umask decided. With the common 022 other users of the computer could read the files if they could open the folders above.
+
+The automated tests of this run on Linux and macOS in CI, on GitHub's hosted machines.
+
 **The audit log can hold text that an agent typed.** A line about a step has the time, the name the caller gave itself, the step, its effect, how it was done, an error code and the duration. A line about the app limit has the caller's name too. While a limit is set, a limit request refused because of its windows is logged with the first ten window titles or ids it asked for, each cut to 60 characters. The step is written as the agent gave it, with each text cut to 60 characters. That includes text it typed into a field, a window title it named, and a file or web address it opened. For a password field, and where DeskHawk cannot tell whether a field is one, only the length of the typed text is written. Of the text of a `paste` only the length is ever written. A field that does not tell the system it is a password field is logged like any other.
 
 The log does not hold the replies: no list of controls, no picture and no text that DeskHawk read from a window or from the clipboard.

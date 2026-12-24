@@ -41,6 +41,7 @@ mod pipe;
 #[path = "pipe_unix.rs"]
 mod pipe;
 mod presence;
+mod private;
 mod question;
 pub mod remote;
 mod server;

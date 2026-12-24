@@ -50,6 +50,7 @@ use crate::clipboard::Waits;
 use crate::confirm::{self, Confirm, Pressing, AFTER_A_TAB, ASKS_FIRST};
 use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
 use crate::presence::open_goes_on;
+use crate::private;
 use crate::question::{person_is_free, Answer, NotAsked, Pace};
 use crate::server::Caller;
 use crate::tools::NOTICE;
@@ -319,11 +320,9 @@ pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime)
             _ => Ok(()),
         };
     };
-    fs::create_dir_all(dir)?;
+    private::make_dir(dir)?;
     let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
-    let fresh = dir.join(format!("{LIMIT_FILE}.new"));
-    fs::write(&fresh, format!("{line}\n"))?;
-    fs::rename(&fresh, &path)
+    private::write_file(&path, format!("{line}\n").as_bytes())
 }
 
 /// Change the limit that an older version left in the folder `dir`, so that it
