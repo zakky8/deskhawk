@@ -7,7 +7,12 @@ on:
     types: [published]
   push:
     branches: [main]
-    paths: ["bucket/**", "install.ps1", "install.sh", ".github/workflows/install.yml"]
+    paths: ["bucket/**", "install.ps1", "install.sh", ".github/scripts/install_path_test.ps1", ".github/workflows/install.yml"]
+  # So that a change to a script is proven before it is on main, where the
+  # one-line install takes it from. The Scoop job is left out there: it reads
+  # the bucket on main, not the one of the pull request.
+  pull_request:
+    paths: ["install.ps1", "install.sh", ".github/scripts/install_path_test.ps1", ".github/workflows/install.yml"]
 
 permissions:
   contents: read
@@ -15,6 +20,7 @@ permissions:
 jobs:
   scoop:
     name: Scoop on Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - name: Install Scoop
@@ -41,9 +47,33 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: The PATH test, in Windows PowerShell
+        shell: powershell
+        run: .\.github\scripts\install_path_test.ps1
+      - name: The PATH test, in PowerShell 7
+        shell: pwsh
+        run: .\.github\scripts\install_path_test.ps1
+      - name: Give the user PATH an entry with a name in it
+        shell: powershell
+        run: |
+          $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+          $old = "$($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'))".TrimEnd(';')
+          $before = (@($old, '%USERPROFILE%\deskhawk-path-check') -ne '') -join ';'
+          $key.SetValue('Path', $before, 'ExpandString')
+          [IO.File]::WriteAllText("$env:RUNNER_TEMP\path-before.txt", $before)
       - name: Install the latest release with the script
         shell: powershell
         run: .\install.ps1
+      - name: The user PATH is as it was, with the install folder at its end
+        shell: powershell
+        run: |
+          $before = [IO.File]::ReadAllText("$env:RUNNER_TEMP\path-before.txt")
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          Write-Host $path
+          if ($path -cne "$before;$env:LOCALAPPDATA\Programs\DeskHawk") { throw "the user PATH was: $before" }
+          if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'the user PATH no longer expands names' }
+          if (@($path -split ';' | Where-Object { $_ -like '*Programs\DeskHawk' }).Count -ne 1) { throw 'the install folder is not on the user PATH once' }
       - name: Run the installed program against the fake desktop
         shell: powershell
         run: |
@@ -52,8 +82,6 @@ jobs:
           & $d --fake status
           & $d --fake act invoke e1
           & $d --fake serve --shutdown
-          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
-          if ($path -notlike '*Programs\DeskHawk*') { throw 'the install folder is not on the user PATH' }
       - name: The one-line form from the README
         shell: powershell
         run: |
@@ -65,7 +93,28 @@ jobs:
         run: |
           .\install.ps1
           $path = [Environment]::GetEnvironmentVariable('Path', 'User')
-          if (($path -split ';' | Where-Object { $_ -like '*Programs\DeskHawk' }).Count -ne 1) { throw 'the install folder is on the PATH more than once' }
+          if (@($path -split ';' | Where-Object { $_ -like '*Programs\DeskHawk' }).Count -ne 1) { throw 'the install folder is on the PATH more than once' }
+      - name: The script in PowerShell 7, into another folder
+        shell: pwsh
+        run: |
+          $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+          $before = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          .\install.ps1 -Dir "$env:RUNNER_TEMP\ps7"
+          $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if ($path -cne "$before;$env:RUNNER_TEMP\ps7") { throw "the user PATH was: $before and is: $path" }
+          if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'the user PATH no longer expands names' }
+          & "$env:RUNNER_TEMP\ps7\deskhawk.exe" --version
+      # By name, with the PATH that a new terminal gets. Not the real demo:
+      # Windows Server is expected to have the classic Calculator, which the
+      # demo probably cannot read. That has not been tried.
+      - name: The demo on the pretend desktop, by name
+        shell: powershell
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          deskhawk --fake demo
+          $code = $LASTEXITCODE
+          deskhawk --fake serve --shutdown
+          if ($code -ne 0) { throw "deskhawk --fake demo ended with exit code $code" }
 
   script-unix:
     name: install.sh on ${{ matrix.os }}
@@ -86,6 +135,11 @@ jobs:
           "$d" --fake act invoke e1
           "$d" --fake serve --shutdown
           "$HOME/.local/bin/deskhawk-pilot" --version
+      - name: The command that the script names first
+        run: |
+          PATH="$HOME/.local/bin:$PATH"
+          deskhawk --fake demo
+          deskhawk --fake serve --shutdown
       - name: The one-line form from the README
         run: |
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | DESKHAWK_INSTALL_DIR="$PWD/oneline" sh

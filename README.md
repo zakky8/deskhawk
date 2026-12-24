@@ -42,7 +42,7 @@ Press the Windows key, type `powershell` and press Enter. That opens PowerShell,
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
 ```
 
-The last line it prints begins with `Next: 'deskhawk status'`. Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key, and prints the 144 that it read there. Close Calculator first, and leave mouse and keyboard alone while it runs. [More checks](docs/install.md#check-that-it-works).
+When it worked, its last two lines begin with `Next: 'deskhawk demo'` and `Then: 'deskhawk skill --install claude'`. Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key, and prints the 144 that it read there. Close Calculator first, and leave mouse and keyboard alone while it runs. [More checks](docs/install.md#check-that-it-works).
 
 DeskHawk is a command: there is no DeskHawk window to open. The programs are not code-signed. Windows may warn you, and Smart App Control may block them: [check your download](SECURITY.md#verify-a-download). The check does not lift a warning or a block. [Other systems and ways to install](docs/install.md).
 

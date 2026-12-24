@@ -24,7 +24,7 @@ In the Claude desktop app, yes. In the terminal, no: Claude Code's documentation
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
    ```
 
-   The last line it prints begins with `Next: 'deskhawk status'`. [Other ways to install](install.md) include Scoop, cargo and building from source.
+   When it worked, its last two lines begin with `Next: 'deskhawk demo'` and `Then: 'deskhawk skill --install claude'`. [Other ways to install](install.md) include Scoop, cargo and building from source.
 
 2. Open a new terminal, so that `deskhawk` is on the PATH (the list of folders where Windows looks for commands), and install the skill. If you use the Claude desktop app, quit it completely and start it again, so that it finds the new PATH too.
 

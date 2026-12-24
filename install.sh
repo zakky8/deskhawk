@@ -6,7 +6,7 @@
 # into ~/.local/bin. It changes nothing else and needs no root.
 #
 # Usage:  sh install.sh [VERSION]
-#   VERSION               a release such as 0.1.4; the latest when left out
+#   VERSION               a release such as 0.2.1; the latest when left out
 #   DESKHAWK_VERSION      the same, used when VERSION is left out
 #   DESKHAWK_INSTALL_DIR  the folder to install into instead of ~/.local/bin
 set -eu
@@ -41,7 +41,7 @@ if [ -z "$version" ]; then
 fi
 version="${version#v}"
 case "$version" in
-    "" | *[!0-9A-Za-z.+-]*) fail "cannot tell which release to install; pass a version such as 0.1.4" ;;
+    "" | *[!0-9A-Za-z.+-]*) fail "cannot tell which release to install; pass a version such as 0.2.1" ;;
 esac
 
 name="deskhawk-$version-$os-$arch"
@@ -77,4 +77,5 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) echo "Add $dir to your PATH to run it as 'deskhawk'." ;;
 esac
-echo "Next: 'deskhawk status', then 'deskhawk skill --install claude' (or codex)."
+echo "Next: 'deskhawk --fake demo' works out a small sum on a pretend desktop. The real demo runs on Windows only."
+echo "Then: 'deskhawk skill --install claude' (or codex)."

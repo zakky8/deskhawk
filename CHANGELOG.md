@@ -9,11 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time, with and without `--json`. Before, it ended with 0, and a script that looked only at the exit code could not tell. **A script that relied on 0 must be changed:** let it take 1 from `wait` as "not met", or read the reply, which is the same as before. A condition that was met still gives 0. The MCP tool `wait` is unchanged: it gives a normal result, not an error, whose text says that the condition was not met.
+- `install.ps1` and `install.sh` end by naming a first step that shows DeskHawk at work: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop, because the real demo runs on Windows only. Before, it was `deskhawk status`. The line about the skill comes after it.
 
 ### Fixed
 
 - `deskhawk --fake pilot` no longer starts the voice pilot on the real desktop. `--fake`, the switch for the built-in pretend desktop, was dropped without a word when it stood before `pilot`. Now the command starts nothing, says so in one line and exits with code 2. For the pilot's own pretend desktop, put `--desktop fake` after the word, with the pilot's other options, for example `deskhawk pilot --backend mock --text --desktop fake`.
 - `--fake` right after an option that takes a value, as in `deskhawk --client --fake status` with the name forgotten, is a mistake with exit code 2. Before, options such as `--client`, `--changes` and `--window` took it as their value, and the command went to the real desktop. This holds for every option of every command. A text or a window that a step or a condition takes is still taken as written, so `deskhawk act type --fake` types that word on the real desktop: put `--fake` first. The words after `pilot` are read by the pilot itself, which now refuses `--fake` in the place of a value too, as in `deskhawk pilot --backend mock --client --fake`. Before, its `--client`, `--goal` and `--model` took it as their value, and the pilot worked on the real desktop unless `--desktop fake` was there as well.
+- `install.ps1` leaves what is in your user `PATH` as it is and only adds its folder at the end. Before, it wrote names such as `%USERPROFILE%` back as fixed folders, dropped empty parts, and stored the value as a kind in which Windows does not replace such names. It also finds its folder there when it is written with such a name that Windows replaces, or with a backslash at the end, and does not add it twice. What an earlier version wrote back is not undone.
 
 ## [0.2.1] - 2026-12-24
 
