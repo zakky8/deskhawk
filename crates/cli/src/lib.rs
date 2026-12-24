@@ -61,7 +61,9 @@ use std::sync::Arc;
 use deskhawk_core::Desktop;
 
 const HELP: &str = "\
-live eyes and hands for AI on the desktop
+Open-source computer use tool for AI agents on Windows.
+It reads apps as text, clicks and types, and reports what changed after
+each step.
 
 Usage:
   deskhawk see [--window SEL] [--scope interactive|all|text] [--max N] [--offscreen] [--colors]
@@ -1048,6 +1050,19 @@ mod tests {
             run(vec!["--fake".into(), "mcp".into(), "extra".into()]),
             Err(Fail::Usage(_))
         ));
+    }
+
+    /// The help begins with the sentence of the README, in lines that fit a
+    /// terminal of 80 columns, the program's name and version included.
+    #[test]
+    fn the_help_begins_with_what_the_readme_says() {
+        let (about, _) = HELP.split_once("\n\n").unwrap();
+        assert_eq!(
+            about.replace('\n', " "),
+            "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step."
+        );
+        let shown = format!("deskhawk {}: {about}", env!("CARGO_PKG_VERSION"));
+        assert!(shown.lines().all(|line| line.len() <= 80), "{shown}");
     }
 
     /// The program people get says nothing of MCP; the build with that door
