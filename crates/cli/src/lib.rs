@@ -160,8 +160,9 @@ Every command that reads or acts takes:
                   list the changes of every window (all, the default), none, or
                   only those of the windows SEL picks and of their apps
 
-Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
-3 the engine host cannot be reached, or refuses to run as administrator or root.
+Exit codes: 0 done; 1 the operation reported an error, or the condition of
+wait was not met in time; 2 bad usage; 3 the engine host cannot be reached, or
+refuses to run as administrator or root.
 
 Environment:
   DESKHAWK_CLIENT        Default for --client (otherwise \"cli\").

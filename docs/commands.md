@@ -253,6 +253,8 @@ deskhawk wait <condition> [--timeout MS]
 
 Waits on the PC until the condition holds, then prints what changed. One `wait` lasts at most 45 seconds.
 
+The exit code is 0 when the condition was met, and 1 when it was not met in time, also with `--json`. The reply then says `condition not met after ... ms`, or has `"met":false` with `--json`.
+
 | Condition | Holds when |
 |---|---|
 | `change` | Anything changes |
@@ -469,7 +471,7 @@ If the instructions file is a link, as in a dotfiles setup, the file it points t
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | The operation reported an error. The text says which |
+| 1 | The operation reported an error, and the text says which. From `deskhawk wait` also: the condition was not met in time |
 | 2 | The command was written wrongly |
 | 3 | The engine host cannot be reached, or it refuses to run because it was elevated through User Account Control (Windows) or would run as root (macOS, Linux) |
 

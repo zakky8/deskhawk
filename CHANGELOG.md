@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `deskhawk wait` ends with exit code 1 when its condition was not met in time, with and without `--json`. Before, it ended with 0, and a script that looked only at the exit code could not tell. **A script that relied on 0 must be changed:** let it take 1 from `wait` as "not met", or read the reply, which is the same as before. A condition that was met still gives 0. The MCP tool `wait` is unchanged: it gives a normal result, not an error, whose text says that the condition was not met.
+
 ### Fixed
 
 - `deskhawk --fake pilot` no longer starts the voice pilot on the real desktop. `--fake`, the switch for the built-in pretend desktop, was dropped without a word when it stood before `pilot`. Now the command starts nothing, says so in one line and exits with code 2. For the pilot's own pretend desktop, put `--desktop fake` after the word, with the pilot's other options, for example `deskhawk pilot --backend mock --text --desktop fake`.

@@ -2,9 +2,9 @@
 //! engine host: it connects (starting the host when none runs), calls one
 //! tool, prints the reply and exits.
 //!
-//! Exit codes: 0 done; 1 the operation reported an error; 2 bad usage;
-//! 3 the engine host cannot be reached, or refuses to run as administrator
-//! or root.
+//! Exit codes: 0 done; 1 the operation reported an error, or the condition
+//! of `wait` was not met in time; 2 bad usage; 3 the engine host cannot be
+//! reached, or refuses to run as administrator or root.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -75,12 +75,16 @@ fn show(result: &Value, as_json: bool) -> i32 {
     i32::from(result["isError"] == true)
 }
 
-/// Call one tool through the host and print its reply.
-fn call(common: &Common, tool: &str, arguments: Value) -> Result<i32, Fail> {
+/// Call one tool through the host. Returns its reply.
+fn ask(common: &Common, tool: &str, arguments: Value) -> Result<Value, Fail> {
     let name = common.client_name()?;
     let mut door = Door::open(common.fake, &name)?;
-    let result = door.call_showing(tool, arguments, common.changes.as_deref())?;
-    Ok(show(&result, common.json))
+    door.call_showing(tool, arguments, common.changes.as_deref())
+}
+
+/// Call one tool through the host and print its reply.
+fn call(common: &Common, tool: &str, arguments: Value) -> Result<i32, Fail> {
+    Ok(show(&ask(common, tool, arguments)?, common.json))
 }
 
 fn see(rest: &[String], mut common: Common) -> Result<i32, Fail> {
@@ -298,7 +302,12 @@ fn wait(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     if let Some(ms) = timeout {
         a.insert("timeout_ms".into(), json!(ms));
     }
-    call(&common, "wait", Value::Object(a))
+    let result = ask(&common, "wait", Value::Object(a))?;
+    let code = show(&result, common.json);
+    // A condition that was not met is a normal reply, not an error. Only the
+    // exit code tells it to a script that does not read the reply.
+    let met = result["structuredContent"]["met"] == true;
+    Ok(if met { code } else { 1 })
 }
 
 /// The `target` argument of the look tool from the command's words.

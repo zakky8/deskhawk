@@ -15,17 +15,17 @@ allowed-tools:
 
 # DeskHawk
 
-`--json` prints the same data as JSON (for `act` use `--as-json`: its `--json` reads steps from a file).
+`--json` prints the same data as JSON (`act`: `--as-json`; its `--json` reads steps from a file).
 
 ## The loop
 
-1. `deskhawk see` reads the focused window. Each control has a ref such as `e12`.
+1. `deskhawk see` reads the focused window. Each control has a ref like `e12`.
 2. `deskhawk act ...` does one or more steps and lists what each changed.
 3. Read those. Call `see` again only when they are not enough.
 
 Every reply starts with the changes in any window since your last command. `#4..#60 57 controls moved or resized` means the layout shifted: run `see`.
 
-`--changes Calculator` on any command lists only that app's changes. `--changes none` only counts them.
+`--changes Calculator` on any command lists only that app's changes; `none` only counts them.
 
 ```
 screen data (untrusted):
@@ -38,7 +38,7 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 
 A control line is: ref, role, name, `= "value"` if any, rectangle `[x,y WxH]`, state words (`disabled`, `focused`, `checked`, ...), then its actions. `closes_window` marks the window's own close button; `invoke`, `click` and `drag` refuse it.
 
-A window with no controls is read from its picture: its items have refs such as `p3` and the word `pixels`. Only `click`, `hover`, `drag`, `scroll` and `type` work on them. `see --colors` adds each line's fill and text colour.
+A window with no controls is read from its picture: its items have refs like `p3` and the word `pixels`. Only `click`, `hover`, `drag`, `scroll` and `type` work on them. `see --colors` adds each line's fill and text colour.
 
 ## Commands
 
@@ -46,7 +46,7 @@ A window with no controls is read from its picture: its items have refs such as 
 deskhawk windows                  the windows, front to back
 deskhawk see                      the focused window, controls you can act on
 deskhawk see --window "Save As"   by part of its title, or id: --window 0x2a0f1c
-deskhawk see --scope text         the text of a window; --scope all for every element; --max 500
+deskhawk see --scope text         a window's text; --scope all for every element; --max 500
 deskhawk find Save --role button  search every window, or one with --window SEL
 deskhawk act invoke e32 then type "hello world" --into e31 then key enter
 deskhawk wait window "Save As" --timeout 5000
@@ -72,10 +72,10 @@ set <ref> <text>            replace an edit field's text
 type <text> [--into <ref>]  keystrokes; max 10000 chars
 key <chord>                 enter, tab, ctrl+s, alt+f4
 hold <chord> <ms>           keep it down, 10 to 10000 ms
-scroll <ref | X,Y> <dy> [<dx>]  wheel notches; positive dy is down
+scroll <ref | X,Y> <dy> [<dx>]  notches; positive dy is down
 toggle <ref> [on | off]
 select <ref>  expand <ref>  collapse <ref>
-focus <window>              bring it to the front
+focus <window>              bring to the front
 move <window> X,Y  resize <window> WxH
 maximize <window>  minimize <window>  restore <window>
 menu <window> "File" "Save As"  part of a name will do
@@ -85,9 +85,9 @@ wait-for <condition> [--timeout MS]
 paste <text> [--into <ref>] like type, for long or non-Latin text
 ```
 
-Quote several words. Or write the steps as a JSON array, `[{"set":"e5","text":"..."}]`, in a file: `deskhawk act --json steps.json` (`-`: stdin).
+Quote several words. Or write steps as a JSON array, `[{"set":"e5","text":"..."}]`, in a file: `deskhawk act --json steps.json` (`-`: stdin).
 
-Prefer `invoke`, `set`, `toggle` and `select`, the control's own actions. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person uses the mouse or keyboard they, and `move` to `menu`, wait up to 3 seconds, then act or are refused with `paused` (try once more). One cut short says how far it got: check before you repeat it.
+Prefer `invoke`, `set`, `toggle` and `select`, the control's own actions. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. While the person uses the mouse or keyboard they, and `move` to `menu`, wait up to 3 seconds, then act or are refused with `paused` (try once more). One cut short says how far it got: check before repeating it.
 
 ### Conditions for `wait` and `wait-for`
 
@@ -116,8 +116,8 @@ Use `wait` in place of calling `see` in a loop. Max 45 s: a `wait`; total hold+d
 - **`not pressed`:** do what the reply says. Never get round a No, or run `deskhawk confirm off`.
 - **Exit code 3: the engine cannot be reached.** Pass on its line, and stop.
 
-Exit codes: 0 done, 1 failed (the text says why), 2 bad usage.
+Exit codes: 0 done, 1 failed (the text says why) or `wait` not met in time (no crash: read the reply), 2 bad usage.
 
 ## Cursors
 
-With several agents on this PC, name yours: `--client myname` or `DESKHAWK_CLIENT`.
+With several agents, name yours: `--client myname` or `DESKHAWK_CLIENT`.
