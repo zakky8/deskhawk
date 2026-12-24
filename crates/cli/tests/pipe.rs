@@ -257,6 +257,7 @@ fn json_of(text: &str) -> Value {
 
 /// Where the host of this test listens, as `status --json` names it. The
 /// name ends with the test's own pipe name.
+#[cfg(unix)]
 fn listens_on(bed: &Bed) -> String {
     let (code, out, err) = bed.run(&["--fake", "status", "--json"]);
     assert_eq!(code, 0, "{err}");
@@ -264,11 +265,7 @@ fn listens_on(bed: &Bed) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("status names no place: {out}"))
         .to_string();
-    let end = if cfg!(windows) {
-        format!("deskhawk-{}", bed.pipe)
-    } else {
-        format!("/{}.sock", bed.pipe)
-    };
+    let end = format!("/{}.sock", bed.pipe);
     assert!(place.ends_with(&end), "{place}");
     place
 }
@@ -907,20 +904,30 @@ fn the_read_commands_print_what_they_are_asked_for() {
     assert_eq!(code, 0);
     assert!(out.ends_with("no matches for \"zebra\"\n"), "{out}");
 
+    // Where the host listens is said on macOS and Linux only: on Windows the
+    // name holds the user's SID.
+    #[cfg(unix)]
+    let place = format!("engine host listens on: {}\n", listens_on(&bed));
+    #[cfg(windows)]
+    let place = "";
     let (code, out, _) = bed.run(&["--fake", "status"]);
     assert_eq!(code, 0);
     assert_eq!(
         out,
         format!(
-            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nstate folder: {}\npresence: off (fake desktop)\nengine host: process {pid}\nengine host listens on: {}\n",
+            "deskhawk {VERSION} on fake: ready\ntimeline at #0, 2 tracked windows\ncapabilities: see find act timeline wait look\naudit log: {}\nstate folder: {}\npresence: off (fake desktop)\nengine host: process {pid}\n{place}",
             resolved(&bed.audit()),
-            resolved(&bed.state()),
-            listens_on(&bed)
+            resolved(&bed.state())
         )
     );
 
     let (_, out, _) = bed.run(&["--fake", "status", "--json"]);
     assert_eq!(json_of(&out)["presence"], "off");
+    assert_eq!(
+        json_of(&out).get("host_listens_on").is_some(),
+        cfg!(unix),
+        "{out}"
+    );
 
     // --json prints the structured content: the same data, for a program.
     let (code, out, err) = bed.run(&["--fake", "see", "--json"]);
