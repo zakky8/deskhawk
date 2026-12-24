@@ -448,15 +448,18 @@ fn status(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let name = common.client_name()?;
     let mut door = Door::open(common.fake, &name)?;
     let mut result = door.call_showing("status", json!({}), common.changes.as_deref())?;
-    name_place(&mut result, &door.place);
+    // On Windows the pipe's name holds the user's SID, which a model that runs
+    // this command has no use for.
+    if cfg!(unix) {
+        name_place(&mut result, &door.place);
+    }
     Ok(show(&result, common.json))
 }
 
-/// Add to the reply of `status` where the engine host listens: the socket's
-/// path on macOS and Linux, the pipe's name on Windows. A person who lets a
-/// sandboxed program reach DeskHawk needs it for that program's settings.
-/// Only the command line says it; a model that calls the tool has no use
-/// for it.
+/// Add to the reply of `status` where the engine host listens, the socket's
+/// path on macOS and Linux. A person who lets a sandboxed program reach
+/// DeskHawk needs it for that program's settings. Only the command line says
+/// it; a model that calls the tool has no use for it.
 fn name_place(result: &mut Value, place: &str) {
     if let Some(data) = result
         .get_mut("structuredContent")
