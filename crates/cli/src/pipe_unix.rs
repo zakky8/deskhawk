@@ -237,12 +237,23 @@ fn suffix_in(dir: &Path, session: Option<&str>, fake: bool) -> String {
     if !matches!(probe(dir, &main), Err(ConnectError::Absent)) {
         return main;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return main;
-    };
-    let mut answering = Vec::new();
-    for entry in entries.flatten() {
-        let file = entry.file_name();
+    let mut answering = sessions_in(dir, fake).unwrap_or_default();
+    answering.retain(|suffix| probe(dir, suffix).is_ok());
+    if answering.len() == 1 {
+        answering.remove(0)
+    } else {
+        main
+    }
+}
+
+/// The names of login sessions that have a socket in `dir`, whether a host
+/// is behind it or not. Those of the fake desktop and of a real one are
+/// never mixed.
+fn sessions_in(dir: &Path, fake: bool) -> io::Result<Vec<String>> {
+    let kind = if fake { "fake-" } else { "" };
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let file = entry?.file_name();
         let Some(suffix) = file.to_str().and_then(suffix_of) else {
             continue;
         };
@@ -250,15 +261,139 @@ fn suffix_in(dir: &Path, session: Option<&str>, fake: bool) -> String {
             .strip_prefix(kind)
             .and_then(|rest| rest.strip_prefix("session-"))
             .is_some_and(usable_session);
-        if of_a_session && probe(dir, suffix).is_ok() {
-            answering.push(suffix.to_string());
+        if of_a_session {
+            found.push(suffix.to_string());
         }
     }
-    if answering.len() == 1 {
-        answering.remove(0)
-    } else {
-        main
+    Ok(found)
+}
+
+/// Every folder where a host of this user can have its socket, for
+/// `deskhawk stop`. A host keeps the folder it started with, so one that
+/// runs can be in another folder than the one a door takes now:
+///
+/// - the user's own folder, also when it is not private: 0.2.0 and 0.2.1
+///   took it then too;
+/// - the one that 0.2.0 and 0.2.1 took from their variables, `runtime`
+///   (`XDG_RUNTIME_DIR`) or else `temp` (the temporary folder);
+/// - the shared one, for a host that started before the user's own existed.
+///
+/// None is made, and whether one may be used is asked later.
+fn folders_of_hosts(
+    per_user: Option<PathBuf>,
+    runtime: Option<PathBuf>,
+    temp: PathBuf,
+    shared: &Path,
+) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let bases = per_user.into_iter().chain(runtime);
+    for base in bases.chain([temp, shared.to_path_buf()]) {
+        let folder = base.join(format!("deskhawk-{}", user_id()));
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
     }
+    folders
+}
+
+/// Was `dir` out of reach because it is below a folder that its owner,
+/// another user, closed to everyone else? No host of this user can be in
+/// there. `XDG_RUNTIME_DIR` names such a folder after `su`.
+fn below_a_closed_folder(dir: &Path) -> bool {
+    for above in dir.ancestors().skip(1) {
+        match fs::metadata(above) {
+            Ok(meta) => return meta.uid() != user_id() && meta.mode() & 0o011 == 0,
+            Err(e) if system_refused(&e) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// The places other than `own` where a host of this user can listen, and
+/// the folders that could not be looked at because of an error of the
+/// system.
+pub struct Places {
+    pub names: Vec<String>,
+    pub failed: Vec<(PathBuf, io::Error)>,
+}
+
+/// Look for them. `chosen` is the name that the person gave with a variable.
+pub fn other_places(chosen: Option<&str>, fake: bool, own: Option<&str>) -> Places {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
+    let folders = folders_of_hosts(
+        per_user_dir(user_id()),
+        runtime.map(PathBuf::from),
+        std::env::temp_dir(),
+        Path::new(SHARED_DIR),
+    );
+    let session = told_session();
+    places_in(&folders, chosen, session.as_deref(), fake, own)
+}
+
+/// In each private folder: the chosen name, else the one of the session,
+/// else `main`. A process that was told neither cannot say which session it
+/// means, so where nothing is at `main` it gets every session there.
+fn places_in(
+    folders: &[PathBuf],
+    chosen: Option<&str>,
+    session: Option<&str>,
+    fake: bool,
+    own: Option<&str>,
+) -> Places {
+    let mut places = Places {
+        names: Vec::new(),
+        failed: Vec::new(),
+    };
+    // One folder can have two paths, as `/tmp` has on macOS.
+    let identity = |dir: &Path| fs::metadata(dir).map(|meta| (meta.dev(), meta.ino())).ok();
+    let own = own.map(Path::new);
+    let own_folder = own.and_then(Path::parent).and_then(identity);
+    let mut seen = Vec::new();
+    for folder in folders {
+        if let Err(e) = check_private(folder) {
+            let nobody_there = e.raw_os_error().is_none()
+                || matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                )
+                || (system_refused(&e) && below_a_closed_folder(folder));
+            if !nobody_there {
+                places.failed.push((folder.clone(), e));
+            }
+            continue;
+        }
+        let this = identity(folder);
+        if seen.contains(&this) {
+            continue;
+        }
+        seen.push(this);
+        let kind = if fake { "fake-" } else { "" };
+        let suffixes = match (chosen, session) {
+            (Some(chosen), _) => vec![chosen.to_string()],
+            (None, Some(session)) => vec![format!("{kind}session-{session}")],
+            (None, None) => {
+                let main = format!("{kind}main");
+                if matches!(probe(folder, &main), Err(ConnectError::Absent)) {
+                    sessions_in(folder, fake).unwrap_or_else(|e| {
+                        places.failed.push((folder.clone(), e));
+                        Vec::new()
+                    })
+                } else {
+                    vec![main]
+                }
+            }
+        };
+        for suffix in suffixes {
+            let socket = folder.join(format!("{suffix}.sock"));
+            let is_own = this == own_folder && socket.file_name() == own.and_then(Path::file_name);
+            // A path that is no text was never the name of a host.
+            if let (false, Some(name)) = (is_own, socket.to_str()) {
+                places.names.push(name.to_string());
+            }
+        }
+    }
+    places
 }
 
 /// Connect to the socket for `suffix` in `dir`, say nothing and close: the
@@ -824,6 +959,134 @@ mod tests {
         assert_eq!(suffix_in(&dir, None, false), "session-3");
         drop(three);
         assert_eq!(suffix_in(&dir, None, false), "main");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The folder for the hosts of this user in `base`, made with this mode.
+    fn hosts_folder(base: &Path, mode: u32) -> PathBuf {
+        let dir = base.join(format!("deskhawk-{}", user_id()));
+        fs::create_dir_all(&dir).expect("a folder");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).expect("new permissions");
+        dir
+    }
+
+    /// The three ways for a host to be in another folder than the one that
+    /// a door takes, with folders of the test's own for the system's.
+    #[test]
+    fn a_stop_looks_in_every_folder_where_a_host_can_be() {
+        let (dir, _) = test_name("folders");
+        let base = |name: &str, mode| {
+            let base = dir.join(name);
+            fs::create_dir(&base).expect("a folder");
+            fs::set_permissions(&base, fs::Permissions::from_mode(mode)).expect("new permissions");
+            base
+        };
+        let (runtime, temp) = (base("runtime", 0o700), base("temp", 0o700));
+        let (shared, open) = (base("shared", 0o1777), base("open", 0o755));
+        let private = base("private", 0o700);
+        let found = |folders: &[PathBuf], own: Option<&str>| {
+            let places = places_in(folders, None, Some("7"), true, own);
+            assert!(places.failed.is_empty());
+            places.names
+        };
+        let socket = |base: &Path| {
+            let folder = base.join(format!("deskhawk-{}", user_id()));
+            let socket = folder.join("fake-session-7.sock");
+            socket.to_str().expect("a text path").to_string()
+        };
+
+        // a. An older host followed one of the two variables.
+        let folders = folders_of_hosts(None, Some(runtime.clone()), temp.clone(), &shared);
+        assert!(found(&folders, None).is_empty(), "nothing there yet");
+        assert_eq!(fs::read_dir(&runtime).expect("a folder").count(), 0);
+        for base in [&runtime, &temp, &shared] {
+            hosts_folder(base, 0o700);
+        }
+        let own = socket(&shared);
+        assert_eq!(
+            found(&folders, Some(&own)),
+            [socket(&runtime), socket(&temp)]
+        );
+        // b. The user's own folder is not private, so a door takes the shared
+        // one; an older host is in it all the same.
+        assert_eq!(
+            base_of(Some(open.clone()), &shared).expect("a folder"),
+            shared
+        );
+        hosts_folder(&open, 0o700);
+        let folders = folders_of_hosts(Some(open.clone()), None, shared.clone(), &shared);
+        assert_eq!(found(&folders, Some(&own)), [socket(&open)]);
+        // c. The user's own folder came later than the host in the shared one.
+        assert_eq!(
+            base_of(Some(private.clone()), &shared).expect("a folder"),
+            private
+        );
+        hosts_folder(&private, 0o700);
+        let folders = folders_of_hosts(Some(private.clone()), None, shared.clone(), &shared);
+        assert_eq!(found(&folders, Some(&socket(&private))), [own]);
+
+        // The same folder by another path is not asked twice, and one that
+        // others can enter, or a link, not at all.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&shared, &link).expect("a link");
+        let folders = folders_of_hosts(None, None, link, &shared);
+        assert_eq!((folders.len(), found(&folders, None).len()), (2, 1));
+        hosts_folder(&shared, 0o750);
+        assert!(found(&folders, None).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stop_without_a_session_asks_every_session_where_no_main_is() {
+        let (dir, _) = test_name("sessions");
+        let names = |chosen, session, fake, own: Option<&str>| {
+            let folders = std::slice::from_ref(&dir);
+            let own = own.map(|name| dir.join(name).to_str().expect("a text path").to_string());
+            let places = places_in(folders, chosen, session, fake, own.as_deref());
+            let mut names: Vec<String> = places
+                .names
+                .iter()
+                .filter_map(|name| suffix_of(name).map(String::from))
+                .collect();
+            names.sort();
+            names
+        };
+        let _three = host_on(&dir, "session-3");
+        let _seven = host_on(&dir, "session-7");
+        let _fake = host_on(&dir, "fake-session-9");
+        let _chosen = host_on(&dir, "test-1");
+        assert_eq!(names(None, None, false, None), ["session-3", "session-7"]);
+        assert_eq!(names(None, None, true, None), ["fake-session-9"]);
+        assert_eq!(
+            names(None, None, false, Some("session-7.sock")),
+            ["session-3"]
+        );
+        // Told its session or a name, it asks for that one alone.
+        assert_eq!(names(None, Some("3"), false, None), ["session-3"]);
+        assert_eq!(names(Some("test-1"), Some("3"), true, None), ["test-1"]);
+        let _main = host_on(&dir, "main");
+        assert_eq!(names(None, None, false, None), ["main"]);
+        assert_eq!(names(None, None, true, None), ["fake-session-9"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A folder that the system hides is said, unless another user closed
+    /// the one around it: no host of this user can be in there.
+    #[test]
+    fn a_folder_that_a_stop_cannot_look_at_is_told() {
+        if user_id() == 0 {
+            return; // No mode keeps root out.
+        }
+        let (dir, _) = test_name("told-folder");
+        let hidden = dir.join("deskhawk");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).expect("new permissions");
+        let folders = [hidden.clone(), Path::new("/root/x/deskhawk").to_path_buf()];
+        let places = places_in(&folders, Some("main"), None, false, None);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
+        assert!(places.names.is_empty());
+        assert_eq!(places.failed.len(), 1);
+        assert_eq!(places.failed[0].0, hidden);
+        assert!(system_refused(&places.failed[0].1));
         let _ = fs::remove_dir_all(dir);
     }
 
