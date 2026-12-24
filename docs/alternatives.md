@@ -46,7 +46,7 @@ Choose it when you need macOS or Linux today. DeskHawk's macOS backend has run i
 
 ## When to choose Windows-MCP instead
 
-Choose it when your agent speaks only MCP (no real MCP app has been tried with DeskHawk's MCP server), or when you want the MCP server to run PowerShell too. DeskHawk has no tool that runs shell commands.
+Choose it when your agent speaks only MCP (no model has used DeskHawk's MCP server through a real MCP app yet), or when you want the MCP server to run PowerShell too. DeskHawk has no tool that runs shell commands.
 
 - **What the agent gets on Windows:** The accessibility tree as text, built again for every tool call ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L226-L227)), with an optional screenshot
 - **How an agent connects:** MCP server with 21 tools ([docs](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/CLAUDE.md?plain=1#L7)), one of which runs any PowerShell command ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/tools/shell.py#L47-L48))

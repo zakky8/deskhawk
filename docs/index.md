@@ -45,8 +45,10 @@ Names, values, states and places. After each step the reply says what changed an
 
 **Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands. A skill is a text file that teaches the agent the commands. MCP is a standard way for AI apps to use other programs.
 
-- **An agent with a shell** (it can run typed commands): in a terminal, run `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. Only Claude in the Claude desktop app (Code tab) was tried. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. Then start a new session in the Code tab and say: "Use deskhawk to open Calculator and work out 127 times 46." The answer is 5,842. The skill lets Claude click and type [without asking you each time](claude-code-windows.md#does-claude-ask-me-before-each-step). [Set it up](claude-code-windows.md)
-- **An app over MCP:** `deskhawk mcp`. Automatic tests only, no real app tried. [Set it up](mcp.md)
+- **An agent with a shell** (it can run typed commands): in a terminal, run `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. Only Claude in the Claude desktop app (Code tab) has used it; six agent programs were set up with it on Linux and checked without a model. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. Then start a new session in the Code tab and say: "Use deskhawk to open Calculator and work out 127 times 46." The answer is 5,842. The skill lets Claude click and type [without asking you each time](claude-code-windows.md#does-claude-ask-me-before-each-step). [Set it up](claude-code-windows.md)
+- **An app over MCP:** `deskhawk mcp`. Automatic tests, and six agent programs started it on Linux without a model. No desktop app tried. [Set it up](mcp.md)
+
+[Use DeskHawk from your agent program](agents.md): one page per program, with what was tested.
 
 **Assistant mode** is in the works and not released: you type or talk to DeskHawk itself. An experimental [voice pilot](pilot.md) exists and has never been connected to a live provider.
 
@@ -71,8 +73,9 @@ CI means automatic runs on GitHub's computers.
 | Windows 10 | Not tested |
 | macOS | CI only. No person has reported using it |
 | Linux | CI and virtual displays. No person has reported using it |
-| Agents | Claude in the Claude desktop app (Code tab). No other agent tried |
-| MCP and voice | Automatic tests only |
+| Agents | Claude in the Claude desktop app (Code tab). No other agent has used it with a model; six programs were [set up on Linux without one](agents.md) |
+| MCP | Automatic tests. Six agent programs started the server on Linux, without a model |
+| Voice | Automatic tests only |
 
 [Dates, runs and gaps](status.md).
 
@@ -86,4 +89,4 @@ It is not a website you sign in to and not a company. It has no account and no p
 
 Choose [another tool](alternatives.md) when you want a finished voice assistant today, a signed installer, an npm install, or documented macOS and Linux support. What reading costs, with the case where a screenshot is cheaper: [benchmarks](benchmarks.md#what-a-whole-task-costs-to-read).
 
-[Commands](commands.md) · [What you see](presence.md) · [Architecture](architecture.md) · [Platforms](platforms.md) · [Questions](faq.md) · [Roadmap](roadmap.md) · [Source](https://github.com/zakky8/deskhawk) · MIT OR Apache-2.0
+[Commands](commands.md) · [Agent programs](agents.md) · [What you see](presence.md) · [Architecture](architecture.md) · [Platforms](platforms.md) · [Questions](faq.md) · [Roadmap](roadmap.md) · [Source](https://github.com/zakky8/deskhawk) · MIT OR Apache-2.0

@@ -14,6 +14,7 @@ Tried with one agent, Claude in the Claude desktop app (Code tab); not with Clau
 - [README](https://github.com/zakky8/deskhawk#readme): what it is, current status, install, use from Claude Code and Codex
 - [Install](https://zakky8.github.io/deskhawk/install.html): every install method, checksums, connecting an agent
 - [Control Windows desktop apps from Claude Code](https://zakky8.github.io/deskhawk/claude-code-windows.html): setup, an example, what is untested
+- [Use DeskHawk from your agent program](https://zakky8.github.io/deskhawk/agents.html): one page each for Claude Code, Claude Desktop, Codex, Gemini CLI, GitHub Copilot CLI, VS Code, Cursor, Windsurf, Cline, Continue, Zed, goose, opencode and Qwen Code, with what was tested and when
 - [Questions and answers](https://zakky8.github.io/deskhawk/faq.html): short answers to common questions
 - [Test status](https://zakky8.github.io/deskhawk/status.html): what was tested, where and when
 - [Roadmap](https://zakky8.github.io/deskhawk/roadmap.html): what is being worked on, what is planned for 0.3.0 and not released, what is not planned
