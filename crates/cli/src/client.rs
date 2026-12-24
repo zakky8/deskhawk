@@ -27,22 +27,28 @@ pub fn set_host_program(program: std::path::PathBuf) {
     let _ = HOST_PROGRAM.set(program);
 }
 
+/// The part of the pipe name that the person chose with the variable.
+fn chosen_suffix() -> Result<Option<String>, Fail> {
+    let Some(v) = std::env::var(PIPE_VAR).ok().filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let ok = v.len() <= 128
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if !ok {
+        return Err(Fail::Usage(format!(
+            "{PIPE_VAR} must be 1 to 128 letters, digits, dots, dashes or underscores"
+        )));
+    }
+    Ok(Some(v))
+}
+
 /// The full name of the host's pipe. The fake desktop gets a name of its
 /// own, so a fake host can never be mistaken for the real one.
 pub fn pipe_name(fake: bool) -> Result<String, Fail> {
-    let suffix = match std::env::var(PIPE_VAR) {
-        Ok(v) if !v.is_empty() => {
-            let ok = v.len() <= 128
-                && v.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-            if !ok {
-                return Err(Fail::Usage(format!(
-                    "{PIPE_VAR} must be 1 to 128 letters, digits, dots, dashes or underscores"
-                )));
-            }
-            v
-        }
-        _ => own_suffix(fake).map_err(|e| no_name(&e))?,
+    let suffix = match chosen_suffix()? {
+        Some(chosen) => chosen,
+        None => own_suffix(fake).map_err(|e| no_name(&e))?,
     };
     pipe::name_for(&suffix).map_err(|e| no_name(&e))
 }
@@ -101,8 +107,8 @@ fn cannot_connect(name: &str, e: &std::io::Error) -> Fail {
 }
 
 /// Start `deskhawk serve` as a process of its own, with no share in this
-/// program's input or output.
-fn start_host(fake: bool) -> std::io::Result<()> {
+/// program's input or output. `name` is the pipe that the door waits on.
+fn start_host(fake: bool, name: &str) -> std::io::Result<()> {
     pipe::keep_std_handles_private();
     let program = match HOST_PROGRAM.get() {
         Some(program) => program.clone(),
@@ -117,10 +123,28 @@ fn start_host(fake: bool) -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    tell_name(&mut command, name);
     detach(&mut command);
     // The handle is dropped; the host runs on and ends by itself when idle.
     command.spawn().map(|_| ())
 }
+
+/// Tell a host that neither variable names a pipe for which one its door
+/// waits on. By itself it would look for a host that runs, as the door did a
+/// moment before, and could come to another name.
+#[cfg(unix)]
+fn tell_name(command: &mut Command, name: &str) {
+    let chosen = std::env::var_os(PIPE_VAR).is_some_and(|v| !v.is_empty());
+    if !chosen && pipe::told_session().is_none() {
+        if let Some(suffix) = pipe::suffix_of(name) {
+            command.env(PIPE_VAR, suffix);
+        }
+    }
+}
+
+/// On Windows the name depends on nothing that can change in between.
+#[cfg(windows)]
+fn tell_name(_command: &mut Command, _name: &str) {}
 
 /// No console window, and a process group of its own so a Ctrl+C in this
 /// terminal does not reach the host.
@@ -151,21 +175,20 @@ fn detach(command: &mut Command) {
 /// Connect to the host; when none is running, start one and wait for it.
 #[cfg(feature = "mcp")]
 pub fn connect_or_start(fake: bool) -> Result<Stream, Fail> {
-    reach(fake).map(|(stream, _)| stream)
+    reach_at(fake, &pipe_name(fake)?)
 }
 
-/// The same, with the name of the pipe that the host was reached on.
-fn reach(fake: bool) -> Result<(Stream, String), Fail> {
-    let name = pipe_name(fake)?;
-    match pipe::connect(&name) {
-        Ok(stream) => return Ok((stream, name)),
+/// The same for the host on the pipe `name`.
+fn reach_at(fake: bool, name: &str) -> Result<Stream, Fail> {
+    match pipe::connect(name) {
+        Ok(stream) => return Ok(stream),
         Err(ConnectError::Absent) => {}
         Err(ConnectError::NotOurs) => {
             return Err(unreachable(
                 "a pipe with the host's name exists and belongs to another user",
             ))
         }
-        Err(ConnectError::Os(e)) => return Err(cannot_connect(&name, &e)),
+        Err(ConnectError::Os(e)) => return Err(cannot_connect(name, &e)),
     }
     // A named host program brings its own engine; this build only needs
     // one when it is the host itself.
@@ -181,11 +204,11 @@ fn reach(fake: bool) -> Result<(Stream, String), Fail> {
     if !fake && matches!(pipe::runs_elevated(), Ok(true)) {
         return Err(unreachable(pipe::ELEVATED));
     }
-    start_host(fake).map_err(|e| unreachable(&format!("could not start one: {e}")))?;
+    start_host(fake, name).map_err(|e| unreachable(&format!("could not start one: {e}")))?;
     let begun = Instant::now();
     loop {
-        match pipe::connect(&name) {
-            Ok(stream) => return Ok((stream, name)),
+        match pipe::connect(name) {
+            Ok(stream) => return Ok(stream),
             Err(ConnectError::Absent) if begun.elapsed() < START_WAIT => {
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -197,14 +220,9 @@ fn reach(fake: bool) -> Result<(Stream, String), Fail> {
                     "a pipe with the host's name exists and belongs to another user",
                 ))
             }
-            Err(ConnectError::Os(e)) => return Err(cannot_connect(&name, &e)),
+            Err(ConnectError::Os(e)) => return Err(cannot_connect(name, &e)),
         }
     }
-}
-
-/// Is a host listening right now? Opens no connection and starts nothing.
-pub fn host_is_up(fake: bool) -> Result<bool, Fail> {
-    Ok(pipe::exists(&pipe_name(fake)?))
 }
 
 /// One conversation with the host.
@@ -222,8 +240,13 @@ pub struct Door {
 impl Door {
     /// Connect (starting the host when needed) and say who is calling.
     pub fn open(fake: bool, client: &str) -> Result<Self, Fail> {
-        let (stream, place) = reach(fake)?;
-        let mut door = Self::over(stream, client)?;
+        Self::open_at(fake, client, pipe_name(fake)?)
+    }
+
+    /// The same with the host on the pipe `place`, whichever name this
+    /// process would work out now.
+    pub fn open_at(fake: bool, client: &str, place: String) -> Result<Self, Fail> {
+        let mut door = Self::over(reach_at(fake, &place)?, client)?;
         door.place = place;
         Ok(door)
     }
