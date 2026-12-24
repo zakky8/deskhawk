@@ -65,7 +65,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 Codex hands an MCP server only some of your terminal's variables. In the test the server's process got `TMPDIR`, and neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`.
 
-DeskHawk 0.2.1 and older use those two on Linux to find the engine host of your desktop session. Without them the server looks in another place than a terminal does, and with the fake desktop that gave two engine hosts for one user.
+DeskHawk 0.2.1 and older use those two on Linux to find the engine host of your desktop session. Without them the server looks in another place than a terminal does, which can give two engine hosts for one user.
 
 The code after 0.2.1 (not released yet) takes the socket's folder from the system, and a server that was not told its session uses the engine host of yours that is running, when one session has one. In the test the plain entry reached a host that a terminal with both variables had started, and no second host was started. So with that code, run `deskhawk status` in a terminal of your desktop first, which starts the host there, and then start Codex within ten minutes: a host with no connection and no call ends after that.
 
