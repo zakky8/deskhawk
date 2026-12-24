@@ -9,6 +9,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
@@ -490,6 +491,71 @@ fn record_stop(dir: Option<&Path>, reason: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot record the stop in {}: {e}", dir.display()))
 }
 
+/// How long a stop waits for its own engine host, and then for all others
+/// together. A host takes a stop while its other calls run, so one that is
+/// silent for so long is not at work.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// Something that a stop asks in a thread of its own, so that nothing at the
+/// other end can hold the stop up: not what never answers, not what answers
+/// without end, and not what does not even take the connection. A thread
+/// that is still waiting ends with this program.
+struct Asked<T> {
+    whom: String,
+    answer: mpsc::Receiver<Result<T, Fail>>,
+    until: Instant,
+}
+
+impl<T: Send + 'static> Asked<T> {
+    fn new(whom: String, ask: impl FnOnce() -> Result<T, Fail> + Send + 'static) -> Self {
+        let (tell, answer) = mpsc::channel();
+        // Without a thread `tell` is dropped, and there is no answer.
+        let _ = std::thread::Builder::new().spawn(move || tell.send(ask()));
+        Self {
+            whom,
+            answer,
+            until: Instant::now() + STOP_WAIT,
+        }
+    }
+
+    fn answer(self) -> Result<T, Fail> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        self.answer.recv_timeout(left).unwrap_or_else(|_| {
+            Err(Fail::Unreachable(format!(
+                "{} did not answer within {} s",
+                self.whom,
+                STOP_WAIT.as_secs()
+            )))
+        })
+    }
+}
+
+/// Where this command's own engine host is.
+fn own_place(fake: bool) -> Result<String, Fail> {
+    // The default name can depend on who answers there.
+    Asked::new("an engine host".into(), move || client::pipe_name(fake)).answer()
+}
+
+/// Tell the host at `place` to stop, through the door that `reach` opens.
+/// The answer is `None` when nobody is there.
+fn tell_to_stop(
+    place: &str,
+    client: &str,
+    reason: &str,
+    reach: fn(&str, &str) -> Result<Option<Door>, Fail>,
+) -> Asked<Option<Value>> {
+    let mut arguments = json!({ "stop": true });
+    if !reason.is_empty() {
+        arguments["reason"] = json!(reason);
+    }
+    let (client, to) = (client.to_string(), place.to_string());
+    Asked::new(format!("the engine host on {place}"), move || {
+        reach(&client, &to)?
+            .map(|mut door| door.call("status", arguments))
+            .transpose()
+    })
+}
+
 /// A stop on its way to every engine host of this user.
 struct Stopping<'a> {
     reason: &'a str,
@@ -502,18 +568,10 @@ struct Stopping<'a> {
 }
 
 impl Stopping<'_> {
-    /// Stop the host behind this door, if there is one. A failure to reach
-    /// it puts the stop on record at once, before anything else is tried.
-    fn ask(&mut self, door: Result<Option<Door>, Fail>) -> Result<(), Fail> {
-        let mut arguments = json!({ "stop": true });
-        if !self.reason.is_empty() {
-            arguments["reason"] = json!(self.reason);
-        }
-        let result = door.and_then(|door| {
-            door.map(|mut door| door.call("status", arguments))
-                .transpose()
-        });
-        match result {
+    /// Take what a host said, if there is one. A failure to reach it puts the
+    /// stop on record at once, before anything else is tried.
+    fn hear(&mut self, said: Result<Option<Value>, Fail>) -> Result<(), Fail> {
+        match said {
             Ok(Some(answer)) => {
                 self.answer.get_or_insert(answer);
             }
@@ -554,9 +612,9 @@ impl Stopping<'_> {
 /// running nothing is acting, and the stop goes on record for the next one.
 ///
 /// On macOS and Linux it also asks the other places where a host of this
-/// user can be (see [`client::other_places`]). A place that fails does not
-/// keep the stop from the others: it goes on record too, and the first
-/// failure is what the command ends with.
+/// user can be (see [`client::other_places`]). A place that fails, or does
+/// not answer in time, does not keep the stop from the others: it goes on
+/// record too, and the first failure is what the command ends with.
 fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let p = parse("stop", rest, &[], &[], 64, &mut common)?;
     if common.help {
@@ -571,31 +629,46 @@ fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         trouble: None,
     };
 
-    let own = client::pipe_name(common.fake);
-    let own_place = own.as_ref().ok().cloned();
-    stopping.ask(own.and_then(|place| Door::existing_at(&name, &place)))?;
+    let (fake, reason) = (common.fake, stopping.reason);
+    let ask_own = |place: Result<String, Fail>| {
+        tell_to_stop(&place?, &name, reason, Door::existing_at).answer()
+    };
+    let own = own_place(fake);
+    let known = own.as_ref().ok().cloned();
+    stopping.hear(ask_own(own))?;
     if stopping.answer.is_none() && stopping.trouble.is_none() {
         // The next host here is to start stopped, whatever another place
         // answers. Without any answer it is written again below, where a
         // failure is told.
-        let _ = record_stop(stopping.dir.as_deref(), stopping.reason);
+        let _ = record_stop(stopping.dir.as_deref(), reason);
     }
-    let (places, failed) = client::other_places(common.fake, own_place.as_deref())?;
-    for place in places {
-        stopping.ask(Door::existing_elsewhere(&name, &place))?;
+    let others = Asked::new("an engine host".into(), move || {
+        client::other_places(fake, known.as_deref())
+    });
+    let (places, failed) = match others.answer() {
+        Err(fail @ Fail::Unreachable(_)) => (Vec::new(), vec![fail]),
+        found => found?,
+    };
+    // All at once: together they take no longer than one.
+    let asked: Vec<_> = places
+        .iter()
+        .map(|place| tell_to_stop(place, &name, reason, Door::existing_elsewhere))
+        .collect();
+    for one in asked {
+        stopping.hear(one.answer())?;
     }
     for fail in failed {
         stopping.failed(fail);
     }
     if stopping.answer.is_none() && stopping.trouble.is_none() {
-        record_stop(stopping.dir.as_deref(), stopping.reason).map_err(|why| {
+        record_stop(stopping.dir.as_deref(), reason).map_err(|why| {
             Fail::Runtime(match stopping.dir {
                 Some(_) => why,
                 None => format!("no engine host is running, and {why}"),
             })
         })?;
         // A host may have come up in between, too late to read the record.
-        stopping.ask(Door::existing(common.fake, &name))?;
+        stopping.hear(ask_own(own_place(fake)))?;
     }
     if let Some(fail) = stopping.trouble.take() {
         return Err(stopping.end_in_trouble(fail, common.json));
@@ -1118,8 +1191,9 @@ mod tests {
             answer: None,
             trouble: None,
         };
-        let door = Door::existing_at("test", socket.to_str().unwrap());
-        assert!(stopping.ask(door).is_ok());
+        let place = socket.to_str().unwrap();
+        let said = tell_to_stop(place, "test", "the test", Door::existing_at).answer();
+        assert!(stopping.hear(said).is_ok());
         assert!(host.accept().is_err(), "nothing was sent there");
         assert!(stopping.answer.is_none());
         // This failure is exit code 3.
