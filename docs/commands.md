@@ -441,7 +441,7 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
 | `deskhawk confirm [on \| off]` | New in 0.2.1. Show or change whether the person is asked before a press that by its name sends, deletes, pays or publishes; see [confirm](#confirm) |
 | `deskhawk serve [--idle-exit-s N] [--presence on\|off\|record] [--pace fast\|follow\|slow] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run when it was elevated through User Account Control or runs as root; see [safety](safety.md#what-the-engine-never-does). On Windows it works from the system folder, wherever it was started. `--presence` and `--pace` set what the person sees of each step, on Windows; see [presence](presence.md) |
-| `deskhawk skill [--install claude\|codex [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
+| `deskhawk skill [--install claude\|codex\|gemini\|copilot\|agents [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes] [--json]` | Measure calls on this PC. Prints numbers only, never text from the screen. For each row it prints the first call apart from the median, minimum and maximum of the calls after it. `see` on the focused window, by default and with every element, and on the test window is timed in two ways: in quick succession, where the engine can answer from what it read a moment ago, and after a pause of 150 ms before each call, where it reads the window again, as for an agent that calls seconds apart. The other windows are timed in quick succession only. A row after a pause ends after about 2 seconds, so it can have fewer calls than `--runs`. With `--json` it prints one JSON object at the end: `version`, `time`, `platform`, `runs`, `host_pid`, `first_connect_ms`, `rows`, `sizes` and `notes`. A row has `section`, `name`, `n` (all calls), `first_ms`, and `median_ms`, `min_ms` and `max_ms` of the calls after the first, which are `null` when there are none; a row that is a part of the one before it has its name in `part_of`, and a row of one window has `elements` and `minimized`, and an `error` with its code when a later call for that window failed. `notes` holds the other lines of the plain form. With `--sizes` there are only `version`, `time`, `sizes` and `notes`, and `rows` is empty. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
 
 ## mcp
@@ -454,7 +454,7 @@ Serves the Model Context Protocol on standard input and output, for an app that 
 
 ## skill
 
-`deskhawk skill --install claude` (or `codex`) installs the skill. An agent can still reach for its own desktop tool first unless the request names DeskHawk. If you want it to prefer the skill, add `--prefer`: after installing the skill, it adds this block to the agent's own instructions file, `~/.claude/CLAUDE.md` for Claude Code or `~/.codex/AGENTS.md` for Codex, making the file when it is missing:
+`deskhawk skill --install claude` installs the skill for Claude Code. The other words are in the table below. An agent can still reach for its own desktop tool first unless the request names DeskHawk. If you want it to prefer the skill, add `--prefer`: after installing the skill, it adds this block to the agent's own instructions file, `~/.claude/CLAUDE.md` for Claude Code or `~/.codex/AGENTS.md` for Codex, making the file when it is missing:
 
 ```
 <!-- deskhawk:prefer -->
@@ -462,7 +462,17 @@ For anything in a desktop app or window on this computer, use the deskhawk skill
 <!-- /deskhawk:prefer -->
 ```
 
-This is your choice; nothing adds it unasked. The rest of the file is left as it is, and running it again changes nothing. `--no-prefer` takes the block out again (with the blank line before it). Both go only with `--install claude` or `--install codex`.
+This is your choice; nothing adds it unasked. The rest of the file is left as it is, and running it again changes nothing. `--no-prefer` takes the block out again (with the blank line before it). Both go only with `--install claude`, `codex`, `gemini` or `copilot`.
+
+| Word | Skill file | Instructions file for `--prefer` | The program's own variable |
+|---|---|---|---|
+| `claude` | `~/.claude/skills/deskhawk/SKILL.md` | `~/.claude/CLAUDE.md` | |
+| `codex` | `~/.agents/skills/deskhawk/SKILL.md` | `~/.codex/AGENTS.md` | `CODEX_HOME` in place of `~/.codex` |
+| `gemini` | `~/.gemini/skills/deskhawk/SKILL.md` | `~/.gemini/GEMINI.md` | `GEMINI_CLI_HOME` in place of the home folder, for both files |
+| `copilot` | `~/.copilot/skills/deskhawk/SKILL.md` | `~/.copilot/copilot-instructions.md` | `COPILOT_HOME` in place of `~/.copilot`, for both files |
+| `agents` | `~/.agents/skills/deskhawk/SKILL.md` | None: `--prefer` is refused, and nothing is written | |
+
+`gemini`, `copilot` and `agents` are new after version 0.2.1. `agents` is for the programs that read the shared folder `~/.agents/skills/`; it writes the same file as `codex` and belongs to no one program, so it has no instructions file. Each place is the one that the program's own documentation names; the sources, and which programs found the file in a test, are on the pages under [agent programs](agents.md). `--install` and `--dir` never replace a different file that is already there unless you add `--force`.
 
 If the instructions file is a link, as in a dotfiles setup, the file it points to is edited and the link stays. For Codex, the folder that `CODEX_HOME` names is used in place of `~/.codex` when it is set. Codex reads `AGENTS.override.md` in place of `AGENTS.md` while that file is there and not empty; `--prefer` then says so, and does not touch the override file.
 
