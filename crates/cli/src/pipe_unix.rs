@@ -72,20 +72,46 @@ fn refuses_user(uid: u32) -> bool {
     uid == 0
 }
 
-fn not_private(dir: &Path) -> io::Error {
+/// What keeps a folder from being a private one of the user `me`.
+fn fault_of(is_dir: bool, owner: u32, mode: u32, me: u32) -> Option<String> {
+    if !is_dir {
+        Some("it is not a real folder".into())
+    } else if owner != me {
+        Some("it belongs to another user".into())
+    } else if mode & 0o077 != 0 {
+        Some(format!(
+            "it is open to other users (mode {:o})",
+            mode & 0o7777
+        ))
+    } else {
+        None
+    }
+}
+
+fn not_private(dir: &Path, fault: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        format!("{} is not a private folder of this user", dir.display()),
+        format!(
+            "{} is not a private folder of this user: {fault}",
+            dir.display()
+        ),
     )
+}
+
+/// Did the system itself refuse? An error that DeskHawk made has no code of
+/// the system and does not count.
+fn system_refused(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::PermissionDenied && e.raw_os_error().is_some()
 }
 
 /// The folder must be a real directory of this user that nobody else can enter.
 fn check_private(dir: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(dir)?;
-    if !meta.file_type().is_dir() || meta.uid() != user_id() || meta.mode() & 0o077 != 0 {
-        return Err(not_private(dir));
+    let is_dir = meta.file_type().is_dir();
+    match fault_of(is_dir, meta.uid(), meta.mode(), user_id()) {
+        Some(fault) => Err(not_private(dir, &fault)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The folder that the system keeps for this user alone: on macOS the
@@ -126,17 +152,26 @@ const SHARED_DIR: &str = "/tmp";
 /// The folder to make the socket folder in: the user's own one when the
 /// system has it and it is private, otherwise the shared one. Both answers
 /// are the same for every process of the user, whatever variables it got.
-fn base_of(per_user: Option<PathBuf>, shared: &Path) -> PathBuf {
-    match per_user {
-        Some(dir) if check_private(&dir).is_ok() => dir,
-        _ => shared.to_path_buf(),
+///
+/// A folder that the system does not let this process look at is not a
+/// missing one: a sandbox around the process does that, and the host outside
+/// it listens there. That is an error, so that no door takes the shared
+/// folder and says that no host runs, or starts a second one.
+fn base_of(per_user: Option<PathBuf>, shared: &Path) -> io::Result<PathBuf> {
+    let Some(dir) = per_user else {
+        return Ok(shared.to_path_buf());
+    };
+    match check_private(&dir) {
+        Ok(()) => Ok(dir),
+        Err(e) if system_refused(&e) => Err(e),
+        Err(_) => Ok(shared.to_path_buf()),
     }
 }
 
 /// The private folder that holds the socket, made when it is missing.
 fn socket_dir() -> io::Result<PathBuf> {
     // The user id in the name keeps users apart in the shared folder.
-    let base = base_of(per_user_dir(user_id()), Path::new(SHARED_DIR));
+    let base = base_of(per_user_dir(user_id()), Path::new(SHARED_DIR))?;
     let dir = base.join(format!("deskhawk-{}", user_id()));
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
@@ -177,12 +212,11 @@ pub fn default_suffix(fake: bool) -> io::Result<String> {
 /// exactly one session of this user has a host that answers, it takes that
 /// host, where it used to start a second one beside it.
 ///
-/// That exception is the only thing this adds to the names of before, and
-/// it cannot fail: `deskhawk stop` finds its host through here too, and
-/// must not get a new way to fail. So with hosts in several sessions, with
-/// a folder that cannot be read and with a socket that the system does not
-/// let this process reach, the name is `main` as before, and the door's own
-/// connection says what is wrong.
+/// That exception is the only thing this adds to the names of before. With
+/// hosts in several sessions, with a folder that cannot be read and with a
+/// socket that the system does not let this process reach, the name is
+/// `main` as before, and the door's own connection says what is wrong. Only
+/// the folder itself can fail to be found, in [`socket_dir`] before this.
 fn suffix_in(dir: &Path, session: Option<&str>, fake: bool) -> String {
     let kind = if fake { "fake-" } else { "" };
     if let Some(session) = session {
@@ -621,10 +655,11 @@ mod tests {
     fn the_users_own_folder_is_taken_only_when_it_is_private() {
         let (dir, _) = test_name("base");
         let shared = Path::new("/shared");
-        assert_eq!(base_of(Some(dir.clone()), shared), dir);
+        let taken = |own| base_of(own, shared).expect("a folder");
+        assert_eq!(taken(Some(dir.clone())), dir);
         // Open to others.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).expect("new permissions");
-        assert_eq!(base_of(Some(dir.clone()), shared), shared);
+        assert_eq!(taken(Some(dir.clone())), shared);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
         // A link to a private folder is not a folder.
         let link = dir.join("link");
@@ -634,14 +669,69 @@ mod tests {
             .create(&real)
             .expect("a private folder");
         std::os::unix::fs::symlink(&real, &link).expect("a link");
-        assert_eq!(base_of(Some(real.clone()), shared), real);
-        assert_eq!(base_of(Some(link), shared), shared);
+        assert_eq!(taken(Some(real.clone())), real);
+        assert_eq!(taken(Some(link)), shared);
         // A file, a folder that is not there, and a system that has none.
         let file = dir.join("file");
         fs::write(&file, b"").expect("a file");
-        assert_eq!(base_of(Some(file), shared), shared);
-        assert_eq!(base_of(Some(dir.join("none")), shared), shared);
-        assert_eq!(base_of(None, shared), shared);
+        assert_eq!(taken(Some(file)), shared);
+        assert_eq!(taken(Some(dir.join("none"))), shared);
+        assert_eq!(taken(None), shared);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// In a sandbox that hides the user's own folder the host outside still
+    /// listens there: that is an error, and not "there is no such folder".
+    #[test]
+    fn a_folder_that_the_system_hides_is_not_a_missing_one() {
+        if user_id() == 0 {
+            return; // No mode keeps root out.
+        }
+        let (dir, _) = test_name("hidden");
+        let own = dir.join("own");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).expect("new permissions");
+        let refused = base_of(Some(own.clone()), Path::new("/shared"));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
+        assert!(system_refused(&refused.expect_err("a refusal")));
+        let missing = base_of(Some(own), Path::new("/shared")).expect("a folder");
+        assert_eq!(missing, Path::new("/shared"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_folder_is_refused_with_the_true_reason() {
+        let (dir, _) = test_name("reason");
+        let said = |dir: &Path| {
+            let e = check_private(dir).expect_err("a refusal");
+            assert!(!system_refused(&e), "DeskHawk's own refusal");
+            e.to_string()
+        };
+        let refusal = |dir: &Path, fault: &str| {
+            format!(
+                "{} is not a private folder of this user: {fault}",
+                dir.display()
+            )
+        };
+
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&dir, &link).expect("a link");
+        assert_eq!(said(&link), refusal(&link, "it is not a real folder"));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).expect("new permissions");
+        assert_eq!(
+            said(&dir),
+            refusal(&dir, "it is open to other users (mode 750)")
+        );
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
+        check_private(&dir).expect("a private folder");
+
+        // Another user's folder: root's own, for everyone but root.
+        let another = "it belongs to another user";
+        if user_id() != 0 {
+            assert_eq!(said(Path::new("/")), refusal(Path::new("/"), another));
+        }
+        assert_eq!(fault_of(true, 1, 0o700, 2).as_deref(), Some(another));
+        assert_eq!(fault_of(true, 1, 0o777, 2).as_deref(), Some(another));
+        assert_eq!(fault_of(true, 2, 0o700, 2), None);
         let _ = fs::remove_dir_all(dir);
     }
 
