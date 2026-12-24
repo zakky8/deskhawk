@@ -36,7 +36,7 @@ DeskHawk gives an agent eyes and hands for desktop apps. It has three ways in, a
 
 The words `gemini`, `copilot` and `agents` of `deskhawk skill --install` are new after version 0.2.1. With 0.2.1, `deskhawk skill --dir FOLDER` with the folder of the row writes the same file.
 
-Every test ran on Ubuntu 24.04 (x86-64) with DeskHawk 0.2.1 in a debug build from source, in front of the built-in fake desktop, which has a few made-up windows and no real app. "Connected" means that the program started `deskhawk mcp` and finished the MCP handshake with it. "Tools listed" means that the program itself showed the names of the eleven tools. Each page has the commands that were run and the lines they printed.
+Every test in the table ran on Ubuntu 24.04 (x86-64) with DeskHawk 0.2.1 in a debug build from source, in front of the built-in fake desktop, which has a few made-up windows and no real app. "Connected" means that the program started `deskhawk mcp` and finished the MCP handshake with it. "Tools listed" means that the program itself showed the names of the eleven tools. Each page has the commands that were run and the lines they printed.
 
 ## What the tests found
 
@@ -45,9 +45,9 @@ Every test ran on Ubuntu 24.04 (x86-64) with DeskHawk 0.2.1 in a debug build fro
 - **GitHub Copilot CLI:** when the terminal has no `TMPDIR`, it starts an MCP server with a temporary folder of its own. On a system without `XDG_RUNTIME_DIR`, a server of DeskHawk 0.2.1 then looks for the engine host in the wrong place. [Details and a way around it](agents/copilot-cli.md#the-temporary-folder).
 - **opencode:** `opencode mcp list` says that no server is configured for a few seconds after a server was added.
 
-The second and the third come from the fact that DeskHawk 0.2.1 works out the place of the engine host's socket on Linux and macOS from variables that a program can change or leave out. The code after 0.2.1 (not released yet) takes the place from the system: with a build of it, the same day and on the same system, Copilot CLI connected in the case that had failed, and a server that Codex started reached the host of a terminal's session. The folder is still checked as before: a real directory, owned by this user, closed to everyone else. Not tested with that code: macOS, where it compiles and has not run, and a real desktop.
+The second and the third come from the fact that DeskHawk 0.2.1 works out the place of the engine host's socket on Linux and macOS from variables that a program can change or leave out. The code after 0.2.1 (not released yet) takes the place from the system: with a build of it, the same day and on the same system, Copilot CLI connected in the case that had failed, and a server that Codex started reached the host of a terminal's session. The folder is still checked as before: a real directory, owned by this user, closed to everyone else. Not tested with that code: macOS, where it was type-checked and has not run, and a real desktop.
 
-The first is the sandbox doing what it is for, and DeskHawk will not go around it. The code after 0.2.1 changes only the message: it names the sandbox and the socket's path, where 0.2.1 tells you to run `deskhawk serve`.
+The first is the sandbox doing what it is for, and DeskHawk will not go around it. The code after 0.2.1 changes the message: it names the sandbox and the socket's path, where 0.2.1 tells you to run `deskhawk serve`. A `deskhawk stop` that is refused there also tries to write the stop to the state folder; whether the sandbox lets it is not tested.
 
 One case is still open. A process that was told its login session does not look for a host that a process without one started under the name `main`. When an MCP server from Codex starts the host first and a terminal comes second, there are two hosts, as with 0.2.1.
 
