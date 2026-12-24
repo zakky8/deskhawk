@@ -36,8 +36,9 @@ pub fn set_host_program(program: std::path::PathBuf) {
     let _ = HOST_PROGRAM.set(program);
 }
 
-/// The part of the pipe name that the person chose with the variable.
-fn chosen_suffix() -> Result<Option<String>, Fail> {
+/// The part of the pipe name that the person chose with the variable. One
+/// that cannot be part of a name is a mistake in how the command was written.
+pub fn chosen_suffix() -> Result<Option<String>, Fail> {
     let Some(v) = std::env::var(PIPE_VAR).ok().filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
@@ -368,6 +369,17 @@ impl Door {
             )
             .map_err(|e| unreachable(&e))?;
         Ok(door)
+    }
+
+    /// Tell the host to stop, and return its result.
+    pub fn stop(&mut self, reason: &str) -> Result<Value, Fail> {
+        let mut arguments = json!({ "stop": true });
+        if !reason.is_empty() {
+            arguments["reason"] = json!(reason);
+        }
+        let params = json!({ "name": "status", "arguments": arguments });
+        self.request_up_to(MAX_WORD, "tools/call", params)
+            .map_err(|e| unreachable(&e))
     }
 
     /// Send one request and wait for its result. `Err` carries the message
@@ -713,6 +725,10 @@ mod long_lines {
         let mut door = Door::existing_at("test", &name).ok().flatten().unwrap();
         let picture = door.request("look", json!({})).unwrap();
         assert_eq!(picture.as_str().unwrap().len(), MAX_WORD + 1024);
+        let Err(Fail::Unreachable(why)) = door.stop("") else {
+            panic!("an answer to a stop of {MAX_WORD} bytes and more was taken");
+        };
+        assert!(why.contains(&says), "{why}");
         drop(door);
         host.join().unwrap();
     }
