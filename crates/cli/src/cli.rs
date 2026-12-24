@@ -1116,6 +1116,10 @@ mod tests {
         // This failure is exit code 3.
         assert!(matches!(stopping.trouble, Some(Fail::Unreachable(_))));
         assert_eq!(state::read_stop(&state).unwrap().reason, "the test");
+        // The record and its folder are for this user alone.
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let record = state.join(state::STOP_FILE);
+        assert_eq!((mode(&state), mode(&record)), (0o700, 0o600));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
