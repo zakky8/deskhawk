@@ -49,7 +49,7 @@ Put this into `~/.copilot/mcp-config.json` for all projects, or into `.mcp.json`
 
 Or run **MCP: Add Server**, choose **Command (stdio)**, and as the place **Global**, then **Copilot Global**. Copilot CLI writes `"type": "local"` into the same file; GitHub's documentation for it names both words. The older file `.vscode/mcp.json`, with the top-level key `servers`, is for the Local harness.
 
-If the program cannot find `deskhawk`, give the full path in place of the bare name: see [the MCP page](../mcp.md#set-it-up). If the server does not connect, read [the temporary folder](copilot-cli.md#the-temporary-folder): whether VS Code does the same as Copilot CLI there is not tested.
+If the program cannot find `deskhawk`, give the full path in place of the bare name: see [the MCP page](../mcp.md#set-it-up). If the server does not connect with DeskHawk 0.2.1 or older, read [the temporary folder](copilot-cli.md#the-temporary-folder): whether VS Code does the same as Copilot CLI there is not tested.
 
 ## Try it
 

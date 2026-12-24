@@ -62,9 +62,15 @@ There is one host per desktop session. Every client talks to the same engine, so
 | System | Transport | How it is kept private |
 |---|---|---|
 | Windows | A named pipe whose name holds the user's SID and the desktop session number | It rejects remote clients, its access list names the current user only, and a client checks that the pipe it reached belongs to that user before it sends anything. Tested |
-| macOS, Linux | A Unix domain socket in a folder only the current user can enter, under `XDG_RUNTIME_DIR` or the temporary folder | The folder is checked before every use: a real directory, owned by this user, closed to everyone else. A lock file held by the host says whether one is running. Tested in CI with the fake desktop |
+| macOS, Linux | A Unix domain socket in a folder only the current user can enter (see below for where it is) | The folder is checked before every use: a real directory, owned by this user, closed to everyone else. A lock file held by the host says whether one is running. Tested in CI with the fake desktop |
 
 `DESKHAWK_PIPE` replaces the variable part of the name, to run a separate host for tests.
+
+On macOS and Linux the socket's folder is `deskhawk-<user id>`, in the folder that the system keeps for the user alone when that one is private: `/run/user/<user id>` on Linux, the user's temporary folder as the system names it on macOS. Otherwise it is in `/tmp`. No variable moves it. Up to 0.2.1 the folder followed `XDG_RUNTIME_DIR` and `TMPDIR`, and a program that started DeskHawk with other values for them made a second host. Where the two variables had the system's own values, the folder is the same as before.
+
+On Linux the session in the socket's name is the one that `XDG_SESSION_ID` names, and a process without that variable has the name `main`. One thing was added after 0.2.1: when no host listens on `main` and exactly one session of the user has a host that answers, a process without the variable uses that host and does not start a second one. With hosts in several sessions it has `main` as before. A process that has the variable is unchanged, so it still does not find a host that listens on `main`.
+
+Both were tested on 2026-12-24 on Ubuntu 24.04 with the fake desktop. The macOS part compiles and has not run. `deskhawk status` names the place in its last line, `engine host listens on:`.
 
 A stop is written to the host's state folder, so it survives a restart of the host. A stop made with the stop key is also written to the default state folder, which every engine host of that user reads four times a second, so it reaches all of them. On Windows a host also reads the folder that 0.1.6 and older used, and writes no new record there (see [privacy.md](privacy.md#what-it-keeps-on-your-pc)). See [safety.md](safety.md) and [SECURITY.md](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md).
 
