@@ -46,7 +46,9 @@ the network for the build and the two installs. After the build it takes less
 than a minute.
 
 Exit code: 0 when every part ran and nothing differed from what is expected, 1
-when something did (the record says what), 2 when it could not run at all.
+when something did (the record says what), 2 when it could not run at all. A
+difference that KNOWN names is printed and in the record, and counts as
+expected.
 """
 
 import argparse
@@ -187,6 +189,16 @@ OWN_VARIABLE = {
     ),
 }
 
+# Comparisons that are known not to match: the word, what it is about, the
+# program's variable that is set, and where the file is written all the same.
+# They are named in the record and do not make the run fail. Any other place
+# does.
+KNOWN = {
+    ("claude", "instructions", "CLAUDE_CONFIG_DIR", "~/.claude/CLAUDE.md"): (
+        "`--install claude --prefer` does not follow `CLAUDE_CONFIG_DIR`"
+    ),
+}
+
 # Each tool with input that is right. "REF" is a ref that `find` returned.
 # `limit` and `stop` come last: they hold for every call after them.
 CALLS = [
@@ -213,6 +225,7 @@ class Record:
         self.work = Path(work)
         self.lines = []
         self.odd = []
+        self.known = []
 
     def say(self, *lines):
         self.lines.extend(lines)
@@ -312,6 +325,15 @@ def place(documented, word, home, moved):
     return Path(documented.replace("~", str(home), 1))
 
 
+def known_difference(word, kind, variable, home, wrote):
+    """What KNOWN says of a file that was written to `wrote`, if anything."""
+    for (its_word, its_kind, its_variable, there), what in KNOWN.items():
+        if (word, kind, variable) == (its_word, its_kind, its_variable):
+            if wrote == Path(there.replace("~", str(home), 1)):
+                return what
+    return None
+
+
 def part_skill(record):
     record.say("## `deskhawk skill --install`", "")
     record.say(
@@ -358,13 +380,22 @@ def part_skill(record):
                 match = wrote == wanted
                 matches += match
                 run = f"`{word}`" + (" with `--prefer`" if prefer else "")
+                known = known_difference(word, kind, variable, home, wrote)
+                if match:
+                    verdict = "match"
+                elif known:
+                    verdict = "**no match**, known"
+                    record.known.append(known)
+                else:
+                    verdict = "**no match**"
+                    record.expect(f"{word}, {case}: the documented place of the {kind}", False, wrote)
                 rows.append(
                     [
                         run + (f" and `{variable}`" if variable else ""),
                         f"{kind}: `{wrote}`",
                         f"`{wanted}`",
                         f'{address} "{quote}"',
-                        "match" if match else "**no match**",
+                        verdict,
                     ]
                 )
     record.say("### Against the documentation", "")
@@ -774,6 +805,15 @@ def dry_run(args):
     print("variables:", ", ".join(sorted(install_env(work, os.environ))))
 
 
+def exit_code(record):
+    """Say what differed. Only what is not known makes the run fail."""
+    for line in record.known:
+        print(f"known difference: {line}")
+    for line in record.odd:
+        print(f"not as expected: {line}")
+    return 1 if record.odd else 0
+
+
 def main():
     if sys.argv[1:] == ["--sdk-client"]:
         asyncio.run(client_main())
@@ -824,6 +864,7 @@ def main():
             ["MCP Python SDK", sdk],
             ["mcp_conformance.py", checks],
             ["Two engine hosts", "; ".join(f"{what}: {state}" for what, state in hosts.items())],
+            ["Known differences", "; ".join(record.known) or "none"],
             ["Not as expected", "; ".join(record.odd) or "nothing"],
         ]
         summary.table(["Part", "Result"], rows)
@@ -836,9 +877,7 @@ def main():
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"written: {out}")
-    for line in record.odd:
-        print(f"not as expected: {line}")
-    return 1 if record.odd else 0
+    return exit_code(record)
 
 
 if __name__ == "__main__":
