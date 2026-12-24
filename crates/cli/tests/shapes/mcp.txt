@@ -1,0 +1,926 @@
+== a broken line
+(all): object
+error: object
+error.code: whole number = -32700
+error.message: string
+jsonrpc: string
+
+== an unknown method
+(all): object
+error: object
+error.code: whole number = -32601
+error.message: string
+id: whole number
+jsonrpc: string
+
+== an unknown version
+(all): object
+error: object
+error.code: whole number = -32022
+error.data: object
+error.data.requested: string
+error.data.supported: list
+error.data.supported[]: string
+error.message: string
+id: whole number
+jsonrpc: string
+
+== initialize
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.capabilities: object
+result.capabilities.tools: object
+result.instructions: string
+result.protocolVersion: string
+result.serverInfo: object
+result.serverInfo.name: string
+result.serverInfo.title: string
+result.serverInfo.version: string
+
+== initialize: a mistake
+(all): object
+error: object
+error.code: whole number = -32602
+error.data: object
+error.data.supported: list
+error.data.supported[]: string
+error.message: string
+id: whole number
+jsonrpc: string
+
+== no version
+(all): object
+error: object
+error.code: whole number = -32602
+error.data: object
+error.data.supported: list
+error.data.supported[]: string
+error.message: string
+id: whole number
+jsonrpc: string
+
+== not an object
+(all): object
+error: object
+error.code: whole number = -32600
+error.message: string
+jsonrpc: string
+
+== ping
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+
+== server/discover
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result._meta: object
+result._meta.io.modelcontextprotocol/serverInfo: object
+result._meta.io.modelcontextprotocol/serverInfo.name: string
+result._meta.io.modelcontextprotocol/serverInfo.title: string
+result._meta.io.modelcontextprotocol/serverInfo.version: string
+result.cacheScope: string
+result.capabilities: object
+result.capabilities.tools: object
+result.instructions: string
+result.resultType: string
+result.supportedVersions: list
+result.supportedVersions[]: string
+result.ttlMs: whole number
+
+== subscriptions/listen
+(all): object
+jsonrpc: string
+method: string
+params: object
+params._meta: object
+params._meta.io.modelcontextprotocol/subscriptionId: string
+params.notifications: object
+
+== subscriptions/listen: the end
+(all): object
+id: string
+jsonrpc: string
+result: object
+result._meta: object
+result._meta.io.modelcontextprotocol/serverInfo: object
+result._meta.io.modelcontextprotocol/serverInfo.name: string
+result._meta.io.modelcontextprotocol/serverInfo.title: string
+result._meta.io.modelcontextprotocol/serverInfo.version: string
+result._meta.io.modelcontextprotocol/subscriptionId: string
+result.resultType: string
+
+== the end of the input
+(exit): 0
+
+== tools/call: 2026-07-28
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result._meta: object
+result._meta.io.modelcontextprotocol/serverInfo: object
+result._meta.io.modelcontextprotocol/serverInfo.name: string
+result._meta.io.modelcontextprotocol/serverInfo.title: string
+result._meta.io.modelcontextprotocol/serverInfo.version: string
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.resultType: string
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.notice: string
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.windows: list
+result.structuredContent.windows[]: object
+result.structuredContent.windows[].accessible: true or false
+result.structuredContent.windows[].app: string
+result.structuredContent.windows[].focused: true or false
+result.structuredContent.windows[].id: string
+result.structuredContent.windows[].minimized: true or false
+result.structuredContent.windows[].pid: whole number
+result.structuredContent.windows[].rect: list
+result.structuredContent.windows[].rect[]: whole number
+result.structuredContent.windows[].title: string
+
+== tools/call: a mistake in the arguments
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = invalid
+result.structuredContent.error.example: string
+result.structuredContent.error.field: string
+result.structuredContent.error.message: string
+
+== tools/call: act
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.notice: string
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.steps: list
+result.structuredContent.steps[]: object
+result.structuredContent.steps[].changes: list
+result.structuredContent.steps[].changes[element_changed]: object, not in every
+result.structuredContent.steps[].changes[element_changed].field: string, not in every
+result.structuredContent.steps[].changes[element_changed].from: string, not in every
+result.structuredContent.steps[].changes[element_changed].kind: string = element_changed, not in every
+result.structuredContent.steps[].changes[element_changed].name: string, not in every
+result.structuredContent.steps[].changes[element_changed].ref: string, not in every
+result.structuredContent.steps[].changes[element_changed].role: string, not in every
+result.structuredContent.steps[].changes[element_changed].seq: whole number, not in every
+result.structuredContent.steps[].changes[element_changed].t_ms: whole number, not in every
+result.structuredContent.steps[].changes[element_changed].to: string, not in every
+result.structuredContent.steps[].changes[element_changed].window: string, not in every
+result.structuredContent.steps[].detail: string, not in every
+result.structuredContent.steps[].effect: string = confirmed | failed | skipped
+result.structuredContent.steps[].error: string = stale_ref, not in every
+result.structuredContent.steps[].ms: number
+result.structuredContent.steps[].route: string
+result.structuredContent.steps[].step: string
+
+== tools/call: apps
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.programs: list
+result.structuredContent.programs[]: object
+result.structuredContent.programs[].app: string
+result.structuredContent.programs[].id: string
+result.structuredContent.programs[].name: string
+
+== tools/call: clipboard
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = unsupported
+result.structuredContent.error.message: string
+
+== tools/call: find
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.count: whole number
+result.structuredContent.groups: list
+result.structuredContent.groups[]: object
+result.structuredContent.groups[].elements: list
+result.structuredContent.groups[].elements[]: object
+result.structuredContent.groups[].elements[].actions: list
+result.structuredContent.groups[].elements[].actions[]: string
+result.structuredContent.groups[].elements[].depth: whole number
+result.structuredContent.groups[].elements[].name: string
+result.structuredContent.groups[].elements[].rect: list
+result.structuredContent.groups[].elements[].rect[]: whole number
+result.structuredContent.groups[].elements[].ref: string
+result.structuredContent.groups[].elements[].role: string
+result.structuredContent.groups[].window: object
+result.structuredContent.groups[].window.accessible: true or false
+result.structuredContent.groups[].window.app: string
+result.structuredContent.groups[].window.focused: true or false
+result.structuredContent.groups[].window.id: string
+result.structuredContent.groups[].window.minimized: true or false
+result.structuredContent.groups[].window.pid: whole number
+result.structuredContent.groups[].window.rect: list
+result.structuredContent.groups[].window.rect[]: whole number
+result.structuredContent.groups[].window.title: string
+result.structuredContent.notice: string
+result.structuredContent.query: string
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+
+== tools/call: limit
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.apps: list
+result.structuredContent.apps[]: string
+result.structuredContent.asked: true or false
+result.structuredContent.changed: true or false
+result.structuredContent.limit: list
+result.structuredContent.limit[]: string
+result.structuredContent.picked: list
+
+== tools/call: look
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].data: string, not in every
+result.content[].mimeType: string, not in every
+result.content[].text: string, not in every
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.colors: list
+result.structuredContent.colors[]: object
+result.structuredContent.colors[].hex: string
+result.structuredContent.colors[].name: string
+result.structuredContent.colors[].share: number
+result.structuredContent.height: whole number
+result.structuredContent.rect: list
+result.structuredContent.rect[]: whole number
+result.structuredContent.width: whole number
+
+== tools/call: see
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.elements: list
+result.structuredContent.elements[]: object
+result.structuredContent.elements[].actions: list
+result.structuredContent.elements[].actions[]: string
+result.structuredContent.elements[].aid: string, not in every
+result.structuredContent.elements[].depth: whole number
+result.structuredContent.elements[].enabled: true or false, not in every
+result.structuredContent.elements[].focused: true or false, not in every
+result.structuredContent.elements[].name: string
+result.structuredContent.elements[].password: true or false, not in every
+result.structuredContent.elements[].rect: list
+result.structuredContent.elements[].rect[]: whole number
+result.structuredContent.elements[].ref: string
+result.structuredContent.elements[].role: string
+result.structuredContent.elements[].states: list, not in every
+result.structuredContent.elements[].states[]: string, not in every
+result.structuredContent.elements[].value: string, not in every
+result.structuredContent.generation: whole number
+result.structuredContent.has_tree: true or false
+result.structuredContent.more: true or false
+result.structuredContent.notice: string
+result.structuredContent.read_ms: number
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.total: whole number
+result.structuredContent.window: object
+result.structuredContent.window.accessible: true or false
+result.structuredContent.window.app: string
+result.structuredContent.window.focused: true or false
+result.structuredContent.window.id: string
+result.structuredContent.window.minimized: true or false
+result.structuredContent.window.pid: whole number
+result.structuredContent.window.rect: list
+result.structuredContent.window.rect[]: whole number
+result.structuredContent.window.title: string
+
+== tools/call: see, the text only
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result._meta: object
+result._meta.io.modelcontextprotocol/serverInfo: object
+result._meta.io.modelcontextprotocol/serverInfo.name: string
+result._meta.io.modelcontextprotocol/serverInfo.title: string
+result._meta.io.modelcontextprotocol/serverInfo.version: string
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.resultType: string
+
+== tools/call: status
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.audit_log: string
+result.structuredContent.capabilities: list
+result.structuredContent.capabilities[]: string
+result.structuredContent.platform: string
+result.structuredContent.reason: null
+result.structuredContent.seq: whole number
+result.structuredContent.state: string
+result.structuredContent.state_dir: string
+result.structuredContent.tracked_windows: whole number
+result.structuredContent.version: string
+
+== tools/call: stop
+(all): object
+id: string
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.audit_log: string
+result.structuredContent.capabilities: list
+result.structuredContent.capabilities[]: string
+result.structuredContent.limit: list
+result.structuredContent.limit[]: string
+result.structuredContent.platform: string
+result.structuredContent.reason: string
+result.structuredContent.seq: whole number
+result.structuredContent.state: string
+result.structuredContent.state_dir: string
+result.structuredContent.tracked_windows: whole number
+result.structuredContent.version: string
+
+== tools/call: wait
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.met: true or false
+result.structuredContent.notice: string
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.waited_ms: whole number
+
+== tools/call: wait, ended by a stop
+(all): object
+id: string
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.interrupted: true or false
+result.structuredContent.met: true or false
+result.structuredContent.notice: string
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.waited_ms: whole number
+
+== tools/call: windows
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.notice: string
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.windows: list
+result.structuredContent.windows[]: object
+result.structuredContent.windows[].accessible: true or false
+result.structuredContent.windows[].app: string
+result.structuredContent.windows[].focused: true or false
+result.structuredContent.windows[].id: string
+result.structuredContent.windows[].minimized: true or false
+result.structuredContent.windows[].pid: whole number
+result.structuredContent.windows[].rect: list
+result.structuredContent.windows[].rect[]: whole number
+result.structuredContent.windows[].title: string
+
+== tools/list
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.tools: object
+result.tools.act: object
+result.tools.act.description: string
+result.tools.act.inputSchema: object
+result.tools.act.inputSchema.additionalProperties: true or false
+result.tools.act.inputSchema.properties: object
+result.tools.act.inputSchema.properties.since: object
+result.tools.act.inputSchema.properties.since.description: string
+result.tools.act.inputSchema.properties.since.minimum: whole number
+result.tools.act.inputSchema.properties.since.type: string
+result.tools.act.inputSchema.properties.steps: object
+result.tools.act.inputSchema.properties.steps.description: string
+result.tools.act.inputSchema.properties.steps.items: object
+result.tools.act.inputSchema.properties.steps.items.description: string
+result.tools.act.inputSchema.properties.steps.items.type: string
+result.tools.act.inputSchema.properties.steps.maxItems: whole number
+result.tools.act.inputSchema.properties.steps.minItems: whole number
+result.tools.act.inputSchema.properties.steps.type: string
+result.tools.act.inputSchema.properties.stop_on_error: object
+result.tools.act.inputSchema.properties.stop_on_error.description: string
+result.tools.act.inputSchema.properties.stop_on_error.type: string
+result.tools.act.inputSchema.required: list
+result.tools.act.inputSchema.required[]: string
+result.tools.act.inputSchema.type: string
+result.tools.act.name: string
+result.tools.apps: object
+result.tools.apps.annotations: object
+result.tools.apps.annotations.openWorldHint: true or false
+result.tools.apps.annotations.readOnlyHint: true or false
+result.tools.apps.description: string
+result.tools.apps.inputSchema: object
+result.tools.apps.inputSchema.additionalProperties: true or false
+result.tools.apps.inputSchema.properties: object
+result.tools.apps.inputSchema.properties.text: object
+result.tools.apps.inputSchema.properties.text.description: string
+result.tools.apps.inputSchema.properties.text.type: string
+result.tools.apps.inputSchema.type: string
+result.tools.apps.name: string
+result.tools.clipboard: object
+result.tools.clipboard.annotations: object
+result.tools.clipboard.annotations.destructiveHint: true or false
+result.tools.clipboard.annotations.openWorldHint: true or false
+result.tools.clipboard.description: string
+result.tools.clipboard.inputSchema: object
+result.tools.clipboard.inputSchema.additionalProperties: true or false
+result.tools.clipboard.inputSchema.properties: object
+result.tools.clipboard.inputSchema.type: string
+result.tools.clipboard.name: string
+result.tools.find: object
+result.tools.find.annotations: object
+result.tools.find.annotations.readOnlyHint: true or false
+result.tools.find.description: string
+result.tools.find.inputSchema: object
+result.tools.find.inputSchema.additionalProperties: true or false
+result.tools.find.inputSchema.properties: object
+result.tools.find.inputSchema.properties.max: object
+result.tools.find.inputSchema.properties.max.description: string
+result.tools.find.inputSchema.properties.max.maximum: whole number
+result.tools.find.inputSchema.properties.max.minimum: whole number
+result.tools.find.inputSchema.properties.max.type: string
+result.tools.find.inputSchema.properties.query: object
+result.tools.find.inputSchema.properties.query.description: string
+result.tools.find.inputSchema.properties.query.type: string
+result.tools.find.inputSchema.properties.role: object
+result.tools.find.inputSchema.properties.role.description: string
+result.tools.find.inputSchema.properties.role.type: string
+result.tools.find.inputSchema.properties.since: object
+result.tools.find.inputSchema.properties.since.description: string
+result.tools.find.inputSchema.properties.since.minimum: whole number
+result.tools.find.inputSchema.properties.since.type: string
+result.tools.find.inputSchema.properties.window: object
+result.tools.find.inputSchema.properties.window.description: string
+result.tools.find.inputSchema.properties.window.type: string
+result.tools.find.inputSchema.required: list
+result.tools.find.inputSchema.required[]: string
+result.tools.find.inputSchema.type: string
+result.tools.find.name: string
+result.tools.limit: object
+result.tools.limit.annotations: object
+result.tools.limit.annotations.openWorldHint: true or false
+result.tools.limit.description: string
+result.tools.limit.inputSchema: object
+result.tools.limit.inputSchema.additionalProperties: true or false
+result.tools.limit.inputSchema.properties: object
+result.tools.limit.inputSchema.properties.apps: object
+result.tools.limit.inputSchema.properties.apps.description: string
+result.tools.limit.inputSchema.properties.apps.items: object
+result.tools.limit.inputSchema.properties.apps.items.type: string
+result.tools.limit.inputSchema.properties.apps.type: string
+result.tools.limit.inputSchema.properties.off: object
+result.tools.limit.inputSchema.properties.off.description: string
+result.tools.limit.inputSchema.properties.off.type: string
+result.tools.limit.inputSchema.properties.windows: object
+result.tools.limit.inputSchema.properties.windows.description: string
+result.tools.limit.inputSchema.properties.windows.items: object
+result.tools.limit.inputSchema.properties.windows.items.type: string
+result.tools.limit.inputSchema.properties.windows.type: string
+result.tools.limit.inputSchema.type: string
+result.tools.limit.name: string
+result.tools.look: object
+result.tools.look.annotations: object
+result.tools.look.annotations.readOnlyHint: true or false
+result.tools.look.description: string
+result.tools.look.inputSchema: object
+result.tools.look.inputSchema.additionalProperties: true or false
+result.tools.look.inputSchema.properties: object
+result.tools.look.inputSchema.properties.image: object
+result.tools.look.inputSchema.properties.image.description: string
+result.tools.look.inputSchema.properties.image.type: string
+result.tools.look.inputSchema.properties.max_px: object
+result.tools.look.inputSchema.properties.max_px.description: string
+result.tools.look.inputSchema.properties.max_px.maximum: whole number
+result.tools.look.inputSchema.properties.max_px.minimum: whole number
+result.tools.look.inputSchema.properties.max_px.type: string
+result.tools.look.inputSchema.properties.target: object
+result.tools.look.inputSchema.properties.target.description: string
+result.tools.look.inputSchema.type: string
+result.tools.look.name: string
+result.tools.see: object
+result.tools.see.annotations: object
+result.tools.see.annotations.readOnlyHint: true or false
+result.tools.see.description: string
+result.tools.see.inputSchema: object
+result.tools.see.inputSchema.additionalProperties: true or false
+result.tools.see.inputSchema.properties: object
+result.tools.see.inputSchema.properties.colors: object
+result.tools.see.inputSchema.properties.colors.description: string
+result.tools.see.inputSchema.properties.colors.type: string
+result.tools.see.inputSchema.properties.max: object
+result.tools.see.inputSchema.properties.max.description: string
+result.tools.see.inputSchema.properties.max.maximum: whole number
+result.tools.see.inputSchema.properties.max.minimum: whole number
+result.tools.see.inputSchema.properties.max.type: string
+result.tools.see.inputSchema.properties.offscreen: object
+result.tools.see.inputSchema.properties.offscreen.description: string
+result.tools.see.inputSchema.properties.offscreen.type: string
+result.tools.see.inputSchema.properties.scope: object
+result.tools.see.inputSchema.properties.scope.description: string
+result.tools.see.inputSchema.properties.scope.enum: list
+result.tools.see.inputSchema.properties.scope.enum[]: string
+result.tools.see.inputSchema.properties.scope.type: string
+result.tools.see.inputSchema.properties.since: object
+result.tools.see.inputSchema.properties.since.description: string
+result.tools.see.inputSchema.properties.since.minimum: whole number
+result.tools.see.inputSchema.properties.since.type: string
+result.tools.see.inputSchema.properties.window: object
+result.tools.see.inputSchema.properties.window.description: string
+result.tools.see.inputSchema.properties.window.type: string
+result.tools.see.inputSchema.type: string
+result.tools.see.name: string
+result.tools.status: object
+result.tools.status.annotations: object
+result.tools.status.annotations.openWorldHint: true or false
+result.tools.status.annotations.readOnlyHint: true or false
+result.tools.status.description: string
+result.tools.status.inputSchema: object
+result.tools.status.inputSchema.additionalProperties: true or false
+result.tools.status.inputSchema.properties: object
+result.tools.status.inputSchema.type: string
+result.tools.status.name: string
+result.tools.stop: object
+result.tools.stop.annotations: object
+result.tools.stop.annotations.destructiveHint: true or false
+result.tools.stop.annotations.idempotentHint: true or false
+result.tools.stop.annotations.openWorldHint: true or false
+result.tools.stop.description: string
+result.tools.stop.inputSchema: object
+result.tools.stop.inputSchema.additionalProperties: true or false
+result.tools.stop.inputSchema.properties: object
+result.tools.stop.inputSchema.properties.reason: object
+result.tools.stop.inputSchema.properties.reason.description: string
+result.tools.stop.inputSchema.properties.reason.type: string
+result.tools.stop.inputSchema.type: string
+result.tools.stop.name: string
+result.tools.wait: object
+result.tools.wait.annotations: object
+result.tools.wait.annotations.readOnlyHint: true or false
+result.tools.wait.description: string
+result.tools.wait.inputSchema: object
+result.tools.wait.inputSchema.additionalProperties: true or false
+result.tools.wait.inputSchema.properties: object
+result.tools.wait.inputSchema.properties.since: object
+result.tools.wait.inputSchema.properties.since.description: string
+result.tools.wait.inputSchema.properties.since.minimum: whole number
+result.tools.wait.inputSchema.properties.since.type: string
+result.tools.wait.inputSchema.properties.timeout_ms: object
+result.tools.wait.inputSchema.properties.timeout_ms.description: string
+result.tools.wait.inputSchema.properties.timeout_ms.maximum: whole number
+result.tools.wait.inputSchema.properties.timeout_ms.minimum: whole number
+result.tools.wait.inputSchema.properties.timeout_ms.type: string
+result.tools.wait.inputSchema.properties.until: object
+result.tools.wait.inputSchema.properties.until.description: string
+result.tools.wait.inputSchema.properties.until.type: string
+result.tools.wait.inputSchema.required: list
+result.tools.wait.inputSchema.required[]: string
+result.tools.wait.inputSchema.type: string
+result.tools.wait.name: string
+result.tools.windows: object
+result.tools.windows.annotations: object
+result.tools.windows.annotations.readOnlyHint: true or false
+result.tools.windows.description: string
+result.tools.windows.inputSchema: object
+result.tools.windows.inputSchema.additionalProperties: true or false
+result.tools.windows.inputSchema.properties: object
+result.tools.windows.inputSchema.type: string
+result.tools.windows.name: string
+
+== tools/list: 2026-07-28
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result._meta: object
+result._meta.io.modelcontextprotocol/serverInfo: object
+result._meta.io.modelcontextprotocol/serverInfo.name: string
+result._meta.io.modelcontextprotocol/serverInfo.title: string
+result._meta.io.modelcontextprotocol/serverInfo.version: string
+result.cacheScope: string
+result.resultType: string
+result.tools: object
+result.tools.act: object
+result.tools.act.description: string
+result.tools.act.inputSchema: object
+result.tools.act.inputSchema.additionalProperties: true or false
+result.tools.act.inputSchema.properties: object
+result.tools.act.inputSchema.properties.since: object
+result.tools.act.inputSchema.properties.since.description: string
+result.tools.act.inputSchema.properties.since.minimum: whole number
+result.tools.act.inputSchema.properties.since.type: string
+result.tools.act.inputSchema.properties.steps: object
+result.tools.act.inputSchema.properties.steps.description: string
+result.tools.act.inputSchema.properties.steps.items: object
+result.tools.act.inputSchema.properties.steps.items.description: string
+result.tools.act.inputSchema.properties.steps.items.type: string
+result.tools.act.inputSchema.properties.steps.maxItems: whole number
+result.tools.act.inputSchema.properties.steps.minItems: whole number
+result.tools.act.inputSchema.properties.steps.type: string
+result.tools.act.inputSchema.properties.stop_on_error: object
+result.tools.act.inputSchema.properties.stop_on_error.description: string
+result.tools.act.inputSchema.properties.stop_on_error.type: string
+result.tools.act.inputSchema.required: list
+result.tools.act.inputSchema.required[]: string
+result.tools.act.inputSchema.type: string
+result.tools.act.name: string
+result.tools.apps: object
+result.tools.apps.annotations: object
+result.tools.apps.annotations.openWorldHint: true or false
+result.tools.apps.annotations.readOnlyHint: true or false
+result.tools.apps.description: string
+result.tools.apps.inputSchema: object
+result.tools.apps.inputSchema.additionalProperties: true or false
+result.tools.apps.inputSchema.properties: object
+result.tools.apps.inputSchema.properties.text: object
+result.tools.apps.inputSchema.properties.text.description: string
+result.tools.apps.inputSchema.properties.text.type: string
+result.tools.apps.inputSchema.type: string
+result.tools.apps.name: string
+result.tools.clipboard: object
+result.tools.clipboard.annotations: object
+result.tools.clipboard.annotations.destructiveHint: true or false
+result.tools.clipboard.annotations.openWorldHint: true or false
+result.tools.clipboard.description: string
+result.tools.clipboard.inputSchema: object
+result.tools.clipboard.inputSchema.additionalProperties: true or false
+result.tools.clipboard.inputSchema.properties: object
+result.tools.clipboard.inputSchema.type: string
+result.tools.clipboard.name: string
+result.tools.find: object
+result.tools.find.annotations: object
+result.tools.find.annotations.readOnlyHint: true or false
+result.tools.find.description: string
+result.tools.find.inputSchema: object
+result.tools.find.inputSchema.additionalProperties: true or false
+result.tools.find.inputSchema.properties: object
+result.tools.find.inputSchema.properties.max: object
+result.tools.find.inputSchema.properties.max.description: string
+result.tools.find.inputSchema.properties.max.maximum: whole number
+result.tools.find.inputSchema.properties.max.minimum: whole number
+result.tools.find.inputSchema.properties.max.type: string
+result.tools.find.inputSchema.properties.query: object
+result.tools.find.inputSchema.properties.query.description: string
+result.tools.find.inputSchema.properties.query.type: string
+result.tools.find.inputSchema.properties.role: object
+result.tools.find.inputSchema.properties.role.description: string
+result.tools.find.inputSchema.properties.role.type: string
+result.tools.find.inputSchema.properties.since: object
+result.tools.find.inputSchema.properties.since.description: string
+result.tools.find.inputSchema.properties.since.minimum: whole number
+result.tools.find.inputSchema.properties.since.type: string
+result.tools.find.inputSchema.properties.window: object
+result.tools.find.inputSchema.properties.window.description: string
+result.tools.find.inputSchema.properties.window.type: string
+result.tools.find.inputSchema.required: list
+result.tools.find.inputSchema.required[]: string
+result.tools.find.inputSchema.type: string
+result.tools.find.name: string
+result.tools.limit: object
+result.tools.limit.annotations: object
+result.tools.limit.annotations.openWorldHint: true or false
+result.tools.limit.description: string
+result.tools.limit.inputSchema: object
+result.tools.limit.inputSchema.additionalProperties: true or false
+result.tools.limit.inputSchema.properties: object
+result.tools.limit.inputSchema.properties.apps: object
+result.tools.limit.inputSchema.properties.apps.description: string
+result.tools.limit.inputSchema.properties.apps.items: object
+result.tools.limit.inputSchema.properties.apps.items.type: string
+result.tools.limit.inputSchema.properties.apps.type: string
+result.tools.limit.inputSchema.properties.off: object
+result.tools.limit.inputSchema.properties.off.description: string
+result.tools.limit.inputSchema.properties.off.type: string
+result.tools.limit.inputSchema.properties.windows: object
+result.tools.limit.inputSchema.properties.windows.description: string
+result.tools.limit.inputSchema.properties.windows.items: object
+result.tools.limit.inputSchema.properties.windows.items.type: string
+result.tools.limit.inputSchema.properties.windows.type: string
+result.tools.limit.inputSchema.type: string
+result.tools.limit.name: string
+result.tools.look: object
+result.tools.look.annotations: object
+result.tools.look.annotations.readOnlyHint: true or false
+result.tools.look.description: string
+result.tools.look.inputSchema: object
+result.tools.look.inputSchema.additionalProperties: true or false
+result.tools.look.inputSchema.properties: object
+result.tools.look.inputSchema.properties.image: object
+result.tools.look.inputSchema.properties.image.description: string
+result.tools.look.inputSchema.properties.image.type: string
+result.tools.look.inputSchema.properties.max_px: object
+result.tools.look.inputSchema.properties.max_px.description: string
+result.tools.look.inputSchema.properties.max_px.maximum: whole number
+result.tools.look.inputSchema.properties.max_px.minimum: whole number
+result.tools.look.inputSchema.properties.max_px.type: string
+result.tools.look.inputSchema.properties.target: object
+result.tools.look.inputSchema.properties.target.description: string
+result.tools.look.inputSchema.type: string
+result.tools.look.name: string
+result.tools.see: object
+result.tools.see.annotations: object
+result.tools.see.annotations.readOnlyHint: true or false
+result.tools.see.description: string
+result.tools.see.inputSchema: object
+result.tools.see.inputSchema.additionalProperties: true or false
+result.tools.see.inputSchema.properties: object
+result.tools.see.inputSchema.properties.colors: object
+result.tools.see.inputSchema.properties.colors.description: string
+result.tools.see.inputSchema.properties.colors.type: string
+result.tools.see.inputSchema.properties.max: object
+result.tools.see.inputSchema.properties.max.description: string
+result.tools.see.inputSchema.properties.max.maximum: whole number
+result.tools.see.inputSchema.properties.max.minimum: whole number
+result.tools.see.inputSchema.properties.max.type: string
+result.tools.see.inputSchema.properties.offscreen: object
+result.tools.see.inputSchema.properties.offscreen.description: string
+result.tools.see.inputSchema.properties.offscreen.type: string
+result.tools.see.inputSchema.properties.scope: object
+result.tools.see.inputSchema.properties.scope.description: string
+result.tools.see.inputSchema.properties.scope.enum: list
+result.tools.see.inputSchema.properties.scope.enum[]: string
+result.tools.see.inputSchema.properties.scope.type: string
+result.tools.see.inputSchema.properties.since: object
+result.tools.see.inputSchema.properties.since.description: string
+result.tools.see.inputSchema.properties.since.minimum: whole number
+result.tools.see.inputSchema.properties.since.type: string
+result.tools.see.inputSchema.properties.window: object
+result.tools.see.inputSchema.properties.window.description: string
+result.tools.see.inputSchema.properties.window.type: string
+result.tools.see.inputSchema.type: string
+result.tools.see.name: string
+result.tools.status: object
+result.tools.status.annotations: object
+result.tools.status.annotations.openWorldHint: true or false
+result.tools.status.annotations.readOnlyHint: true or false
+result.tools.status.description: string
+result.tools.status.inputSchema: object
+result.tools.status.inputSchema.additionalProperties: true or false
+result.tools.status.inputSchema.properties: object
+result.tools.status.inputSchema.type: string
+result.tools.status.name: string
+result.tools.stop: object
+result.tools.stop.annotations: object
+result.tools.stop.annotations.destructiveHint: true or false
+result.tools.stop.annotations.idempotentHint: true or false
+result.tools.stop.annotations.openWorldHint: true or false
+result.tools.stop.description: string
+result.tools.stop.inputSchema: object
+result.tools.stop.inputSchema.additionalProperties: true or false
+result.tools.stop.inputSchema.properties: object
+result.tools.stop.inputSchema.properties.reason: object
+result.tools.stop.inputSchema.properties.reason.description: string
+result.tools.stop.inputSchema.properties.reason.type: string
+result.tools.stop.inputSchema.type: string
+result.tools.stop.name: string
+result.tools.wait: object
+result.tools.wait.annotations: object
+result.tools.wait.annotations.readOnlyHint: true or false
+result.tools.wait.description: string
+result.tools.wait.inputSchema: object
+result.tools.wait.inputSchema.additionalProperties: true or false
+result.tools.wait.inputSchema.properties: object
+result.tools.wait.inputSchema.properties.since: object
+result.tools.wait.inputSchema.properties.since.description: string
+result.tools.wait.inputSchema.properties.since.minimum: whole number
+result.tools.wait.inputSchema.properties.since.type: string
+result.tools.wait.inputSchema.properties.timeout_ms: object
+result.tools.wait.inputSchema.properties.timeout_ms.description: string
+result.tools.wait.inputSchema.properties.timeout_ms.maximum: whole number
+result.tools.wait.inputSchema.properties.timeout_ms.minimum: whole number
+result.tools.wait.inputSchema.properties.timeout_ms.type: string
+result.tools.wait.inputSchema.properties.until: object
+result.tools.wait.inputSchema.properties.until.description: string
+result.tools.wait.inputSchema.properties.until.type: string
+result.tools.wait.inputSchema.required: list
+result.tools.wait.inputSchema.required[]: string
+result.tools.wait.inputSchema.type: string
+result.tools.wait.name: string
+result.tools.windows: object
+result.tools.windows.annotations: object
+result.tools.windows.annotations.readOnlyHint: true or false
+result.tools.windows.description: string
+result.tools.windows.inputSchema: object
+result.tools.windows.inputSchema.additionalProperties: true or false
+result.tools.windows.inputSchema.properties: object
+result.tools.windows.inputSchema.type: string
+result.tools.windows.name: string
+result.ttlMs: whole number

@@ -1,0 +1,132 @@
+== apps
+(all): object
+(exit): 0
+programs: list
+programs[]: object
+programs[].app: string
+programs[].id: string
+programs[].name: string
+
+== apps: none found
+(all): object
+(exit): 0
+programs: list
+
+== apps: under a limit
+(all): object
+(exit): 0
+limit: list
+limit[]: string
+programs: list
+programs[]: object
+programs[].app: string
+programs[].id: string
+programs[].name: string
+
+== clipboard: nobody to ask
+(all): object
+(exit): 1
+error: object
+error.code: string = refused
+error.message: string
+
+== confirm
+(all): object
+(exit): 0
+confirm: true or false
+
+== confirm: off, and nobody to ask
+(all): object
+(exit): 1
+error: object
+error.code: string = refused
+error.message: string
+
+== confirm: on
+(all): object
+(exit): 0
+changed: true or false
+confirm: true or false
+
+== limit
+(all): object
+(exit): 0
+limit: list
+limit[]: string
+
+== limit: no such window
+(all): object
+(exit): 1
+error: object
+error.code: string = invalid
+error.message: string
+
+== limit: none
+(all): object
+(exit): 0
+limit: null
+
+== limit: none to remove
+(all): object
+(exit): 0
+changed: true or false
+limit: null
+
+== limit: set by a window and a name
+(all): object
+(exit): 0
+apps: list
+apps[]: string
+asked: true or false
+changed: true or false
+limit: list
+limit[]: string
+notice: string
+picked: list
+picked[]: object
+picked[].app: string
+picked[].id: string
+picked[].title: string
+picked[].window: string
+
+== limit: wider, and nobody to ask
+(all): object
+(exit): 1
+asked: true or false
+changed: true or false
+error: object
+error.code: string = refused
+error.message: string
+limit: list
+limit[]: string
+
+== see: outside the limit
+(all): object
+(exit): 1
+changes: list
+error: object
+error.code: string = out_of_scope
+error.message: string
+notice: string
+seq: whole number
+since: whole number
+
+== windows: under a limit
+(all): object
+(exit): 0
+changes: list
+notice: string
+seq: whole number
+since: whole number
+windows: list
+windows[]: object
+windows[].accessible: true or false
+windows[].app: string
+windows[].focused: true or false
+windows[].id: string
+windows[].minimized: true or false
+windows[].pid: whole number
+windows[].rect: list
+windows[].rect[]: whole number
+windows[].title: string
+windows_hidden: whole number

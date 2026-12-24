@@ -1,0 +1,452 @@
+== displays
+(all): object
+(exit): 0
+displays: list
+displays[]: object
+displays[].main: true or false
+displays[].number: whole number
+displays[].rect: list
+displays[].rect[]: whole number
+displays[].scale: number
+
+== find
+(all): object
+(exit): 0
+changes: list
+count: whole number
+groups: list
+groups[]: object
+groups[].elements: list
+groups[].elements[]: object
+groups[].elements[].actions: list
+groups[].elements[].actions[]: string
+groups[].elements[].aid: string, not in every
+groups[].elements[].depth: whole number
+groups[].elements[].enabled: true or false, not in every
+groups[].elements[].focused: true or false, not in every
+groups[].elements[].name: string
+groups[].elements[].rect: list
+groups[].elements[].rect[]: whole number
+groups[].elements[].ref: string
+groups[].elements[].role: string
+groups[].elements[].states: list, not in every
+groups[].elements[].states[]: string, not in every
+groups[].elements[].value: string, not in every
+groups[].window: object
+groups[].window.accessible: true or false
+groups[].window.app: string
+groups[].window.focused: true or false
+groups[].window.id: string
+groups[].window.minimized: true or false
+groups[].window.pid: whole number
+groups[].window.rect: list
+groups[].window.rect[]: whole number
+groups[].window.title: string
+notice: string
+query: string
+seq: whole number
+since: whole number
+
+== find: by role
+(all): object
+(exit): 0
+changes: list
+count: whole number
+groups: list
+groups[]: object
+groups[].elements: list
+groups[].elements[]: object
+groups[].elements[].actions: list
+groups[].elements[].actions[]: string
+groups[].elements[].depth: whole number
+groups[].elements[].name: string
+groups[].elements[].rect: list
+groups[].elements[].rect[]: whole number
+groups[].elements[].ref: string
+groups[].elements[].role: string
+groups[].window: object
+groups[].window.accessible: true or false
+groups[].window.app: string
+groups[].window.focused: true or false
+groups[].window.id: string
+groups[].window.minimized: true or false
+groups[].window.pid: whole number
+groups[].window.rect: list
+groups[].window.rect[]: whole number
+groups[].window.title: string
+notice: string
+query: string
+role: string
+seq: whole number
+since: whole number
+
+== find: no such window
+(all): object
+(exit): 1
+changes: list
+error: object
+error.code: string = not_found
+error.message: string
+notice: string
+seq: whole number
+since: whole number
+
+== find: nothing
+(all): object
+(exit): 0
+changes: list
+count: whole number
+groups: list
+notice: string
+query: string
+seq: whole number
+since: whole number
+
+== look
+(all): object
+(exit): 0
+colors: list
+colors[]: object
+colors[].hex: string
+colors[].name: string
+colors[].share: number
+height: whole number
+rect: list
+rect[]: whole number
+width: whole number
+
+== look: a stale ref
+(all): object
+(exit): 1
+changes: list
+error: object
+error.code: string = stale_ref
+error.message: string
+notice: string
+seq: whole number
+since: whole number
+
+== look: no such monitor
+(all): object
+(exit): 1
+changes: list
+error: object
+error.code: string = not_found
+error.message: string
+notice: string
+seq: whole number
+since: whole number
+
+== look: saved
+(all): object
+(exit): 0
+colors: list
+colors[]: object
+colors[].hex: string
+colors[].name: string
+colors[].share: number
+height: whole number
+rect: list
+rect[]: whole number
+saved: string
+width: whole number
+
+== see
+(all): object
+(exit): 0
+changes: list
+elements: list
+elements[]: object
+elements[].actions: list
+elements[].actions[]: string
+elements[].aid: string, not in every
+elements[].depth: whole number
+elements[].enabled: true or false, not in every
+elements[].focused: true or false, not in every
+elements[].name: string
+elements[].password: true or false, not in every
+elements[].rect: list
+elements[].rect[]: whole number
+elements[].ref: string
+elements[].role: string
+elements[].states: list, not in every
+elements[].states[]: string, not in every
+elements[].value: string, not in every
+generation: whole number
+has_tree: true or false
+more: true or false
+notice: string
+read_ms: number
+seq: whole number
+since: whole number
+total: whole number
+window: object
+window.accessible: true or false
+window.app: string
+window.focused: true or false
+window.id: string
+window.minimized: true or false
+window.pid: whole number
+window.rect: list
+window.rect[]: whole number
+window.title: string
+
+== see: a mistake in the arguments
+(all): object
+(exit): 1
+error: object
+error.code: string = invalid
+error.example: string
+error.field: string
+error.message: string
+
+== see: a window with values
+(all): object
+(exit): 0
+changes: list
+elements: list
+elements[]: object
+elements[].actions: list
+elements[].actions[]: string
+elements[].depth: whole number
+elements[].name: string
+elements[].rect: list
+elements[].rect[]: whole number
+elements[].ref: string
+elements[].role: string
+elements[].value: string
+generation: whole number
+has_tree: true or false
+more: true or false
+notice: string
+read_ms: number
+seq: whole number
+since: whole number
+total: whole number
+window: object
+window.accessible: true or false
+window.app: string
+window.focused: true or false
+window.id: string
+window.minimized: true or false
+window.pid: whole number
+window.rect: list
+window.rect[]: whole number
+window.title: string
+
+== see: changes that are hidden
+(all): object
+(exit): 0
+changes: list
+changes_hidden: whole number
+elements: list
+elements[]: object
+elements[].actions: list
+elements[].actions[]: string
+elements[].aid: string, not in every
+elements[].depth: whole number
+elements[].enabled: true or false, not in every
+elements[].focused: true or false, not in every
+elements[].name: string
+elements[].password: true or false, not in every
+elements[].rect: list
+elements[].rect[]: whole number
+elements[].ref: string
+elements[].role: string
+elements[].states: list, not in every
+elements[].states[]: string, not in every
+elements[].value: string, not in every
+generation: whole number
+has_tree: true or false
+more: true or false
+notice: string
+read_ms: number
+seq: whole number
+since: whole number
+total: whole number
+window: object
+window.accessible: true or false
+window.app: string
+window.focused: true or false
+window.id: string
+window.minimized: true or false
+window.pid: whole number
+window.rect: list
+window.rect[]: whole number
+window.title: string
+
+== see: every element, with colours
+(all): object
+(exit): 0
+changes: list
+colors: list
+colors[]: object
+colors[].fill: object
+colors[].fill.hex: string
+colors[].fill.name: string
+colors[].fill.share: number
+colors[].ink: object
+colors[].ink.hex: string
+colors[].ink.name: string
+colors[].ink.share: number
+colors[].ref: string
+elements: list
+elements[]: object
+elements[].actions: list, not in every
+elements[].actions[]: string, not in every
+elements[].aid: string, not in every
+elements[].depth: whole number
+elements[].enabled: true or false, not in every
+elements[].focused: true or false, not in every
+elements[].name: string
+elements[].offscreen: true or false, not in every
+elements[].password: true or false, not in every
+elements[].rect: list
+elements[].rect[]: whole number
+elements[].ref: string
+elements[].role: string
+elements[].states: list, not in every
+elements[].states[]: string, not in every
+elements[].value: string, not in every
+generation: whole number
+has_tree: true or false
+more: true or false
+notice: string
+read_ms: number
+seq: whole number
+since: whole number
+total: whole number
+window: object
+window.accessible: true or false
+window.app: string
+window.focused: true or false
+window.id: string
+window.minimized: true or false
+window.pid: whole number
+window.rect: list
+window.rect[]: whole number
+window.title: string
+
+== see: more changes than are listed
+(all): object
+(exit): 0
+changes: list
+changes[element_changed]: object
+changes[element_changed].field: string
+changes[element_changed].from: string
+changes[element_changed].kind: string = element_changed
+changes[element_changed].name: string
+changes[element_changed].ref: string
+changes[element_changed].role: string
+changes[element_changed].seq: whole number
+changes[element_changed].t_ms: whole number
+changes[element_changed].to: string
+changes[element_changed].window: string
+changes_more: whole number
+elements: list
+elements[]: object
+elements[].actions: list
+elements[].actions[]: string
+elements[].aid: string, not in every
+elements[].depth: whole number
+elements[].enabled: true or false, not in every
+elements[].focused: true or false, not in every
+elements[].name: string
+elements[].password: true or false, not in every
+elements[].rect: list
+elements[].rect[]: whole number
+elements[].ref: string
+elements[].role: string
+elements[].states: list, not in every
+elements[].states[]: string, not in every
+elements[].value: string, not in every
+generation: whole number
+has_tree: true or false
+more: true or false
+notice: string
+read_ms: number
+seq: whole number
+since: whole number
+total: whole number
+window: object
+window.accessible: true or false
+window.app: string
+window.focused: true or false
+window.id: string
+window.minimized: true or false
+window.pid: whole number
+window.rect: list
+window.rect[]: whole number
+window.title: string
+
+== see: no such window
+(all): object
+(exit): 1
+changes: list
+error: object
+error.code: string = not_found
+error.message: string
+notice: string
+seq: whole number
+since: whole number
+
+== wait: met
+(all): object
+(exit): 0
+changes: list
+met: true or false
+notice: string
+seq: whole number
+since: whole number
+waited_ms: whole number
+
+== wait: not met
+(all): object
+(exit): 0
+changes: list
+met: true or false
+notice: string
+seq: whole number
+since: whole number
+waited_ms: whole number
+
+== wait: with changes
+(all): object
+(exit): 0
+changes: list
+changes[element_changed]: object
+changes[element_changed].field: string
+changes[element_changed].from: string
+changes[element_changed].kind: string = element_changed
+changes[element_changed].name: string
+changes[element_changed].ref: string
+changes[element_changed].role: string
+changes[element_changed].seq: whole number
+changes[element_changed].t_ms: whole number
+changes[element_changed].to: string
+changes[element_changed].window: string
+changes_more: whole number
+met: true or false
+notice: string
+seq: whole number
+since: whole number
+waited_ms: whole number
+
+== windows
+(all): object
+(exit): 0
+changes: list
+notice: string
+seq: whole number
+since: whole number
+windows: list
+windows[]: object
+windows[].accessible: true or false
+windows[].app: string
+windows[].focused: true or false
+windows[].id: string
+windows[].minimized: true or false
+windows[].pid: whole number
+windows[].rect: list
+windows[].rect[]: whole number
+windows[].title: string

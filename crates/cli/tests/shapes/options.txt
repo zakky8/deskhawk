@@ -1,0 +1,6 @@
+== options
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.structured: true or false

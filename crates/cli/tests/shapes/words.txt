@@ -1,0 +1,138 @@
+== effect words
+confirmed: word
+failed: word
+no_change: word
+refused: word
+skipped: word
+unverified: word
+
+== error codes
+invalid: word
+needs_foreground: word
+no_access: word
+not_found: word
+os: word
+out_of_scope: word
+paused: word
+refused: word
+stale_ref: word
+stopped: word
+timeout: word
+unsupported: word
+
+== every kind of change, as the core writes it
+(all): list
+[element_added]: object
+[element_added].element: object
+[element_added].element.actions: list
+[element_added].element.actions[]: string
+[element_added].element.aid: string
+[element_added].element.depth: whole number
+[element_added].element.enabled: true or false
+[element_added].element.focused: true or false
+[element_added].element.name: string
+[element_added].element.offscreen: true or false
+[element_added].element.password: true or false
+[element_added].element.rect: object
+[element_added].element.rect.h: whole number
+[element_added].element.rect.w: whole number
+[element_added].element.rect.x: whole number
+[element_added].element.rect.y: whole number
+[element_added].element.ref: string
+[element_added].element.role: string
+[element_added].element.states: list
+[element_added].element.states[]: string
+[element_added].element.value: string
+[element_added].kind: string = element_added
+[element_added].seq: whole number
+[element_added].t_ms: whole number
+[element_added].window: whole number
+[element_changed]: object
+[element_changed].field: string
+[element_changed].from: string
+[element_changed].kind: string = element_changed
+[element_changed].name: string
+[element_changed].r: string
+[element_changed].role: string
+[element_changed].seq: whole number
+[element_changed].t_ms: whole number
+[element_changed].to: string
+[element_changed].window: whole number
+[element_removed]: object
+[element_removed].kind: string = element_removed
+[element_removed].name: string
+[element_removed].r: string
+[element_removed].role: string
+[element_removed].seq: whole number
+[element_removed].t_ms: whole number
+[element_removed].window: whole number
+[focus_moved]: object
+[focus_moved].kind: string = focus_moved
+[focus_moved].name: string
+[focus_moved].r: string
+[focus_moved].role: string
+[focus_moved].seq: whole number
+[focus_moved].t_ms: whole number
+[focus_moved].window: whole number
+[note]: object
+[note].kind: string = note
+[note].seq: whole number
+[note].t_ms: whole number
+[note].text: string
+[note].window: whole number
+[rebuilt]: object
+[rebuilt].added: whole number
+[rebuilt].changed: whole number
+[rebuilt].kind: string = rebuilt
+[rebuilt].removed: whole number
+[rebuilt].seq: whole number
+[rebuilt].t_ms: whole number
+[rebuilt].window: whole number
+[window_closed]: object
+[window_closed].app: string
+[window_closed].kind: string = window_closed
+[window_closed].seq: whole number
+[window_closed].t_ms: whole number
+[window_closed].title: string
+[window_closed].window: whole number
+[window_focused]: object
+[window_focused].app: string
+[window_focused].kind: string = window_focused
+[window_focused].seq: whole number
+[window_focused].t_ms: whole number
+[window_focused].title: string
+[window_focused].window: whole number
+[window_minimized]: object
+[window_minimized].kind: string = window_minimized
+[window_minimized].seq: whole number
+[window_minimized].t_ms: whole number
+[window_minimized].window: whole number
+[window_moved]: object
+[window_moved].kind: string = window_moved
+[window_moved].rect: object
+[window_moved].rect.h: whole number
+[window_moved].rect.w: whole number
+[window_moved].rect.x: whole number
+[window_moved].rect.y: whole number
+[window_moved].seq: whole number
+[window_moved].t_ms: whole number
+[window_moved].window: whole number
+[window_opened]: object
+[window_opened].app: string
+[window_opened].kind: string = window_opened
+[window_opened].seq: whole number
+[window_opened].t_ms: whole number
+[window_opened].title: string
+[window_opened].window: whole number
+[window_restored]: object
+[window_restored].kind: string = window_restored
+[window_restored].seq: whole number
+[window_restored].t_ms: whole number
+[window_restored].window: whole number
+[window_title]: object
+[window_title].from: string
+[window_title].kind: string = window_title
+[window_title].seq: whole number
+[window_title].t_ms: whole number
+[window_title].to: string
+[window_title].window: whole number

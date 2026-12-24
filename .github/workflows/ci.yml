@@ -37,7 +37,7 @@ jobs:
       # The tests below need no desktop. The ones that open the test windows
       # and send real input run on a contributor's own machine.
       - name: Engine host over its pipe, fake desktop
-        run: cargo test --locked -p deskhawk --test pipe --test remote --test stdio --test bench --test resources --test strict --test add --test partial -- --test-threads=1
+        run: cargo test --locked -p deskhawk --test pipe --test remote --test stdio --test bench --test resources --test strict --test add --test partial --test shape -- --test-threads=1
       - name: The program without its MCP server
         run: |
           cargo build --locked -p deskhawk --no-default-features --features engine

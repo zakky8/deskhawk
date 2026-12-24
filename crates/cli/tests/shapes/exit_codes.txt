@@ -1,0 +1,319 @@
+== a host: act invoke e1
+(exit): 0
+(prints): text
+
+== a host: act invoke e12
+(exit): 1
+(prints): text
+
+== a host: act invoke e5
+(exit): 1
+(prints): text
+
+== a host: act invoke e99
+(exit): 1
+(prints): text
+
+== a host: apps
+(exit): 0
+(prints): text
+
+== a host: bench --runs 1
+(exit): 1
+(prints): text
+
+== a host: bench --sizes
+(exit): 0
+(prints): text
+
+== a host: clipboard
+(exit): 1
+(prints): text
+
+== a host: confirm
+(exit): 0
+(prints): text
+
+== a host: confirm off
+(exit): 1
+(prints): text
+
+== a host: confirm on
+(exit): 0
+(prints): text
+
+== a host: demo
+(exit): 0
+(prints): text
+
+== a host: demo --client again
+(exit): 1
+(prints): nothing
+
+== a host: displays
+(exit): 0
+(prints): text
+
+== a host: find Add
+(exit): 0
+(prints): text
+
+== a host: find Zebra
+(exit): 0
+(prints): text
+
+== a host: limit
+(exit): 0
+(prints): text
+
+== a host: limit --app fakenotes
+(exit): 0
+(prints): text
+
+== a host: limit --off
+(exit): 1
+(prints): text
+
+== a host: limit Zebra
+(exit): 1
+(prints): text
+
+== a host: look
+(exit): 0
+(prints): text
+
+== a host: look --out <none/shot.png>
+(exit): 1
+(prints): nothing
+
+== a host: look --out <shot.png>
+(exit): 0
+(prints): text
+
+== a host: look --out <shot.png> --max-px 64
+(exit): 2
+(prints): nothing
+
+== a host: look e99
+(exit): 1
+(prints): text
+
+== a host: resume
+(exit): 0
+(prints): text
+
+== a host: resume --client again
+(exit): 0
+(prints): text
+
+== a host: see
+(exit): 0
+(prints): text
+
+== a host: see --window Zebra
+(exit): 1
+(prints): text
+
+== a host: serve
+(exit): 0
+(prints): nothing
+
+== a host: serve --shutdown
+(exit): 0
+(prints): text
+
+== a host: skill --dir <other>
+(exit): 1
+(prints): nothing
+
+== a host: skill --dir <skills>
+(exit): 0
+(prints): text
+
+== a host: status
+(exit): 0
+(prints): text
+
+== a host: stop
+(exit): 0
+(prints): text
+
+== a host: wait window Notes
+(exit): 0
+(prints): text
+
+== a host: wait window Zebra --timeout 20
+(exit): 0
+(prints): text
+
+== a host: windows
+(exit): 0
+(prints): text
+
+== no host: --help
+(exit): 0
+(prints): text
+
+== no host: --version
+(exit): 0
+(prints): text
+
+== no host: act
+(exit): 2
+(prints): nothing
+
+== no host: act --background invoke e1 --foreground
+(exit): 2
+(prints): nothing
+
+== no host: act invoke e1
+(exit): 3
+(prints): nothing
+
+== no host: act press e1
+(exit): 2
+(prints): nothing
+
+== no host: apps
+(exit): 3
+(prints): nothing
+
+== no host: apps a b
+(exit): 2
+(prints): nothing
+
+== no host: bench
+(exit): 3
+(prints): nothing
+
+== no host: bench --runs 0
+(exit): 2
+(prints): nothing
+
+== no host: clipboard
+(exit): 3
+(prints): nothing
+
+== no host: clipboard now
+(exit): 2
+(prints): nothing
+
+== no host: confirm
+(exit): 3
+(prints): nothing
+
+== no host: confirm maybe
+(exit): 2
+(prints): nothing
+
+== no host: demo
+(exit): 3
+(prints): nothing
+
+== no host: demo --json
+(exit): 2
+(prints): nothing
+
+== no host: displays
+(exit): 3
+(prints): nothing
+
+== no host: displays 2
+(exit): 2
+(prints): nothing
+
+== no host: find
+(exit): 2
+(prints): nothing
+
+== no host: find Add
+(exit): 3
+(prints): nothing
+
+== no host: fly
+(exit): 2
+(prints): nothing
+
+== no host: limit
+(exit): 3
+(prints): nothing
+
+== no host: limit *
+(exit): 2
+(prints): nothing
+
+== no host: look
+(exit): 3
+(prints): nothing
+
+== no host: look Save
+(exit): 2
+(prints): nothing
+
+== no host: mcp now
+(exit): 2
+(prints): nothing
+
+== no host: resume
+(exit): 0
+(prints): text
+
+== no host: resume now
+(exit): 2
+(prints): nothing
+
+== no host: see
+(exit): 3
+(prints): nothing
+
+== no host: see --help
+(exit): 0
+(prints): text
+
+== no host: see extra
+(exit): 2
+(prints): nothing
+
+== no host: serve --idle-exit-s soon
+(exit): 2
+(prints): nothing
+
+== no host: serve --shutdown
+(exit): 0
+(prints): text
+
+== no host: skill
+(exit): 0
+(prints): text
+
+== no host: skill --install emacs
+(exit): 2
+(prints): nothing
+
+== no host: status
+(exit): 3
+(prints): nothing
+
+== no host: status now
+(exit): 2
+(prints): nothing
+
+== no host: stop --now
+(exit): 2
+(prints): nothing
+
+== no host: wait
+(exit): 2
+(prints): nothing
+
+== no host: wait change
+(exit): 3
+(prints): nothing
+
+== no host: windows
+(exit): 3
+(prints): nothing
+
+== no host: windows --all
+(exit): 2
+(prints): nothing

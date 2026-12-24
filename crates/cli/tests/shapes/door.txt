@@ -1,0 +1,802 @@
+== a task, a mistake
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.err: object
+result.err.code: string = invalid
+result.err.message: string
+
+== a task, apps
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.apps: list
+result.ok.apps[]: string
+
+== a task, ask_apps
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.answer: string
+result.ok.why: string
+
+== a task, start
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.task: string
+
+== a task, written
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: null
+
+== an unknown method
+(all): object
+error: object
+error.code: whole number = -32601
+error.message: string
+id: whole number
+jsonrpc: string
+
+== apps
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.programs: list
+result.structuredContent.programs[]: object
+result.structuredContent.programs[].app: string
+result.structuredContent.programs[].id: string
+result.structuredContent.programs[].name: string
+
+== apps: a mistake
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = invalid
+result.structuredContent.error.message: string
+
+== clipboard
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = refused
+result.structuredContent.error.message: string
+
+== confirm
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.confirm: true or false
+
+== confirm: a mistake
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = invalid
+result.structuredContent.error.message: string
+
+== hello
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.client: string
+result.pid: whole number
+result.state: string
+result.version: string
+
+== hello: an unknown task
+(all): object
+error: object
+error.code: whole number = -31011
+error.message: string
+id: whole number
+jsonrpc: string
+
+== hello: no name
+(all): object
+error: object
+error.code: whole number = -32602
+error.message: string
+id: whole number
+jsonrpc: string
+
+== hello: strict
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.client: string
+result.pid: whole number
+result.state: string
+result.strict: list
+result.version: string
+
+== hello: strict, with a task
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.client: string
+result.pid: whole number
+result.state: string
+result.strict: list
+result.task: string
+result.version: string
+
+== limit
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.limit: null
+
+== limit: a mistake
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = invalid
+result.structuredContent.error.message: string
+
+== ping
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+
+== shutdown
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+
+== the engine's door before the greeting
+(all): object
+error: object
+error.code: whole number = -32602
+error.message: string
+id: whole number
+jsonrpc: string
+
+== the engine's door, act
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].changes: list
+result.ok[].changes[element_changed]: object, not in every
+result.ok[].changes[element_changed].field: string, not in every
+result.ok[].changes[element_changed].from: string, not in every
+result.ok[].changes[element_changed].kind: string = element_changed, not in every
+result.ok[].changes[element_changed].name: string, not in every
+result.ok[].changes[element_changed].r: string, not in every
+result.ok[].changes[element_changed].role: string, not in every
+result.ok[].changes[element_changed].seq: whole number, not in every
+result.ok[].changes[element_changed].t_ms: whole number, not in every
+result.ok[].changes[element_changed].to: string, not in every
+result.ok[].changes[element_changed].window: whole number, not in every
+result.ok[].changes[window_moved]: object, not in every
+result.ok[].changes[window_moved].kind: string = window_moved, not in every
+result.ok[].changes[window_moved].rect: object, not in every
+result.ok[].changes[window_moved].rect.h: whole number, not in every
+result.ok[].changes[window_moved].rect.w: whole number, not in every
+result.ok[].changes[window_moved].rect.x: whole number, not in every
+result.ok[].changes[window_moved].rect.y: whole number, not in every
+result.ok[].changes[window_moved].seq: whole number, not in every
+result.ok[].changes[window_moved].t_ms: whole number, not in every
+result.ok[].changes[window_moved].window: whole number, not in every
+result.ok[].detail: string
+result.ok[].effect: string = confirmed | failed | no_change | skipped | unverified
+result.ok[].error: null | string = stale_ref
+result.ok[].index: whole number
+result.ok[].ms: number
+result.ok[].route: string
+result.ok[].step: string
+
+== the engine's door, act: a menu
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].changes: list
+result.ok[].changes[window_opened]: object
+result.ok[].changes[window_opened].app: string
+result.ok[].changes[window_opened].kind: string = window_opened
+result.ok[].changes[window_opened].seq: whole number
+result.ok[].changes[window_opened].t_ms: whole number
+result.ok[].changes[window_opened].title: string
+result.ok[].changes[window_opened].window: whole number
+result.ok[].detail: string
+result.ok[].effect: string = confirmed
+result.ok[].error: null
+result.ok[].index: whole number
+result.ok[].ms: number
+result.ok[].route: string
+result.ok[].step: string
+
+== the engine's door, act: for the background
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].changes: list
+result.ok[].detail: string
+result.ok[].effect: string = refused | skipped
+result.ok[].error: null | string = needs_foreground
+result.ok[].index: whole number
+result.ok[].ms: number
+result.ok[].route: string
+result.ok[].step: string
+
+== the engine's door, an unknown op
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.err: object
+result.err.code: string = invalid
+result.err.message: string
+
+== the engine's door, changes
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.changes: list
+result.ok.changes[element_changed]: object
+result.ok.changes[element_changed].field: string
+result.ok.changes[element_changed].from: string
+result.ok.changes[element_changed].kind: string = element_changed
+result.ok.changes[element_changed].name: string
+result.ok.changes[element_changed].r: string
+result.ok.changes[element_changed].role: string
+result.ok.changes[element_changed].seq: whole number
+result.ok.changes[element_changed].t_ms: whole number
+result.ok.changes[element_changed].to: string
+result.ok.changes[element_changed].window: whole number
+result.ok.changes[window_moved]: object
+result.ok.changes[window_moved].kind: string = window_moved
+result.ok.changes[window_moved].rect: object
+result.ok.changes[window_moved].rect.h: whole number
+result.ok.changes[window_moved].rect.w: whole number
+result.ok.changes[window_moved].rect.x: whole number
+result.ok.changes[window_moved].rect.y: whole number
+result.ok.changes[window_moved].seq: whole number
+result.ok.changes[window_moved].t_ms: whole number
+result.ok.changes[window_moved].window: whole number
+result.ok.changes[window_opened]: object
+result.ok.changes[window_opened].app: string
+result.ok.changes[window_opened].kind: string = window_opened
+result.ok.changes[window_opened].seq: whole number
+result.ok.changes[window_opened].t_ms: whole number
+result.ok.changes[window_opened].title: string
+result.ok.changes[window_opened].window: whole number
+result.ok.seq: whole number
+
+== the engine's door, colors
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].fill: object
+result.ok[].fill.hex: string
+result.ok[].fill.name: string
+result.ok[].fill.share: number
+result.ok[].ink: object
+result.ok[].ink.hex: string
+result.ok[].ink.name: string
+result.ok[].ink.share: number
+result.ok[].ref: string
+
+== the engine's door, displays
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].main: true or false
+result.ok[].number: whole number
+result.ok[].rect: object
+result.ok[].rect.h: whole number
+result.ok[].rect.w: whole number
+result.ok[].rect.x: whole number
+result.ok[].rect.y: whole number
+result.ok[].scale: number
+
+== the engine's door, find
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].element: object
+result.ok[].element.actions: list
+result.ok[].element.actions[]: string
+result.ok[].element.aid: string
+result.ok[].element.depth: whole number
+result.ok[].element.enabled: true or false
+result.ok[].element.focused: true or false
+result.ok[].element.name: string
+result.ok[].element.offscreen: true or false
+result.ok[].element.password: true or false
+result.ok[].element.rect: object
+result.ok[].element.rect.h: whole number
+result.ok[].element.rect.w: whole number
+result.ok[].element.rect.x: whole number
+result.ok[].element.rect.y: whole number
+result.ok[].element.ref: string
+result.ok[].element.role: string
+result.ok[].element.states: list
+result.ok[].element.value: null | string
+result.ok[].window: object
+result.ok[].window.accessible: true or false
+result.ok[].window.app: string
+result.ok[].window.focused: true or false
+result.ok[].window.id: whole number
+result.ok[].window.minimized: true or false
+result.ok[].window.pid: whole number
+result.ok[].window.rect: object
+result.ok[].window.rect.h: whole number
+result.ok[].window.rect.w: whole number
+result.ok[].window.rect.x: whole number
+result.ok[].window.rect.y: whole number
+result.ok[].window.title: string
+
+== the engine's door, find: with the mark
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.hits: list
+result.ok.hits[]: object
+result.ok.hits[].element: object
+result.ok.hits[].element.actions: list
+result.ok.hits[].element.actions[]: string
+result.ok.hits[].element.aid: string
+result.ok.hits[].element.depth: whole number
+result.ok.hits[].element.enabled: true or false
+result.ok.hits[].element.focused: true or false
+result.ok.hits[].element.name: string
+result.ok.hits[].element.offscreen: true or false
+result.ok.hits[].element.password: true or false
+result.ok.hits[].element.rect: object
+result.ok.hits[].element.rect.h: whole number
+result.ok.hits[].element.rect.w: whole number
+result.ok.hits[].element.rect.x: whole number
+result.ok.hits[].element.rect.y: whole number
+result.ok.hits[].element.ref: string
+result.ok.hits[].element.role: string
+result.ok.hits[].element.states: list
+result.ok.hits[].element.value: null | string
+result.ok.hits[].window: object
+result.ok.hits[].window.accessible: true or false
+result.ok.hits[].window.app: string
+result.ok.hits[].window.focused: true or false
+result.ok.hits[].window.id: whole number
+result.ok.hits[].window.minimized: true or false
+result.ok.hits[].window.pid: whole number
+result.ok.hits[].window.rect: object
+result.ok.hits[].window.rect.h: whole number
+result.ok.hits[].window.rect.w: whole number
+result.ok.hits[].window.rect.x: whole number
+result.ok.hits[].window.rect.y: whole number
+result.ok.hits[].window.title: string
+result.ok.in_part: true or false
+
+== the engine's door, front
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: whole number
+
+== the engine's door, look
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.colors: list
+result.ok.colors[]: object
+result.ok.colors[].hex: string
+result.ok.colors[].name: string
+result.ok.colors[].share: number
+result.ok.height: whole number
+result.ok.png: string
+result.ok.rect: object
+result.ok.rect.h: whole number
+result.ok.rect.w: whole number
+result.ok.rect.x: whole number
+result.ok.rect.y: whole number
+result.ok.width: whole number
+
+== the engine's door, look_marked
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.err: object
+result.err.code: string = unsupported
+result.err.message: string
+
+== the engine's door, owner_of
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: whole number
+
+== the engine's door, owner_of: none
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: null
+
+== the engine's door, read_text: not on this system
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.err: object
+result.err.code: string = unsupported
+result.err.message: string
+
+== the engine's door, routes
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: string
+
+== the engine's door, see
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.elements: list
+result.ok.elements[]: object
+result.ok.elements[].actions: list
+result.ok.elements[].actions[]: string, not in every
+result.ok.elements[].aid: string
+result.ok.elements[].depth: whole number
+result.ok.elements[].enabled: true or false
+result.ok.elements[].focused: true or false
+result.ok.elements[].name: string
+result.ok.elements[].offscreen: true or false
+result.ok.elements[].password: true or false
+result.ok.elements[].rect: object
+result.ok.elements[].rect.h: whole number
+result.ok.elements[].rect.w: whole number
+result.ok.elements[].rect.x: whole number
+result.ok.elements[].rect.y: whole number
+result.ok.elements[].ref: string
+result.ok.elements[].role: string
+result.ok.elements[].states: list
+result.ok.elements[].states[]: string, not in every
+result.ok.elements[].value: null | string
+result.ok.generation: whole number
+result.ok.has_tree: true or false
+result.ok.read_ms: number
+result.ok.total: whole number
+result.ok.truncated: true or false
+result.ok.window: object
+result.ok.window.accessible: true or false
+result.ok.window.app: string
+result.ok.window.focused: true or false
+result.ok.window.id: whole number
+result.ok.window.minimized: true or false
+result.ok.window.pid: whole number
+result.ok.window.rect: object
+result.ok.window.rect.h: whole number
+result.ok.window.rect.w: whole number
+result.ok.window.rect.x: whole number
+result.ok.window.rect.y: whole number
+result.ok.window.title: string
+
+== the engine's door, see: a mistake
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.err: object
+result.err.code: string = invalid
+result.err.message: string
+
+== the engine's door, see: no such window
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.err: object
+result.err.code: string = not_found
+result.err.message: string
+
+== the engine's door, status
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.capabilities: list
+result.ok.capabilities[]: string
+result.ok.platform: string
+result.ok.presence: string
+result.ok.reason: null
+result.ok.seq: whole number
+result.ok.state: string
+result.ok.tracked_windows: whole number
+result.ok.version: string
+
+== the engine's door, status: stopped
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.capabilities: list
+result.ok.capabilities[]: string
+result.ok.platform: string
+result.ok.presence: string
+result.ok.reason: string
+result.ok.seq: whole number
+result.ok.state: string
+result.ok.tracked_windows: whole number
+result.ok.version: string
+
+== the engine's door, stop
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: null
+
+== the engine's door, wait: met
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.changes: list
+result.ok.changes[element_changed]: object
+result.ok.changes[element_changed].field: string
+result.ok.changes[element_changed].from: string
+result.ok.changes[element_changed].kind: string = element_changed
+result.ok.changes[element_changed].name: string
+result.ok.changes[element_changed].r: string
+result.ok.changes[element_changed].role: string
+result.ok.changes[element_changed].seq: whole number
+result.ok.changes[element_changed].t_ms: whole number
+result.ok.changes[element_changed].to: string
+result.ok.changes[element_changed].window: whole number
+result.ok.changes[window_moved]: object
+result.ok.changes[window_moved].kind: string = window_moved
+result.ok.changes[window_moved].rect: object
+result.ok.changes[window_moved].rect.h: whole number
+result.ok.changes[window_moved].rect.w: whole number
+result.ok.changes[window_moved].rect.x: whole number
+result.ok.changes[window_moved].rect.y: whole number
+result.ok.changes[window_moved].seq: whole number
+result.ok.changes[window_moved].t_ms: whole number
+result.ok.changes[window_moved].window: whole number
+result.ok.changes[window_opened]: object
+result.ok.changes[window_opened].app: string
+result.ok.changes[window_opened].kind: string = window_opened
+result.ok.changes[window_opened].seq: whole number
+result.ok.changes[window_opened].t_ms: whole number
+result.ok.changes[window_opened].title: string
+result.ok.changes[window_opened].window: whole number
+result.ok.met: true or false
+result.ok.seq: whole number
+result.ok.waited_ms: whole number
+
+== the engine's door, wait: not met
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: object
+result.ok.changes: list
+result.ok.met: true or false
+result.ok.seq: whole number
+result.ok.waited_ms: whole number
+
+== the engine's door, windows
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.ok: list
+result.ok[]: object
+result.ok[].accessible: true or false
+result.ok[].app: string
+result.ok[].focused: true or false
+result.ok[].id: whole number
+result.ok[].minimized: true or false
+result.ok[].pid: whole number
+result.ok[].rect: object
+result.ok[].rect.h: whole number
+result.ok[].rect.w: whole number
+result.ok[].rect.x: whole number
+result.ok[].rect.y: whole number
+result.ok[].title: string
+
+== tools/call: a mistake in the arguments
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.error: object
+result.structuredContent.error.code: string = invalid
+result.structuredContent.error.example: string
+result.structuredContent.error.field: string
+result.structuredContent.error.message: string
+
+== tools/call: an unknown tool
+(all): object
+error: object
+error.code: whole number = -32602
+error.message: string
+id: whole number
+jsonrpc: string
+
+== tools/call: look, with the picture
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].data: string, not in every
+result.content[].mimeType: string, not in every
+result.content[].text: string, not in every
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.colors: list
+result.structuredContent.colors[]: object
+result.structuredContent.colors[].hex: string
+result.structuredContent.colors[].name: string
+result.structuredContent.colors[].share: number
+result.structuredContent.height: whole number
+result.structuredContent.rect: list
+result.structuredContent.rect[]: whole number
+result.structuredContent.width: whole number
+
+== tools/call: no name
+(all): object
+error: object
+error.code: whole number = -32602
+error.message: string
+id: whole number
+jsonrpc: string
+
+== tools/call: see
+(all): object
+id: whole number
+jsonrpc: string
+result: object
+result.content: list
+result.content[]: object
+result.content[].text: string
+result.content[].type: string
+result.isError: true or false
+result.structuredContent: object
+result.structuredContent.changes: list
+result.structuredContent.elements: list
+result.structuredContent.elements[]: object
+result.structuredContent.elements[].actions: list
+result.structuredContent.elements[].actions[]: string
+result.structuredContent.elements[].aid: string, not in every
+result.structuredContent.elements[].depth: whole number
+result.structuredContent.elements[].enabled: true or false, not in every
+result.structuredContent.elements[].focused: true or false, not in every
+result.structuredContent.elements[].name: string
+result.structuredContent.elements[].password: true or false, not in every
+result.structuredContent.elements[].rect: list
+result.structuredContent.elements[].rect[]: whole number
+result.structuredContent.elements[].ref: string
+result.structuredContent.elements[].role: string
+result.structuredContent.elements[].states: list, not in every
+result.structuredContent.elements[].states[]: string, not in every
+result.structuredContent.elements[].value: string, not in every
+result.structuredContent.generation: whole number
+result.structuredContent.has_tree: true or false
+result.structuredContent.more: true or false
+result.structuredContent.notice: string
+result.structuredContent.read_ms: number
+result.structuredContent.seq: whole number
+result.structuredContent.since: whole number
+result.structuredContent.total: whole number
+result.structuredContent.window: object
+result.structuredContent.window.accessible: true or false
+result.structuredContent.window.app: string
+result.structuredContent.window.focused: true or false
+result.structuredContent.window.id: string
+result.structuredContent.window.minimized: true or false
+result.structuredContent.window.pid: whole number
+result.structuredContent.window.rect: list
+result.structuredContent.window.rect[]: whole number
+result.structuredContent.window.title: string

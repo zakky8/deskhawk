@@ -1,0 +1,137 @@
+== confirm: cannot be kept
+(all): object
+(exit): 1
+error: object
+error.code: string = os
+error.message: string
+
+== limit: one that cannot be read
+(all): object
+(exit): 0
+error: string
+limit: list
+
+== status
+(all): object
+(exit): 0
+audit_log: string
+capabilities: list
+capabilities[]: string
+host_pid: whole number
+platform: string
+presence: string
+reason: null
+seq: whole number
+state: string
+state_dir: string
+tracked_windows: whole number
+version: string
+
+== status: stopped
+(all): object
+(exit): 0
+audit_log: string
+capabilities: list
+capabilities[]: string
+confirm: true or false
+host_pid: whole number
+limit: list
+limit[]: string
+platform: string
+presence: string
+reason: string
+seq: whole number
+state: string
+state_dir: string
+tracked_windows: whole number
+version: string
+
+== status: with a limit and confirm
+(all): object
+(exit): 0
+audit_log: string
+capabilities: list
+capabilities[]: string
+confirm: true or false
+host_pid: whole number
+limit: list
+limit[]: string
+platform: string
+presence: string
+reason: null
+seq: whole number
+state: string
+state_dir: string
+tracked_windows: whole number
+version: string
+
+== status: with a limit that cannot be read
+(all): object
+(exit): 0
+audit_log: string
+capabilities: list
+capabilities[]: string
+host_pid: whole number
+limit: list
+limit_error: string
+platform: string
+presence: string
+reason: null
+seq: whole number
+state: string
+state_dir: string
+tracked_windows: whole number
+version: string
+
+== stop
+(all): object
+(exit): 0
+audit_log: string
+capabilities: list
+capabilities[]: string
+confirm: true or false
+host_pid: whole number
+limit: list
+limit[]: string
+platform: string
+presence: string
+reason: string
+seq: whole number
+state: string
+state_dir: string
+tracked_windows: whole number
+version: string
+
+== stop: not on record
+(all): object
+(exit): 0
+audit_log: string
+capabilities: list
+capabilities[]: string
+confirm: true or false
+host_pid: whole number
+platform: string
+presence: string
+reason: string
+seq: whole number
+state: string
+state_dir: string
+tracked_windows: whole number
+version: string
+warnings: list
+warnings[]: string
+
+== stop: with no engine host
+(all): object
+(exit): 0
+host_pid: null
+recorded: true or false
+state: string
+
+== the pipe: a shutdown that is refused
+(all): object
+error: object
+error.code: whole number = -32000
+error.message: string
+id: whole number
+jsonrpc: string

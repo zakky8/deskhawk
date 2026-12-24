@@ -1,0 +1,87 @@
+== bench
+(all): object
+(exit): 0
+first_connect_ms: number
+host_pid: whole number
+notes: list
+notes[]: object
+notes[].section: null | string
+notes[].text: string
+platform: string
+rows: list
+rows[]: object
+rows[].elements: whole number, not in every
+rows[].first_ms: number
+rows[].max_ms: number
+rows[].median_ms: number
+rows[].min_ms: number
+rows[].minimized: true or false, not in every
+rows[].n: whole number
+rows[].name: string
+rows[].part_of: string, not in every
+rows[].section: string
+runs: whole number
+sizes: list
+sizes[]: object
+sizes[].name: string
+sizes[].size: whole number
+time: string
+version: string
+
+== bench: sizes
+(all): object
+(exit): 0
+notes: list
+rows: list
+sizes: list
+sizes[]: object
+sizes[].name: string
+sizes[].size: whole number
+time: string
+version: string
+
+== bench: stopped
+(all): object
+(exit): 1
+first_connect_ms: number
+host_pid: whole number
+notes: list
+notes[]: object
+notes[].section: null
+notes[].text: string
+platform: string
+rows: list
+runs: whole number
+sizes: list
+time: string
+version: string
+
+== bench: with the fixture's part
+(all): object
+(exit): 0
+first_connect_ms: number
+host_pid: whole number
+notes: list
+notes[]: object
+notes[].section: null | string
+notes[].text: string
+platform: string
+rows: list
+rows[]: object
+rows[].elements: whole number, not in every
+rows[].first_ms: number
+rows[].max_ms: number
+rows[].median_ms: number
+rows[].min_ms: number
+rows[].minimized: true or false, not in every
+rows[].n: whole number
+rows[].name: string
+rows[].part_of: string, not in every
+rows[].section: string
+runs: whole number
+sizes: list
+sizes[]: object
+sizes[].name: string
+sizes[].size: whole number
+time: string
+version: string

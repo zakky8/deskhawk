@@ -1,0 +1,231 @@
+== act: changes that are hidden
+(all): object
+(exit): 0
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].changes_hidden: whole number
+steps[].effect: string = confirmed
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: failed, and the rest runs
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].changes[element_changed]: object, not in every
+steps[].changes[element_changed].field: string, not in every
+steps[].changes[element_changed].from: string, not in every
+steps[].changes[element_changed].kind: string = element_changed, not in every
+steps[].changes[element_changed].name: string, not in every
+steps[].changes[element_changed].ref: string, not in every
+steps[].changes[element_changed].role: string, not in every
+steps[].changes[element_changed].seq: whole number, not in every
+steps[].changes[element_changed].t_ms: whole number, not in every
+steps[].changes[element_changed].to: string, not in every
+steps[].changes[element_changed].window: string, not in every
+steps[].detail: string, not in every
+steps[].effect: string = confirmed | failed
+steps[].error: string = stale_ref | timeout, not in every
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: failed, the rest skipped
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].detail: string
+steps[].effect: string = failed | skipped
+steps[].error: string = stale_ref, not in every
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: for the background
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].detail: string
+steps[].effect: string = refused | skipped
+steps[].error: string = needs_foreground, not in every
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: open a name that two programs have
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].detail: string
+steps[].effect: string = refused
+steps[].error: string = invalid
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: outside the limit
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].detail: string
+steps[].effect: string = refused
+steps[].error: string = out_of_scope
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: refused
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].detail: string
+steps[].effect: string = refused | skipped
+steps[].error: string = refused, not in every
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: steps on controls
+(all): object
+(exit): 0
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].changes[element_changed]: object, not in every
+steps[].changes[element_changed].field: string, not in every
+steps[].changes[element_changed].from: string, not in every
+steps[].changes[element_changed].kind: string = element_changed, not in every
+steps[].changes[element_changed].name: string, not in every
+steps[].changes[element_changed].ref: string, not in every
+steps[].changes[element_changed].role: string, not in every
+steps[].changes[element_changed].seq: whole number, not in every
+steps[].changes[element_changed].t_ms: whole number, not in every
+steps[].changes[element_changed].to: string, not in every
+steps[].changes[element_changed].window: string, not in every
+steps[].changes[note]: object, not in every
+steps[].changes[note].kind: string = note, not in every
+steps[].changes[note].seq: whole number, not in every
+steps[].changes[note].t_ms: whole number, not in every
+steps[].changes[note].text: string, not in every
+steps[].changes[note].window: string, not in every
+steps[].effect: string = confirmed | no_change | unverified
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: steps on windows
+(all): object
+(exit): 0
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].changes[window_focused]: object, not in every
+steps[].changes[window_focused].app: string, not in every
+steps[].changes[window_focused].kind: string = window_focused, not in every
+steps[].changes[window_focused].seq: whole number, not in every
+steps[].changes[window_focused].t_ms: whole number, not in every
+steps[].changes[window_focused].title: string, not in every
+steps[].changes[window_focused].window: string, not in every
+steps[].changes[window_minimized]: object, not in every
+steps[].changes[window_minimized].kind: string = window_minimized, not in every
+steps[].changes[window_minimized].seq: whole number, not in every
+steps[].changes[window_minimized].t_ms: whole number, not in every
+steps[].changes[window_minimized].window: string, not in every
+steps[].changes[window_moved]: object, not in every
+steps[].changes[window_moved].kind: string = window_moved, not in every
+steps[].changes[window_moved].rect: list, not in every
+steps[].changes[window_moved].rect[]: whole number, not in every
+steps[].changes[window_moved].seq: whole number, not in every
+steps[].changes[window_moved].t_ms: whole number, not in every
+steps[].changes[window_moved].window: string, not in every
+steps[].changes[window_opened]: object, not in every
+steps[].changes[window_opened].app: string, not in every
+steps[].changes[window_opened].kind: string = window_opened, not in every
+steps[].changes[window_opened].seq: whole number, not in every
+steps[].changes[window_opened].t_ms: whole number, not in every
+steps[].changes[window_opened].title: string, not in every
+steps[].changes[window_opened].window: string, not in every
+steps[].changes[window_restored]: object, not in every
+steps[].changes[window_restored].kind: string = window_restored, not in every
+steps[].changes[window_restored].seq: whole number, not in every
+steps[].changes[window_restored].t_ms: whole number, not in every
+steps[].changes[window_restored].window: string, not in every
+steps[].changes[window_title]: object, not in every
+steps[].changes[window_title].from: string, not in every
+steps[].changes[window_title].kind: string = window_title, not in every
+steps[].changes[window_title].seq: whole number, not in every
+steps[].changes[window_title].t_ms: whole number, not in every
+steps[].changes[window_title].to: string, not in every
+steps[].changes[window_title].window: string, not in every
+steps[].detail: string, not in every
+steps[].effect: string = confirmed
+steps[].ms: number
+steps[].route: string
+steps[].step: string
+
+== act: stopped
+(all): object
+(exit): 1
+changes: list
+notice: string
+seq: whole number
+since: whole number
+steps: list
+steps[]: object
+steps[].changes: list
+steps[].detail: string
+steps[].effect: string = refused
+steps[].error: string = stopped
+steps[].ms: number
+steps[].route: string
+steps[].step: string
