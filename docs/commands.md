@@ -119,10 +119,10 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 | Step | What it does |
 |---|---|
-| `invoke <ref>` | Press a control through its own action. The pointer does not move |
+| `invoke <ref>` | Press a control through its own action. The pointer does not move. After 0.2.1, on Linux a control that is `disabled` is first given up to one second to be enabled by its program, and is then pressed as it is, unless its name or role changed meanwhile: then the step ends with `stale_ref` |
 | `set <ref> <text>` | Replace the text of an edit field. `confirmed` when the field then holds that text, also when the field tidied it: case and spaces, and in a text of one line a slash at the end, the format of a number, or the digits a float adds to it (`0.3` read back as `0.30000001192092896`). The reply then shows the value it holds. Line breaks inside the text must be kept. Anything else is not `confirmed`, and the reply shows the value when it can be read |
 | <code>toggle &lt;ref&gt; [on&#124;off]</code> | Set a checkbox or switch |
-| `select <ref>` | Select a list item, tab or radio button |
+| `select <ref>` | Select a list item, tab or radio button. After 0.2.1, on Linux it is refused in a list of a GTK 4 program that holds rows it does not show, such as a long or a filtered one, because the program does not tell which of all its rows this one is |
 | `expand <ref>`, `collapse <ref>` | Open or close a menu, tree node or combo box |
 | <code>click &lt;ref &#124; X,Y&gt; [--right&#124;--middle] [--double&#124;--triple] [--with KEYS]</code> | Real mouse click. `--with ctrl+shift` holds these keys down during it: `ctrl`, `shift`, `alt`, `win` (`cmd` on macOS), joined with `+` |
 | <code>hover &lt;ref &#124; X,Y&gt;</code> | Rest the pointer on a control or a point and leave it there. The changes list what that brought up |
