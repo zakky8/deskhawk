@@ -5,16 +5,16 @@ description: How DeskHawk, agent-desktop, Windows-MCP, Cua Driver, Freefall, Ope
 
 # Computer use tools for AI agents compared
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-24.
 
-For a coding agent on Windows, the main open-source choices include agent-desktop (command line, skill and MCP), Windows-MCP (MCP server), Cua Driver (MCP and command line) and DeskHawk (command line and skill, and an optional MCP server that is not in the 0.1.6 download). This page lists what each one gives the agent, how it connects, and when another tool is the better choice.
+For a coding agent on Windows, the main open-source choices include agent-desktop (command line, skill and MCP), Windows-MCP (MCP server), Cua Driver (MCP and command line) and DeskHawk (command line and skill, and an optional MCP server). This page lists what each one gives the agent, how it connects, and when another tool is the better choice.
 
-Each fact links to that project's own source at a fixed commit. agent-desktop and Freefall were read on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
+Each fact links to that project's own source at a fixed commit, except "no analytics service found", which is the result of a search explained at the end of the page. agent-desktop and Freefall were read on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
 
 ## What DeskHawk does
 
 - **What the agent gets on Windows:** controls as short lines of text. A window is read again when the system reports a change in it, and when the agent looks more than 100 ms after the last read. Every reply starts with what changed. A window with no controls is read from its picture on the PC and still arrives as text.
-- **How an agent connects:** a command line and a skill file. An optional [MCP server](mcp.md) with eleven tools, `deskhawk mcp`, is there for apps without a shell (not in the 0.1.6 download).
+- **How an agent connects:** a command line and a skill file. An optional [MCP server](mcp.md) with eleven tools, `deskhawk mcp`, is there for apps without a shell.
 - **Telemetry:** none.
 - **What it lacks:** a signed build, a voice mode tested with a live provider, and use by a person on macOS or Linux.
 
@@ -22,7 +22,7 @@ Choose it when your agent has a shell, you work on Windows, and you want an [app
 
 ## When to choose agent-desktop instead
 
-It is the closest tool to DeskHawk: a command line that reads the accessibility tree and returns text instead of screenshots. Choose it when you want an npm install, MCP in a released version (DeskHawk's is not in the 0.1.6 download), a C library, or documented macOS and Linux support.
+It is the closest tool to DeskHawk: a command line that reads the accessibility tree and returns text instead of screenshots. Choose it when you want an npm install, a C library, or documented macOS and Linux support.
 
 - **What the agent gets on Windows:** the accessibility tree as JSON, with a ref for every element the agent can act on ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L12)), read through UI Automation ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L148)). Screenshots are a separate command ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L132)).
 - **How an agent connects:** command line, a skill ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L101-L105)), an MCP server that serves every command as a tool ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L118)), and a C library ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L156)).
@@ -31,11 +31,11 @@ It is the closest tool to DeskHawk: a command line that reads the accessibility 
 - **Telemetry:** no analytics service found in the program's source. Its documentation website uses one ([source](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/apps/docs/package.json#L21)).
 - **Source read:** [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32), 2026-12-23
 
-DeskHawk's replies start with what changed in every window, it reads windows without controls through local text recognition, and it has an app limit that needs your Yes to widen. Whether agent-desktop has something like these was not checked.
+DeskHawk's replies start with what changed in every window, it reads windows without controls through local text recognition, and it has an app limit that needs your Yes to widen. A search of agent-desktop's documents and source on 2026-12-23 found no app limit, stop key or text recognition under the usual words, and its own FAQ says that it cannot see an app without an accessibility tree ([FAQ](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/docs/faq.md#L9)). It has an optional agent cursor with a click ripple, an outline and a label ([documentation](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/apps/docs/content/docs/commands/system.mdx#L116-L136)); DeskHawk shows its badge, pointer and outline by default, on Windows only.
 
 ## When to choose Cua Driver instead
 
-Choose it when you need macOS or Linux today. DeskHawk's backends for both have only run in CI.
+Choose it when you need macOS or Linux today. DeskHawk's macOS backend has run in CI only, its Linux backend in CI and on virtual displays.
 
 - **What the agent gets on Windows:** The accessibility tree and a screenshot by default; either can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L366-L367))
 - **How an agent connects:** MCP server and command line ([docs](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/docs/content/docs/cua-driver/reference/mcp-tools/index.mdx#L12))
@@ -45,11 +45,12 @@ Choose it when you need macOS or Linux today. DeskHawk's backends for both have 
 
 ## When to choose Windows-MCP instead
 
-Choose it when your agent speaks only MCP (DeskHawk's MCP server is not in the 0.1.6 download, and no real MCP app has been tried with it), or when you want the MCP server to run PowerShell too. DeskHawk has no tool that runs shell commands.
+Choose it when your agent speaks only MCP (no real MCP app has been tried with DeskHawk's MCP server), or when you want the MCP server to run PowerShell too. DeskHawk has no tool that runs shell commands.
 
 - **What the agent gets on Windows:** The accessibility tree as text, built again for every tool call ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L226-L227)), with an optional screenshot
 - **How an agent connects:** MCP server with 21 tools ([docs](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/CLAUDE.md#L7)), one of which runs any PowerShell command ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/tools/shell.py#L47-L48))
 - **Telemetry:** On by default; can be turned off ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L382))
+- **What the person sees:** amber edges around the screen and a countdown box before the agent takes control ([README](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/README.md), "Desktop control")
 - **Better when:** Your agent has no shell and speaks only MCP
 - **Source read:** [Windows-MCP](https://github.com/CursorTouch/Windows-MCP/tree/b4733e65edf49b401cb3dd507e6a8ef1daa4284d), 2026-12-18
 

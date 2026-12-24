@@ -5,7 +5,7 @@ description: Short answers about what DeskHawk is, how to use it from Claude Cod
 
 # Questions and answers
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-24.
 
 ## What is DeskHawk?
 
@@ -13,11 +13,11 @@ DeskHawk is an open-source computer use CLI: a command-line tool that lets AI co
 
 ## How do I give Claude Code control of my Windows PC?
 
-Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test in the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested. Step by step: [Claude Code on Windows](claude-code-windows.md).
+Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test in the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line, between two marker comments, to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested. Step by step: [Claude Code on Windows](claude-code-windows.md).
 
 ## Can Codex use desktop apps on Windows with DeskHawk?
 
-Not tested. `deskhawk skill --install codex` writes the skill to `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox, and that sandbox may stop a command from reaching the engine host.
+Not tested. `deskhawk skill --install codex` writes the skill to `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox, and that sandbox may stop a command from reaching the engine host. If a command ends with exit code 3, run `deskhawk serve` in a normal terminal, leave it open, and try again.
 
 ## Does it work with Cursor, Grok or other agents?
 
@@ -25,7 +25,7 @@ Any agent that can run a shell command and read its output can use DeskHawk. Pri
 
 ## Does DeskHawk send screenshots to the AI?
 
-Not by default. `see`, `find`, `act` and `wait` return text. `deskhawk look --out FILE.png` saves a picture to a file, only when the agent asks for it, and an agent could then open that file. Over [MCP](mcp.md) (not in the 0.1.6 download), `look` returns the picture itself unless the agent asks for none.
+Not by default. `see`, `find`, `act` and `wait` return text. `deskhawk look --out FILE.png` saves a picture to a file, only when the agent asks for it, and an agent could then open that file. Over [MCP](mcp.md), `look` returns the picture itself unless the agent asks for none.
 
 ## How is this different from computer use that works from screenshots?
 
@@ -33,11 +33,11 @@ A screenshot tool sends the model a picture and the model guesses where to click
 
 ## What happens with apps that expose no controls, such as games?
 
-On Windows, DeskHawk reads such a window from its live picture on the PC. Text recognition and colour reading run locally, and what they find becomes text lines the agent can click, scroll and type into. This is not implemented on macOS or Linux.
+On Windows, DeskHawk reads such a window from its live picture on the PC. Text recognition and colour reading run locally, and what they find becomes text lines the agent can click, scroll and type into. This was measured on the project's own painted window; no game has been tried. It is not implemented on macOS or Linux.
 
 ## Is there an MCP server?
 
-Yes, as an option for apps without a shell, such as Claude Desktop: `deskhawk mcp` (not in the 0.1.6 download). The app starts it, and its eleven tools do what the commands do. It adds 8,929 bytes to a session. No real MCP app has been tried with it yet. See [DeskHawk over MCP](mcp.md) for the setup and for what is untested.
+Yes, as an option for apps without a shell, such as Claude Desktop: `deskhawk mcp`. The app starts it, and its eleven tools do what the commands do. It adds 8,929 bytes to a session. No real MCP app has been tried with it yet. See [DeskHawk over MCP](mcp.md) for the setup and for what is untested.
 
 ## Why are the command line and the skill the first choice?
 
@@ -45,19 +45,19 @@ They cost the agent less context. A skill adds one short description to a sessio
 
 ## Is DeskHawk safe? Does it send my screen anywhere?
 
-The engine and the `deskhawk` command open no network connection and send no telemetry. `Ctrl+Alt+Shift+X` stops every action, and only the person at the PC can lift a stop. DeskHawk is not a sandbox: an agent that can also run shell commands can do whatever your account can. See the [safety model](safety.md).
+The engine and the `deskhawk` command open no network connection and send no telemetry. `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it. Only a Yes from the person at the PC lifts a stop through DeskHawk. DeskHawk does not ask before a step that sends or deletes something. It is not a sandbox: an agent that can also run shell commands can do whatever your account can. See the [safety model](safety.md).
 
 ## Can I see what the agent does?
 
-Yes, on Windows (not in the 0.1.6 download). A badge at the top of the screen says who is acting and what the step does, DeskHawk's own pointer and an outline show where, and a tray icon has a "Stop" entry. See [presence](presence.md).
+Yes, on Windows. A badge at the top of the screen says who is acting and what the step does, DeskHawk's own pointer and an outline show where, and a tray icon has a "Stop" entry. See [presence](presence.md).
 
 ## How do I stop it?
 
-Press `Ctrl+Alt+Shift+X`, or run `deskhawk stop`. The stop is written to disk and survives a restart of the engine host. `deskhawk resume` shows a Yes/No box to the person at the PC; nothing else lifts a stop.
+Press `Ctrl+Alt+Shift+X`, or run `deskhawk stop`. The stop is written to disk and survives a restart of the engine host. `deskhawk resume` shows a Yes/No box to the person at the PC. No other DeskHawk command lifts a stop; a program running as you can delete the record ([safety model](safety.md#what-deskhawk-does-not-protect-against)).
 
 ## Can it click the Windows admin prompt?
 
-No. Windows does not let a program with normal rights read or drive the User Account Control prompt, the lock screen, or windows of programs running as administrator. DeskHawk reports these as `no_access`, and the engine host refuses to run as administrator.
+No. Windows does not let a program with normal rights read or drive the User Account Control prompt, the lock screen, or windows of programs running as administrator. DeskHawk reports these as `no_access`, and the engine host refuses to run when it was elevated through User Account Control. Where User Account Control is turned off, an administrator's programs have full rights and the host does not refuse.
 
 ## Can I stop the agent from seeing my other windows?
 
@@ -77,7 +77,7 @@ Not a full one. Skydive is OpenAI's own interface for controlling a computer wit
 
 ## What is the difference between DeskHawk and agent-desktop?
 
-Both are command-line tools that read the accessibility tree and return text instead of screenshots. [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32) returns JSON, installs with npm, has an MCP server and a C library, and documents macOS, Windows and Linux support ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md), read 2026-12-23). DeskHawk returns short lines of text that start with what changed in every window, reads windows without controls through local text recognition, and has an app limit that needs your Yes to widen. Whether agent-desktop has something like these was not checked. More tools: [comparison](alternatives.md).
+Both are command-line tools that read the accessibility tree and return text instead of screenshots. [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32) returns JSON, installs with npm, has an MCP server and a C library, and documents macOS, Windows and Linux support ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md), read 2026-12-23). DeskHawk returns short lines of text that start with what changed in every window, reads windows without controls through local text recognition, and has an app limit that needs your Yes to widen. A search of agent-desktop's documents and source on 2026-12-23 found no app limit, stop key or text recognition, and its own FAQ says that it cannot see an app without an accessibility tree ([FAQ](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/docs/faq.md#L9)). More tools: [comparison](alternatives.md).
 
 ## Does it work with local models?
 
@@ -85,7 +85,7 @@ The command line does not care which model drives it. If your agent runs on a lo
 
 ## How fast is it?
 
-On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
+On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6; not measured again for 0.2.0). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
 
 ## What does it cost?
 

@@ -2,8 +2,9 @@
 //!
 //! Two windows with a handful of controls that behave like the fixture app:
 //! a button that counts, an edit, a checkbox that enables a second button, a
-//! list and a password field. `act` changes them and writes the timeline.
-//! It touches nothing outside this process.
+//! list and a password field. `open calc` adds a pretend Calculator. `act`
+//! changes them and writes the timeline. It touches nothing outside this
+//! process.
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
@@ -20,6 +21,7 @@ use deskhawk_core::{
     MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
 
+mod calc;
 mod desk;
 
 pub const EDITOR_ID: u64 = 0x1001;
@@ -81,8 +83,12 @@ struct Inner {
     /// The person uses the mouse or keyboard until then.
     busy_until: Option<Instant>,
     keeps_clipboard: bool,
+    /// What `status` names the system.
+    platform: &'static str,
     /// The monitors, and what goes with windows besides their controls.
     desk: desk::Desk,
+    /// What was typed into each pretend Calculator since its last result.
+    sums: HashMap<u64, String>,
 }
 
 /// What is on the pretend clipboard. A paste puts it back, so it looks the
@@ -106,6 +112,7 @@ fn fake_programs() -> Vec<Program> {
         ("Fake Player", "fakeplayer", "fake/player-1"),
         ("Fake Player", "fakeplayer", "fake/player-2"),
         ("Fake Web App", "", "fake/web"),
+        ("Fake Calculator", calc::APP, "fake/calculator"),
     ]
     .map(|(name, app, id)| Program {
         name: name.into(),
@@ -425,6 +432,10 @@ fn in_scope(e: &Element, opts: &SeeOptions) -> bool {
 impl Inner {
     fn latest(&self) -> u64 {
         self.timeline.last().map_or(0, |c| c.seq)
+    }
+
+    fn person_is_there(&self) -> bool {
+        self.busy_until.is_some_and(|end| Instant::now() < end)
     }
 
     fn since(&self, since: u64) -> Vec<Change> {
@@ -996,6 +1007,13 @@ impl Inner {
                 self.write(started, at, text, false, "pattern")
             }
             Step::Type { text, into } => {
+                let window = match into {
+                    Some(r) => self.locate(r).map(|at| self.windows[at.0].info.id),
+                    None => self.keyboard_window(),
+                };
+                if let Some(outcome) = window.and_then(|id| self.count(started, id, text)) {
+                    return outcome;
+                }
                 let at = match into {
                     Some(r) => match self.locate(r) {
                         Some(at) => Some(at),
@@ -1093,6 +1111,9 @@ impl Inner {
             {
                 Outcome::failed(ErrorCode::NotFound, "no file of that name")
             }
+            Step::Open { target } if target.eq_ignore_ascii_case(calc::TARGET) => {
+                self.opened(started, "Calculator", calc::APP.into())
+            }
             Step::Open { target } => self.opened(started, target, target.to_lowercase()),
             // Handled by the caller, which must not hold the lock while it sleeps.
             Step::Wait { .. } | Step::WaitFor { .. } => Outcome::done(Effect::NoChange, "wait"),
@@ -1134,6 +1155,7 @@ impl Inner {
                 app,
             },
         );
+        self.furnish(id);
         Outcome::done(Effect::Confirmed, "shell")
     }
 
@@ -1168,6 +1190,15 @@ impl Inner {
 }
 
 impl FakeDesktop {
+    /// One that an engine host takes for a real engine, so that the host
+    /// uses the folders that such hosts share.
+    #[cfg(test)]
+    pub fn taken_for_real() -> Self {
+        let desktop = Self::new();
+        desktop.lock().platform = "test";
+        desktop
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(Inner {
@@ -1184,7 +1215,9 @@ impl FakeDesktop {
                 copies: 1,
                 busy_until: None,
                 keeps_clipboard: false,
+                platform: "fake",
                 desk: desk::Desk::new(),
+                sums: HashMap::new(),
             }),
             changed: Condvar::new(),
             started: Instant::now(),
@@ -1305,6 +1338,14 @@ impl FakeDesktop {
     /// Why a step may not run as things are now: a stop, the bounds, or the
     /// step itself. Nothing is sent here, but it asks what a real engine asks.
     fn refusal(&self, step: &Step, bounds: &dyn Bounds) -> Option<Outcome> {
+        let interrupts = matches!(
+            step,
+            Step::Type { .. } | Step::Key { .. } | Step::Click { .. } | Step::Open { .. }
+        );
+        if interrupts && self.going_on().is_ok() && self.lock().person_is_there() {
+            let why = "the person is using the mouse or keyboard";
+            return Some(Outcome::refused(ErrorCode::Paused, why));
+        }
         let (places, keys): (Vec<&Target>, bool) = match step {
             Step::Drag { from, to, .. } => (vec![from, to], false),
             // A real engine has brought the window of a ref to the front by
@@ -1523,6 +1564,20 @@ impl FakeDesktop {
         window.info.app = app.into();
         self.lock().windows.push(window);
     }
+
+    /// A Calculator window with this id shows up behind the others, as one
+    /// that comes back from where it was not listed.
+    #[cfg(test)]
+    pub(crate) fn calculator_shows_up(&self, id: u64) {
+        self.reuse(id, calc::APP);
+        let mut g = self.lock();
+        g.furnish(id);
+        let kind = ChangeKind::WindowOpened {
+            title: "Calculator".into(),
+            app: calc::APP.into(),
+        };
+        g.push(self.started, id, kind);
+    }
 }
 
 impl Default for FakeDesktop {
@@ -1536,10 +1591,10 @@ impl Desktop for FakeDesktop {
         let g = self.lock();
         Status {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            platform: "fake".to_string(),
+            platform: g.platform.to_string(),
             state: if g.stopped.is_some() {
                 RunState::Stopped
-            } else if g.busy_until.is_some_and(|end| Instant::now() < end) {
+            } else if g.person_is_there() {
                 RunState::Paused
             } else {
                 RunState::Ready

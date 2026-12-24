@@ -8,6 +8,10 @@
 //! A stop made with the stop key is also written to the default state
 //! folder, which every host with a real engine reads, so the person's stop
 //! reaches engines whose own state folder is elsewhere.
+//!
+//! On Windows a stop that a version up to 0.1.6 left in the folder it used
+//! (see [`old_dir`]) still holds. That folder is read, and `resume` clears it
+//! too; no stop is ever written there.
 
 use std::fs;
 use std::io;
@@ -31,25 +35,23 @@ pub struct StopRecord {
 }
 
 /// The state folder: `DESKHAWK_STATE_DIR` when set, otherwise the product's
-/// folder inside `data_home` (see [`crate::data_home`]). With the fake
-/// desktop there is none unless the variable names one, so a test run can
-/// never write into the person's own folders.
+/// own folder `app_dir` (see [`crate::app_dir`]). With the fake desktop there
+/// is none unless the variable names one, so a test run can never write into
+/// the person's own folders.
 pub fn resolve_dir(
     var: Option<std::ffi::OsString>,
-    data_home: Option<std::ffi::OsString>,
+    app_dir: Option<PathBuf>,
     fake: bool,
 ) -> Option<PathBuf> {
     match var {
         Some(v) if !v.is_empty() => Some(PathBuf::from(v)),
         _ if fake => None,
-        _ => data_home
-            .filter(|v| !v.is_empty())
-            .map(|v| PathBuf::from(v).join(crate::APP_DIR)),
+        _ => app_dir,
     }
 }
 
 pub fn dir(fake: bool) -> Option<PathBuf> {
-    resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake).map(whole)
+    resolve_dir(std::env::var_os(DIR_VAR), crate::app_dir(), fake).map(whole)
 }
 
 /// The whole path of a folder. One that was given in part is meant from the
@@ -64,7 +66,13 @@ pub(crate) fn whole(dir: PathBuf) -> PathBuf {
 /// and honours a stop recorded here, so the person's stop reaches every
 /// engine of this user whatever its own state folder is.
 pub fn default_dir() -> Option<PathBuf> {
-    resolve_dir(None, crate::data_home(), false).map(whole)
+    crate::app_dir().map(whole)
+}
+
+/// The default state folder of versions up to 0.1.6, where it was another one
+/// (Windows). A host with a real engine reads it as it reads the default one.
+pub fn old_dir() -> Option<PathBuf> {
+    crate::old_app_dir().map(whole)
 }
 
 /// A folder as the system resolves it, links and redirections followed, so
@@ -88,17 +96,36 @@ fn without_verbatim(path: &str) -> String {
     }
 }
 
-/// Remove the stop record from the host's own state folder `own` and from
-/// the default one, as a resume the person agreed to does. Returns whether
-/// there was any. Both folders are tried; the first error is returned.
-pub fn clear_stops(own: &Path, default: Option<&Path>) -> io::Result<bool> {
-    let mut any = false;
+/// The first stop on record in these folders.
+pub fn stop_on_record<'a>(dirs: impl IntoIterator<Item = &'a PathBuf>) -> Option<StopRecord> {
+    dirs.into_iter().find_map(|dir| read_stop(dir))
+}
+
+/// Remove the stop record from the host's own state folder, the default one
+/// and the `old` one, as a resume the person agreed to does. Returns whether
+/// there was any. An error names the folder, and then the stop still holds.
+///
+/// The old folder goes first: another program may have a view of its own of
+/// it, so when its record stays, the others stay too, which every engine host
+/// sees. Of those both are tried; the first error is returned.
+pub fn clear_stops<'a>(
+    dirs: impl IntoIterator<Item = &'a PathBuf>,
+    old: Option<&PathBuf>,
+) -> Result<bool, String> {
+    let clear = |dir: &PathBuf| {
+        clear_one(dir)
+            .map_err(|e| format!("cannot remove the stop record in {}: {e}", dir.display()))
+    };
+    let mut any = match old {
+        Some(old) => clear(old)?,
+        None => false,
+    };
     let mut first_error = None;
-    for dir in std::iter::once(own).chain(default) {
-        match clear_one(dir) {
+    for dir in dirs {
+        match clear(dir) {
             Ok(was) => any |= was,
-            Err(e) => {
-                first_error.get_or_insert(e);
+            Err(why) => {
+                first_error.get_or_insert(why);
             }
         }
     }
@@ -143,7 +170,17 @@ pub fn write_stop(dir: &Path, reason: &str, now: SystemTime) -> io::Result<()> {
 
 /// Remove the record in one folder. Returns whether there was one.
 fn clear_one(dir: &Path) -> io::Result<bool> {
-    match fs::remove_file(dir.join(STOP_FILE)) {
+    clear_and_look(dir, &Path::exists)
+}
+
+/// `still_there` looks for the record once it is removed.
+fn clear_and_look(dir: &Path, still_there: &dyn Fn(&Path) -> bool) -> io::Result<bool> {
+    let path = dir.join(STOP_FILE);
+    match fs::remove_file(&path) {
+        // Inside a packaged app a private file can hide another one.
+        Ok(()) if still_there(&path) => {
+            Err(io::Error::other("there is still one after it was removed"))
+        }
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
@@ -258,24 +295,19 @@ pub(crate) mod tests {
     #[test]
     fn where_the_state_lives() {
         let os = |s: &str| Some(std::ffi::OsString::from(s));
+        let own = || Some(PathBuf::from("C:/own"));
         assert_eq!(
-            resolve_dir(os("D:/state"), os("C:/local"), false),
+            resolve_dir(os("D:/state"), own(), false),
             Some(PathBuf::from("D:/state"))
         );
         assert_eq!(
-            resolve_dir(os("D:/state"), os("C:/local"), true),
+            resolve_dir(os("D:/state"), own(), true),
             Some(PathBuf::from("D:/state"))
         );
-        assert_eq!(
-            resolve_dir(None, os("C:/local"), false),
-            Some(PathBuf::from("C:/local").join(crate::APP_DIR))
-        );
-        assert_eq!(
-            resolve_dir(os(""), os("C:/local"), false),
-            Some(PathBuf::from("C:/local").join(crate::APP_DIR))
-        );
+        assert_eq!(resolve_dir(None, own(), false), own());
+        assert_eq!(resolve_dir(os(""), own(), false), own());
         // The fake desktop never falls back to the person's folder.
-        assert_eq!(resolve_dir(None, os("C:/local"), true), None);
+        assert_eq!(resolve_dir(None, own(), true), None);
         assert_eq!(resolve_dir(None, None, false), None);
     }
 
@@ -284,6 +316,22 @@ pub(crate) mod tests {
         let here = std::env::current_dir().unwrap();
         assert_eq!(whole("some/state".into()), here.join("some").join("state"));
         assert_eq!(whole(here.clone()), here);
+    }
+
+    /// Inside a packaged app a private file can hide the one that every other
+    /// program reads. Then the stop still holds, and that is said.
+    #[test]
+    fn a_stop_that_is_still_there_after_it_was_removed_is_not_lifted() {
+        let dir = scratch("behind");
+        write_stop(&dir, "the person pressed the stop key", SystemTime::now()).unwrap();
+        let looked = |path: &Path| {
+            assert_eq!(path, dir.join(STOP_FILE));
+            assert!(!path.exists(), "it looks once the file is removed");
+            true
+        };
+        let why = clear_and_look(&dir, &looked).unwrap_err();
+        assert!(why.to_string().contains("still one"), "{why}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -310,37 +358,69 @@ pub(crate) mod tests {
     #[test]
     fn the_default_folder_ignores_the_variable() {
         // The same folder `dir` falls back to, never the one the variable names.
-        assert_eq!(default_dir(), resolve_dir(None, crate::data_home(), false));
+        assert_eq!(default_dir(), resolve_dir(None, crate::app_dir(), false));
     }
 
     #[test]
     fn stops_are_cleared_from_every_folder_given() {
         let own = scratch("clear-own");
         let default = scratch("clear-default");
-        assert!(!clear_stops(&own, Some(&default)).unwrap());
+        assert!(!clear_stops([&own, &default], None).unwrap());
         write_stop(&own, "an agent stopped it", SystemTime::now()).unwrap();
         write_stop(&default, "stop key", SystemTime::now()).unwrap();
-        assert!(clear_stops(&own, Some(&default)).unwrap());
+        assert!(clear_stops([&own, &default], None).unwrap());
         assert_eq!(read_stop(&own), None);
         assert_eq!(read_stop(&default), None);
         // Only one of them holds a record, the same folder is both, or
         // there is no default folder.
         write_stop(&default, "stop key", SystemTime::now()).unwrap();
-        assert!(clear_stops(&own, Some(&default)).unwrap());
+        assert!(clear_stops([&own, &default], None).unwrap());
         write_stop(&own, "x", SystemTime::now()).unwrap();
-        assert!(clear_stops(&own, Some(&own)).unwrap());
+        assert!(clear_stops([&own, &own], None).unwrap());
         assert_eq!(read_stop(&own), None);
         write_stop(&own, "x", SystemTime::now()).unwrap();
-        assert!(clear_stops(&own, None).unwrap());
+        assert!(clear_stops([&own], None).unwrap());
         assert_eq!(read_stop(&own), None);
         // A folder that cannot be cleared is an error, and the other is
         // still cleared.
         fs::create_dir_all(own.join(STOP_FILE).join("inside")).unwrap();
         write_stop(&default, "stop key", SystemTime::now()).unwrap();
-        assert!(clear_stops(&own, Some(&default)).is_err());
+        let why = clear_stops([&own, &default], None).unwrap_err();
+        assert!(why.contains(&own.display().to_string()), "{why}");
         assert_eq!(read_stop(&default), None);
         let _ = fs::remove_dir_all(&own);
         let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn a_resume_clears_the_old_folder_too_or_changes_nothing() {
+        let [own, default, old] =
+            ["old-own", "old-default", "old-old"].map(|name| scratch(&format!("clear-{name}")));
+        let dirs = [&own, &default, &old];
+        for dir in dirs {
+            write_stop(dir, "stop key", SystemTime::now()).unwrap();
+        }
+        assert!(clear_stops([&own, &default], Some(&old)).unwrap());
+        for dir in dirs {
+            assert_eq!(read_stop(dir), None, "{}", dir.display());
+        }
+        // One in the old folder alone is found and lifted.
+        write_stop(&old, "left by an older version", SystemTime::now()).unwrap();
+        let found = stop_on_record(dirs).unwrap();
+        assert_eq!(found.reason, "left by an older version");
+        assert!(clear_stops([&own, &default], Some(&old)).unwrap());
+        assert_eq!(stop_on_record(dirs), None);
+        // One there that cannot be removed: the error names that folder, and
+        // the stops that every engine host sees stay.
+        fs::create_dir_all(old.join(STOP_FILE).join("inside")).unwrap();
+        write_stop(&own, "an agent stopped it", SystemTime::now()).unwrap();
+        write_stop(&default, "stop key", SystemTime::now()).unwrap();
+        let why = clear_stops([&own, &default], Some(&old)).unwrap_err();
+        assert!(why.contains(&old.display().to_string()), "{why}");
+        for dir in dirs {
+            assert!(read_stop(dir).is_some(), "{}", dir.display());
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

@@ -128,6 +128,27 @@ impl Bar<'_> {
         Ok(front)
     }
 
+    /// The last look at the menu that the last item of `opened` opened, right
+    /// before a key goes to it.
+    ///
+    /// A read of the whole window takes its time, and a new list of the
+    /// windows can be made after it, which can take long: the menu can close
+    /// in all that time. So one of its items is asked once more, by itself,
+    /// when all of that is done.
+    fn still_shows(&self, opened: &[Element]) -> Result<bool> {
+        let items = self.items(opened)?.unwrap_or_default();
+        let Some(item) = items.first() else {
+            return Ok(false);
+        };
+        // This can list the windows as well, so it comes before the question.
+        let item = self.handle(item)?;
+        match self.engine.sys.shows(&item) {
+            // An item that is gone went with its menu.
+            Err(e) if matches!(e.code, ErrorCode::StaleRef | ErrorCode::NotFound) => Ok(false),
+            shows => shows,
+        }
+    }
+
     /// Press a key for the menu that the last item of `opened` opened, in the
     /// window `front`. `Ok(true)` when the key went out and the server did not
     /// say that it arrived.
@@ -141,7 +162,8 @@ impl Bar<'_> {
         let out = Cell::new(false);
         let now = || {
             // This look takes the app some time, so the rest comes after it.
-            if_shown(self.shows(opened))?;
+            // Nothing of the rest asks an app or lists the windows.
+            if_shown(self.still_shows(opened))?;
             if self.engine.sys.in_front() != front {
                 return Err(another_in_front());
             }

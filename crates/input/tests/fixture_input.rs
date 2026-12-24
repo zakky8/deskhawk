@@ -1414,7 +1414,7 @@ fn open_starts_the_target_whole_and_never_splits_it() {
     // With arguments tacked on, the whole string is the thing to open, and
     // there is no such file: nothing starts.
     let err = input::open(&format!("{path} --timeout-s 5")).unwrap_err();
-    assert_eq!(err.code, ErrorCode::Os, "{err}");
+    assert_eq!(err.code, ErrorCode::NotFound, "{err}");
     std::thread::sleep(Duration::from_millis(1200));
     assert!(
         target.windows().is_empty(),

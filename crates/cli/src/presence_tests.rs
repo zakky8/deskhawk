@@ -1,5 +1,4 @@
 use std::sync::atomic::AtomicUsize;
-use std::sync::Mutex;
 
 use deskhawk_core::Query;
 
@@ -1923,6 +1922,7 @@ fn no_ring_is_asked_for_of_a_drawing_that_has_stopped() {
         events,
         health: healthy(),
         most: Duration::ZERO,
+        late: Mutex::default(),
     };
     presenter.clicks((1, 2));
     assert!(matches!(queue.try_recv(), Ok(Event::Click(by)) if by == me()));
@@ -2213,6 +2213,7 @@ fn shown_of(step: Step, effect: Effect, detail: &str, value: &str) -> Vec<String
         events,
         health: healthy(),
         most: Duration::ZERO,
+        late: Mutex::default(),
     };
     let error = match effect {
         Effect::Refused => Some(ErrorCode::Refused),
@@ -2293,6 +2294,338 @@ fn a_paste_that_is_not_confirmed_shows_nothing_of_the_field() {
     let calls = shown_of(typed("x", Some("e3")), Effect::Unverified, "", "more");
     let line = r#"Not verified: "Notes" reads "more" |"#;
     assert!(calls.iter().any(|c| c.contains(line)), "{calls:?}");
+}
+
+/// Steps one after another, as the engine tells of them, each of them on a field
+/// that reads the same afterwards.
+struct Session {
+    presenter: Presenter,
+    queue: Receiver<Event>,
+}
+
+/// A field of a window, with this ref, role and name.
+type At<'a> = (u64, &'a str, &'a str, &'a str);
+
+const LATE: &str = "if the app comes to the keys later, it pastes what is on the clipboard then";
+const NOTES: At = (1, "e3", "edit", "Notes");
+
+impl Session {
+    fn new() -> Self {
+        let (events, queue) = mpsc::sync_channel(8);
+        let presenter = Presenter {
+            events,
+            health: healthy(),
+            most: Duration::ZERO,
+            late: Mutex::default(),
+        };
+        Self { presenter, queue }
+    }
+
+    fn begins(&self, step: Step, (window, _, role, name): At) {
+        self.presenter.begins(&StepNotice {
+            window: (window != 0).then_some(window),
+            ..notice(step, role, name)
+        });
+    }
+
+    /// The step ends, and these changes came after the value. The value that
+    /// goes on to the drawing is the answer.
+    fn ends(&self, r: &str, effect: Effect, detail: &str, more: &[Change]) -> Option<String> {
+        let mut changes = vec![changed(r, "", "value", "what I copied")];
+        changes.extend_from_slice(more);
+        self.presenter.ends(&StepResult {
+            changes,
+            ..result("", effect, detail)
+        });
+        let ending = self.queue.try_iter().find_map(|event| match event {
+            Event::End { ending, .. } => Some(ending),
+            _ => None,
+        });
+        ending.expect("an end").value
+    }
+
+    /// A paste into this field that the app can still be late for.
+    fn late_paste(&self, at: At) {
+        self.begins(paste(Some(at.1)), at);
+        assert_eq!(self.ends(at.1, Effect::Unverified, LATE, &[]), None);
+    }
+
+    /// Does the badge get the value after a `type` into this field?
+    fn shows(&self, at: At) -> bool {
+        self.begins(typed("x", Some(at.1)), at);
+        self.ends(at.1, Effect::Confirmed, "", &[]).is_some()
+    }
+
+    /// What the badge says while this step runs in window `window`, whose
+    /// title is what was copied.
+    fn says(&self, step: Step, window: u64) -> String {
+        self.begins(step, (window, "", "", "*what I copied - Notes"));
+        let text = self.queue.try_iter().find_map(|event| match event {
+            Event::Begin { view, .. } => Some(view.text),
+            _ => None,
+        });
+        self.ends("", Effect::Confirmed, "", &[]);
+        text.expect("a begin")
+    }
+
+    fn sets(&self, at: At, effect: Effect, detail: &str) -> bool {
+        self.begins(set(at.1, "x"), at);
+        self.ends(at.1, effect, detail, &[]).is_some()
+    }
+}
+
+/// The engine says that this window closed, or opened.
+fn window(id: u64, closed: bool) -> Change {
+    let (title, app) = (String::new(), String::new());
+    Change {
+        window: id,
+        kind: if closed {
+            ChangeKind::WindowClosed { title, app }
+        } else {
+            ChangeKind::WindowOpened { title, app }
+        },
+        ..changed("", "", "", "")
+    }
+}
+
+/// What the person had copied can come into the field at any time after the
+/// paste, so no later step says what the field reads.
+#[test]
+fn after_a_late_paste_no_step_shows_a_value_of_the_field() {
+    for (effect, detail) in [
+        (Effect::Unverified, LATE),
+        (Effect::Unverified, ""),
+        (Effect::NoChange, ""),
+        (Effect::Failed, LATE),
+        (Effect::Refused, ""),
+        (Effect::Confirmed, LATE),
+    ] {
+        let session = Session::new();
+        assert!(session.shows(NOTES));
+        session.begins(paste(Some("e3")), NOTES);
+        assert_eq!(session.ends("e3", effect, detail, &[]), None);
+        assert!(!session.shows(NOTES), "{effect:?} {detail}");
+        // Nor a paste that is confirmed, and it takes nothing back.
+        session.begins(paste(Some("e3")), NOTES);
+        assert_eq!(session.ends("e3", Effect::Confirmed, "", &[]), None);
+        assert!(!session.shows(NOTES), "{effect:?} {detail}");
+        // Another field of the window is not concerned.
+        assert!(session.shows((1, "e4", "edit", "Title")));
+    }
+    // One that is confirmed without a word beside it leaves no doubt.
+    let session = Session::new();
+    session.begins(paste(Some("e3")), NOTES);
+    assert!(session.ends("e3", Effect::Confirmed, "", &[]).is_some());
+    assert!(session.shows(NOTES));
+}
+
+/// An app can name its window after the text in it.
+#[test]
+fn after_a_late_paste_the_title_of_its_window_is_not_shown() {
+    let of_a_window = || {
+        let window = WindowSel::Title("what I copied".into());
+        [
+            menu(&["File", "Save"]),
+            arrange(Arrange::Maximize),
+            Step::Focus { window },
+        ]
+    };
+    let session = Session::new();
+    for step in of_a_window() {
+        let text = session.says(step, 1);
+        assert!(text.contains("what I copied"), "{text}");
+    }
+    session.late_paste(NOTES);
+    for step in of_a_window() {
+        let text = session.says(step.clone(), 1);
+        assert!(text.contains("a window"), "{text}");
+        assert!(!text.contains("copied"), "{text}");
+        // Another window has nothing of it. One that is not told can be it.
+        assert!(session.says(step.clone(), 2).contains("what I copied"));
+        assert!(!session.says(step, 0).contains("copied"));
+    }
+    // The text of the field was replaced, and the title with it.
+    assert!(session.sets(NOTES, Effect::Confirmed, "") || session.shows(NOTES));
+    for step in of_a_window() {
+        assert!(session.says(step, 1).contains("what I copied"));
+    }
+}
+
+/// A field that hides what is pasted can say later that it does not.
+#[test]
+fn a_late_paste_is_remembered_also_of_a_field_that_was_secret_then() {
+    let session = Session::new();
+    session.presenter.begins(&StepNotice {
+        window: Some(1),
+        name: "Password".into(),
+        ..StepNotice::new(&paste(Some("e3")), true, true)
+    });
+    assert_eq!(session.ends("e3", Effect::Unverified, LATE, &[]), None);
+    assert!(!session.shows(NOTES));
+}
+
+#[test]
+fn a_field_is_known_by_its_ref_or_by_window_role_and_name() {
+    let session = Session::new();
+    session.late_paste(NOTES);
+    for (at, shows) in [
+        // It has another name now, or its window is not told.
+        ((1, "e3", "edit", "Notes, changed"), false),
+        ((0, "e3", "document", ""), false),
+        // The app built it anew.
+        ((1, "e9", "edit", "Notes"), false),
+        ((0, "e9", "edit", "Notes"), false),
+        ((2, "e9", "edit", "Notes"), true),
+        ((1, "e9", "edit", "Title"), true),
+        ((1, "e9", "document", "Notes"), true),
+    ] {
+        assert_eq!(session.shows(at), shows, "{at:?}");
+    }
+}
+
+/// It went to the control that had the keyboard, and which one that was when
+/// the app came to the keys is not known.
+#[test]
+fn a_late_paste_that_names_no_field_counts_for_its_whole_window() {
+    let session = Session::new();
+    session.begins(paste(None), NOTES);
+    assert_eq!(session.ends("e3", Effect::Unverified, LATE, &[]), None);
+    let title = (1, "e4", "edit", "Title");
+    assert!(!session.shows(NOTES));
+    assert!(!session.shows(title));
+    assert!(session.shows((2, "e5", "edit", "Notes")));
+    // So no `set` can take it back.
+    session.sets(title, Effect::Confirmed, "");
+    assert!(!session.shows(title));
+
+    // Without a window it can be anywhere, unless there was none to paste in.
+    let session = Session::new();
+    session.begins(paste(None), (0, "", "", ""));
+    session.ends("e3", Effect::Refused, "no window has the keyboard", &[]);
+    assert!(session.shows(NOTES));
+    session.begins(paste(None), (0, "", "", ""));
+    session.ends("e3", Effect::Unverified, LATE, &[]);
+    assert!(!session.shows(NOTES));
+}
+
+#[test]
+fn only_a_set_that_is_confirmed_takes_a_late_paste_back() {
+    let session = Session::new();
+    session.late_paste(NOTES);
+    for (effect, detail) in [
+        (Effect::Unverified, ""),
+        (Effect::NoChange, ""),
+        (Effect::Failed, ""),
+        (Effect::Refused, ""),
+        // The app is not done, so it can still come to the keys.
+        (Effect::Confirmed, "the app had not finished"),
+    ] {
+        assert!(!session.sets(NOTES, effect, detail));
+        assert!(!session.shows(NOTES), "{effect:?} {detail}");
+    }
+    // Another control that only looks the same.
+    session.sets((1, "e9", "edit", "Notes"), Effect::Confirmed, "");
+    assert!(!session.shows(NOTES));
+    // The value of the `set` itself does not show yet.
+    assert!(!session.sets(NOTES, Effect::Confirmed, ""));
+    assert!(session.shows(NOTES));
+}
+
+/// Steps of several callers can run at once, each on a thread of its own.
+#[test]
+fn a_step_that_runs_beside_a_late_paste_or_a_set_shows_no_value() {
+    // What the thread of the one step knows, while another one runs.
+    let session = Session::new();
+    session.begins(set("e3", "x"), NOTES);
+    let first = INTO.take();
+    session.late_paste(NOTES);
+    INTO.set(first);
+    // The paste ended after the `set` began, so its text can come after it.
+    assert_eq!(session.ends("e3", Effect::Confirmed, "", &[]), None);
+    assert!(!session.shows(NOTES));
+
+    // What a step has read can be older than a `set` that ended before it.
+    session.begins(typed("x", Some("e3")), NOTES);
+    let first = INTO.take();
+    session.sets(NOTES, Effect::Confirmed, "");
+    INTO.set(first);
+    assert_eq!(session.ends("e3", Effect::Confirmed, "", &[]), None);
+    assert!(session.shows(NOTES));
+}
+
+/// The ref and the name of a field that only the window with this number has.
+fn field_of(window: u64) -> (String, String) {
+    (format!("e{}", 100 + window), format!("Notes {window}"))
+}
+
+impl Session {
+    fn late_paste_in(&self, window: u64) {
+        let (r, name) = field_of(window);
+        self.late_paste((window, &r, "edit", &name));
+    }
+
+    fn shows_in(&self, window: u64) -> bool {
+        let (r, name) = field_of(window);
+        self.shows((window, &r, "edit", &name))
+    }
+}
+
+#[test]
+fn when_too_many_fields_are_remembered_no_value_shows_any_more() {
+    let most = LATE_PASTES as u64;
+    let session = Session::new();
+    for window in 1..=most {
+        session.late_paste_in(window);
+    }
+    // The same field again takes no other place.
+    session.late_paste_in(1);
+    assert!(session.shows_in(most + 1));
+    assert!((1..=most).all(|window| !session.shows_in(window)));
+    session.late_paste_in(most + 1);
+    assert_eq!(session.presenter.late().fields.len(), LATE_PASTES);
+    assert!((1..=most + 2).all(|window| !session.shows_in(window)));
+
+    // Pastes that name no control have one place for their window.
+    let session = Session::new();
+    for name in 1..=most + 1 {
+        session.begins(paste(None), (1, "", "edit", &format!("Field {name}")));
+        session.ends("", Effect::Unverified, LATE, &[]);
+    }
+    assert!(session.shows_in(2));
+}
+
+/// The engine says of a window that is only hidden that it closed.
+#[test]
+fn a_field_of_a_closed_window_is_let_go_only_when_its_place_is_needed() {
+    let most = LATE_PASTES as u64;
+    let full = |changes: &[Change]| {
+        let session = Session::new();
+        for window in 1..=most {
+            session.late_paste_in(window);
+        }
+        session.begins(key("alt+f4"), (5, "", "", ""));
+        session.ends("", Effect::Confirmed, "", changes);
+        session
+    };
+    let session = full(&[window(5, true)]);
+    // It is still remembered, for a step whose window is not told.
+    assert!(!session.shows((0, "e105", "edit", "Notes 5")));
+    // A step in it: it is there again.
+    assert!(!session.shows_in(5));
+    // With that it counts as open: the oldest one goes, and with it all values.
+    session.late_paste_in(most + 1);
+    assert!(!session.shows_in(most + 2));
+    // So it does when the engine says that it opened.
+    let session = full(&[window(5, true), window(5, false)]);
+    session.late_paste_in(most + 1);
+    assert!(!session.shows_in(most + 2));
+
+    // It is gone: its place is free, and all others are still remembered.
+    let session = full(&[window(5, true)]);
+    session.late_paste_in(most + 1);
+    assert!(session.shows_in(most + 2));
+    let others = (1..=most + 1).filter(|window| *window != 5);
+    assert!(others.into_iter().all(|window| !session.shows_in(window)));
 }
 
 /// How wide the badge writes a text at a display scale of 100%, in tenths of a
@@ -2897,6 +3230,7 @@ fn a_bad_end_is_held_only_for_an_open_that_can_go_on() {
             events,
             health: healthy(),
             most: Duration::ZERO,
+            late: Mutex::default(),
         };
         let result = StepResult {
             error,
@@ -2929,6 +3263,7 @@ fn a_bad_end_is_held_only_for_an_open_that_can_go_on() {
             events,
             health: healthy(),
             most: Duration::ZERO,
+            late: Mutex::default(),
         };
         acting_as("a", || {
             let first = StepResult {
@@ -4447,6 +4782,7 @@ fn the_time_the_drawing_took_to_answer_is_part_of_the_wait() {
         events,
         health: healthy(),
         most: Duration::from_millis(2_000),
+        late: Mutex::default(),
     };
     let slow = std::thread::spawn(move || {
         let Ok(Event::Begin { answer, .. }) = queue.recv() else {
@@ -4493,6 +4829,7 @@ fn a_step_waits_for_the_pointer_only_with_a_place_and_a_pace() {
             events,
             health,
             most,
+            late: Mutex::default(),
         }
         .begins(notice);
         let Ok(Event::Begin { answer, .. }) = queue.recv() else {
@@ -4657,6 +4994,7 @@ fn a_drawing_that_is_busy_for_seconds_has_stopped() {
             events: events.clone(),
             health: health.clone(),
             most: Duration::from_millis(100),
+            late: Mutex::default(),
         };
         presenter.begins(&step);
         assert_eq!(health.alive(), alive);
@@ -4774,6 +5112,7 @@ fn a_step_does_not_wait_for_a_screen_that_hangs() {
         events,
         health: healthy(),
         most: Duration::from_millis(100),
+        late: Mutex::default(),
     };
     let begun = Instant::now();
     // Nobody reads the queue.
@@ -4800,6 +5139,7 @@ fn a_step_that_finds_out_that_the_drawing_hangs_does_not_wait_for_it() {
         events,
         health: Arc::new(hangs),
         most: Duration::from_secs(2),
+        late: Mutex::default(),
     };
     let begun = Instant::now();
     presenter.begins(&notice(set("e3", "sent"), "edit", "Name:"));

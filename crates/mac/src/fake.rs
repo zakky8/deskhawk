@@ -344,6 +344,8 @@ impl Sys for FakeSys {
     }
 
     fn windows(&self) -> Result<Vec<WindowInfo>> {
+        let takes = self.lock().desk.lists_take;
+        std::thread::sleep(takes);
         self.moment(desk::When::Listing);
         let list = self.lock().listed();
         self.moment(desk::When::Listed);

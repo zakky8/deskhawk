@@ -393,6 +393,8 @@ The menus were also tried with Mousepad 0.6.1, Geany 2.0 and LibreOffice Writer
 24.2.7, and the steps for a window and `menu` with one Qt 6.4.2 and one GTK
 4.14.5 program. The one made with Qt 6 did as the one made with Qt 5. In the one
 made with GTK 4 the steps for a window worked, and `menu` was `unsupported`.
+Since then one item of the menu is asked once more, right before Enter or Escape
+goes out, whether it still shows. That question has not run with a real program.
 
 Mistakes in the reading showed up on the way and are corrected: the items in an
 open GTK 3 menu were missing, those past the edge of the window counted as

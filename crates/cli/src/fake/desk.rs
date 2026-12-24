@@ -132,7 +132,7 @@ impl Inner {
         if self.stopped.is_some() {
             return Err(Error::new(ErrorCode::Stopped, "the engine is stopped"));
         }
-        if self.busy_until.is_some_and(|end| Instant::now() < end) {
+        if self.person_is_there() {
             return Err(Error::new(
                 ErrorCode::Paused,
                 "the person is using the mouse or keyboard",

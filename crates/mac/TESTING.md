@@ -500,6 +500,10 @@ them and settles none of them for other apps.
     answer and then reads. Whether an app answers at all while its menu is
     open, whether `AXPress` opens a menu inside a menu, and whether a menu takes
     `AXCancel` or needs the Escape key that is sent otherwise, is not known.
+    Before Escape the menu is looked at up to three times, again each time that
+    listing the windows took longer than 0.1 seconds; when all three took
+    longer, no key goes out and the menu stays open. This has run on the
+    pretend desktop only.
 16. **The Apple menu** is thought to be the first item of the menu bar. It is
     left out by that place and by the name `Apple`.
 17. **What a maximised window fills** (step 18): the Dock's place is the

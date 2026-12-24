@@ -18,7 +18,8 @@
 //! once the engine has read it back from the control the step typed into,
 //! when the step has ended, and keys only when they cannot be part of a text.
 //! After a paste that is not confirmed the field can hold what the person had
-//! copied, so then no value is shown at all.
+//! copied, so then no value is shown at all, also not of a later step, until a
+//! `set` has replaced the whole text.
 //!
 //! Text from other programs (the names of controls) and from the agent is
 //! cleaned before it is shown and stands in quotes, so it cannot pass for
@@ -27,7 +28,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,8 @@ const VALUE_CHARS: usize = 24;
 /// The engines read at most this much of a value, in UTF-16 units or in
 /// characters, and leave the rest out.
 const VALUE_READ: usize = 4_096;
+/// So many fields are remembered that can hold what the person had copied.
+const LATE_PASTES: usize = 32;
 /// Longest name of a control before its value, and before the words that say
 /// that a text is not read.
 const NAME_CHARS_SHORT: usize = 16;
@@ -1800,12 +1803,12 @@ impl Ending {
     }
 }
 
-/// Did the paste put its text there, and nothing else? An app that comes to the
-/// keys late pastes what the person had copied before, and the engine reads
-/// that from the field like any other value. A paste that is confirmed can have
-/// that warning too, or one about the clipboard. One without a word beside it
-/// has none.
-fn pasted_only_its_text(result: &StepResult) -> bool {
+/// Did the step put its text there, and nothing else? An app that comes to the
+/// keys of a paste late pastes what the person had copied before, and the
+/// engine reads that from the field like any other value. A paste that is
+/// confirmed can have that warning too, or one about the clipboard, and a `set`
+/// one that the app was not done. One without a word beside it has none.
+fn put_only_its_text(result: &StepResult) -> bool {
     result.effect == Effect::Confirmed && result.detail.is_empty()
 }
 
@@ -2358,16 +2361,194 @@ fn draw(mut show: Show, events: Receiver<Event>, health: &Health) {
 }
 
 thread_local! {
-    /// The control whose value may be shown when the step that runs on this
-    /// thread has ended. A step begins and ends on one thread.
+    /// The control that the step on this thread puts text into, until the step
+    /// has ended. A step begins and ends on one thread.
     static INTO: RefCell<Option<Written>> = const { RefCell::new(None) };
 }
 
-/// The control a step puts text into.
+/// The step that puts text into a control.
 struct Written {
-    r: String,
-    /// The text comes from the clipboard: see [`pasted_only_its_text`].
-    pasted: bool,
+    field: Field,
+    how: How,
+    /// The value may be shown, as far as the notice of the step says.
+    shows: bool,
+    /// How many pastes were remembered when the step began.
+    after: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    Typed,
+    Set,
+    /// The text comes from the clipboard: see [`put_only_its_text`].
+    Pasted,
+}
+
+/// A control that takes text, as far as one can be told from another here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Field {
+    window: Option<u64>,
+    /// `None` when the step named no control: then it can be any one of the
+    /// window.
+    r: Option<String>,
+    role: String,
+    name: String,
+}
+
+impl Field {
+    /// The control that a step puts text into, and how.
+    fn of(notice: &StepNotice) -> Option<(Self, How)> {
+        let (r, how) = match &notice.step {
+            Step::Set { target, .. } => (Some(target), How::Set),
+            Step::Type { into, .. } => (into.as_ref(), How::Typed),
+            Step::Paste { into, .. } => (into.as_ref(), How::Pasted),
+            _ => return None,
+        };
+        let field = Self {
+            window: notice.window,
+            r: r.cloned(),
+            role: notice.role.clone(),
+            name: notice.name.clone(),
+        };
+        Some((field, how))
+    }
+
+    /// Can the two be one control? A ref is given once and goes with its
+    /// control. An app can build a control anew, which then has another ref,
+    /// so one of the same window with the same role and name counts as the
+    /// same.
+    fn can_be(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (&self.r, &other.r) else {
+            return self.can_share_window(other);
+        };
+        let alike = self.role == other.role && self.name == other.name;
+        a == b || alike && self.can_share_window(other)
+    }
+
+    fn can_share_window(&self, other: &Self) -> bool {
+        self.window.is_none() || other.window.is_none() || self.window == other.window
+    }
+}
+
+/// The fields that can hold what the person had copied, because a paste into
+/// them was not confirmed or had a warning: the app can come to its keys at any
+/// time later. No step shows a value of one of them. A `set` replaces the whole
+/// text, so one that is confirmed takes its field out.
+#[derive(Default)]
+struct LatePastes {
+    /// The oldest first, at most [`LATE_PASTES`].
+    fields: Vec<LatePaste>,
+    /// How many were ever remembered.
+    count: u64,
+    /// One was pushed out by a newer one, and its window can still be there.
+    /// It is not known any more which field that was, so no value is shown.
+    lost: bool,
+}
+
+struct LatePaste {
+    field: Field,
+    /// Its number, counted by [`LatePastes::count`].
+    number: u64,
+    /// The engine said that the window closed. It says so also of one that is
+    /// only hidden, so the field is kept until its place is needed.
+    closed: bool,
+}
+
+impl LatePastes {
+    fn hides(&self, field: &Field) -> bool {
+        self.lost || self.fields.iter().any(|late| late.field.can_be(field))
+    }
+
+    /// Can the title of this window hold what was pasted late? An app can name
+    /// its window after the text in it.
+    fn hides_title(&self, window: Option<u64>) -> bool {
+        let same = |late: &LatePaste| {
+            late.field.window.is_none() || window.is_none() || late.field.window == window
+        };
+        self.lost || self.fields.iter().any(same)
+    }
+
+    /// The step begins. Its window is there, whatever was said of it before.
+    fn begins(&mut self, window: Option<u64>) {
+        for late in &mut self.fields {
+            late.closed &= late.field.window != window;
+        }
+    }
+
+    /// The step has ended. May the value of its control be shown?
+    fn ends(&mut self, into: Option<&Written>, result: &StepResult) -> bool {
+        let mut shows = false;
+        if let Some(into) = into {
+            let clean = put_only_its_text(result);
+            shows = into.shows && !self.hides(&into.field) && (clean || into.how != How::Pasted);
+            match into.how {
+                How::Pasted if !clean => self.remember(&into.field, result.effect),
+                How::Set if clean => self.forget(into),
+                _ => {}
+            }
+        }
+        for change in &result.changes {
+            let closed = match change.kind {
+                ChangeKind::WindowClosed { .. } => true,
+                ChangeKind::WindowOpened { .. } => false,
+                _ => continue,
+            };
+            for late in &mut self.fields {
+                if late.field.window == Some(change.window) {
+                    late.closed = closed;
+                }
+            }
+        }
+        shows
+    }
+
+    fn remember(&mut self, field: &Field, effect: Effect) {
+        let mut field = field.clone();
+        if field.r.is_none() {
+            // No window had the keyboard, so nothing was pasted anywhere.
+            if field.window.is_none() && effect == Effect::Refused {
+                return;
+            }
+            // It is for the whole window: see [`Field::r`].
+            field.role.clear();
+            field.name.clear();
+        }
+        self.fields.retain(|late| late.field != field);
+        if self.fields.len() >= LATE_PASTES {
+            let closed = self.fields.iter().position(|late| late.closed);
+            self.lost |= closed.is_none();
+            self.fields.remove(closed.unwrap_or(0));
+        }
+        self.count += 1;
+        self.fields.push(LatePaste {
+            field,
+            number: self.count,
+            closed: false,
+        });
+    }
+
+    /// The whole text of this very control was replaced. A paste that ended
+    /// after the `set` began can still come after it, and one that named no
+    /// control can have gone to another one.
+    fn forget(&mut self, set: &Written) {
+        self.fields
+            .retain(|late| late.number > set.after || late.field.r != set.field.r);
+    }
+}
+
+/// The notice of a step for a whole window without the title of it, also
+/// without the one the agent gave: it can have read it. `None` for any other
+/// step.
+fn without_title(notice: &StepNotice) -> Option<StepNotice> {
+    let mut untitled = notice.clone();
+    match &mut untitled.step {
+        Step::Focus { window } | Step::Arrange { window, .. } | Step::Menu { window, .. } => {
+            *window = WindowSel::Focused;
+        }
+        _ => return None,
+    }
+    untitled.name.clear();
+    Some(untitled)
 }
 
 /// The watcher the engine gets.
@@ -2376,6 +2557,14 @@ struct Presenter {
     health: Arc<Health>,
     /// The longest one step waits for the pointer; zero for never.
     most: Duration,
+    /// Steps of several callers can run at once.
+    late: Mutex<LatePastes>,
+}
+
+impl Presenter {
+    fn late(&self) -> MutexGuard<'_, LatePastes> {
+        self.late.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl StepWatcher for Presenter {
@@ -2383,12 +2572,19 @@ impl StepWatcher for Presenter {
         if let Some(held) = HELD.take() {
             held.tell();
         }
-        let view = View::of(notice);
+        let untitled = without_title(notice).filter(|_| self.late().hides_title(notice.window));
+        let view = View::of(untitled.as_ref().unwrap_or(notice));
         let pasted = matches!(notice.step, Step::Paste { .. });
-        INTO.set(view.typed_into.as_ref().map(|(r, _)| Written {
-            r: r.clone(),
-            pasted,
-        }));
+        INTO.set({
+            let mut late = self.late();
+            late.begins(notice.window);
+            Field::of(notice).map(|(field, how)| Written {
+                shows: view.typed_into.is_some() && !late.hides(&field),
+                field,
+                how,
+                after: late.count,
+            })
+        });
         // A paste is not held up for the drawing.
         let shows = view.at.is_some() && !pasted;
         let waits = !self.holds_at_most().is_zero() && shows;
@@ -2445,10 +2641,10 @@ impl StepWatcher for Presenter {
 
     fn ends(&self, result: &StepResult) {
         // The value goes no further than here when it may not be shown.
-        let into = INTO
-            .take()
-            .filter(|into| !into.pasted || pasted_only_its_text(result));
-        let ending = Ending::of(result, into.as_ref().map(|into| into.r.as_str()));
+        let into = INTO.take();
+        let shows = self.late().ends(into.as_ref(), result);
+        let into = into.filter(|_| shows).and_then(|into| into.field.r);
+        let ending = Ending::of(result, into.as_deref());
         let opens = ending.aim == Aim::Opened;
         if let Some(held) = HELD.take() {
             held.tell();
@@ -2580,6 +2776,7 @@ pub fn start(
             events,
             health,
             most: settings.pace.most(),
+            late: Mutex::default(),
         }),
     };
     if !desktop.watch_steps(Some(presence.watcher())) {

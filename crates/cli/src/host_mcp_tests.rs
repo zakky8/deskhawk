@@ -46,6 +46,7 @@ impl World {
                 desktop.clone(),
                 Some(dir.join("own")),
                 Some(dir.join("default")),
+                None,
             )
             .with_audit(audit.clone())
             .with_asker(ask)
@@ -491,6 +492,47 @@ fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_an_open_question()
     assert!(asked.try_recv().is_err(), "a second box opened");
 }
 
+/// The input can end while the box is open. The person's answer counts, so the
+/// reply says what came of it, and only the log says that the caller left.
+#[test]
+fn a_yes_after_the_input_has_ended_is_answered_with_what_it_did() {
+    let (asks, asked) = mpsc::channel();
+    let (answers, answer) = mpsc::channel::<bool>();
+    let answer = Mutex::new(answer);
+    let world = World::new(
+        "left-yes",
+        Some(&["fakeedit"]),
+        Box::new(move |_, _| {
+            asks.send(()).unwrap();
+            Ok(answer.lock().unwrap().recv().unwrap_or(false))
+        }),
+    );
+    let mut app = world.app("leaves");
+    let id = app.begin("limit", json!({ "off": true }));
+    asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    let App {
+        to_host, replies, ..
+    } = app;
+    drop(to_host);
+    // The end of the input shows nowhere, so it gets a moment.
+    std::thread::sleep(Duration::from_millis(300));
+    answers.send(true).unwrap();
+    let reply = replies.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(reply["id"], id);
+    assert!(reply.get("error").is_none(), "{reply}");
+    let (text, error) = text_and_error(&reply["result"]);
+    assert!(!error && text.starts_with("no limit: "), "{text}");
+    assert_eq!(world.host.limits.allowed().line(), "no limit");
+    let log = world.audit_lines();
+    let line = |kind: &str| log.iter().find(|line| line["limit"] == kind);
+    let ask = line("ask").expect("the question is in the log");
+    assert_eq!(
+        (&ask["answer"], &ask["caller_left"]),
+        (&json!("yes"), &json!(true))
+    );
+    assert!(line("off").is_some(), "{log:?}");
+}
+
 /// A narrower limit needs no question, but one that waited behind an open
 /// question for a caller that has left is not set.
 #[test]
@@ -796,6 +838,7 @@ fn the_screen_and_the_log_show_the_clients_name() {
         idle_exit_s: 60,
         state_dir: Some(dir.join("state")),
         default_dir: None,
+        old_dir: None,
         audit: Audit::at(dir.join("audit")),
         fake: true,
         presence: presence::tests::settings("on", "fast"),

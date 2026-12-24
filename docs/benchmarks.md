@@ -12,7 +12,7 @@ cargo build --release
 target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixture.exe
 ```
 
-`bench` prints counts and timings only. It never prints a window title or any text from the screen. Add `--json` to get the same as one JSON object (not in the 0.1.6 download, which ignores `--json` there; the fields are in [commands.md](commands.md#engine-control)).
+`bench` prints counts and timings only. It never prints a window title or any text from the screen. Add `--json` to get the same as one JSON object (the fields are in [commands.md](commands.md#engine-control)).
 
 ## Test machine
 
@@ -26,7 +26,7 @@ target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixtur
 | Build | a build from before 0.1.6, release profile, Rust 1.95.0 |
 | Runs | 30 per measurement |
 
-Timings are wall-clock milliseconds for one whole call, seen from the caller. The numbers will be measured again on the next release.
+Timings are wall-clock milliseconds for one whole call, seen from the caller. They were not measured again for 0.2.0.
 
 ## Reading
 
@@ -87,7 +87,7 @@ A model pays roughly one token for four bytes of English text.
 
 ### What MCP adds
 
-The program also has an optional [MCP server](mcp.md) (not in the 0.1.6 download). An app that uses it loads the tool list and the instructions in every session. Measured on 2026-12-23 in a build from source:
+The program also has an optional [MCP server](mcp.md). An app that uses it loads the tool list and the instructions in every session. Measured on 2026-12-23:
 
 | Item | Size |
 |---|---|

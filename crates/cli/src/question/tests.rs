@@ -398,9 +398,15 @@ fn every_program_of_the_person_keeps_the_same_pace() {
     let next = Pace::new(Some(dir.clone()));
     assert!(next.ask("a", never).is_err());
     assert!(host.ask("a", never).is_err());
-    // A refused question is not one that was asked.
+    // A refused question is not one that was asked. Each box is open for a
+    // moment, as every real one is: two questions with one title that opened
+    // in the same millisecond would count as one.
+    let yes = || {
+        std::thread::sleep(Duration::from_millis(2));
+        Ok(true)
+    };
     for _ in 0..3 {
-        assert_eq!(next.ask("b", || Ok(true)), Ok(true));
+        assert_eq!(next.ask("b", yes), Ok(true));
     }
     let NotAsked::NotNow(why) = host.ask("c", never).unwrap_err() else {
         panic!("a box was tried");
@@ -594,30 +600,96 @@ fn the_list_is_read_only_when_no_other_program_writes_it() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A time that no clock of this PC gave keeps nothing back.
+/// A time that no clock of this PC gave keeps the question back for as long
+/// as a No does, counted from when it is first read, and no longer.
 #[test]
-fn a_time_to_come_in_the_file_is_left_out() {
-    let it = Two::new("future");
-    fs::create_dir_all(&it.dir).unwrap();
-    let now = it.now.get();
-    for closed in [now + 1, now + 10_000_000_000, u64::MAX] {
-        let list = json!([asked("a", now - 10, closed, false).json()]);
-        fs::write(it.dir.join(FILE), list.to_string()).unwrap();
-        assert_eq!(it.may_ask(), Ok(()), "{closed}");
+fn a_time_to_come_in_the_file_holds_for_one_pause_only() {
+    let start = 1_000_000;
+    let times = [
+        (start - 10, start + 1),
+        (start - 10, u64::MAX),
+        (start + 3_600_000, start + 3_600_000),
+        (u64::MAX, u64::MAX),
+    ];
+    for (opened, closed) in times {
+        let holds = |titles: &[&str], ms: u64| {
+            let it = Two::new("future");
+            fs::create_dir_all(&it.dir).unwrap();
+            let list = titles
+                .iter()
+                .map(|title| asked(title, opened, closed, false).json());
+            let list = json!(list.collect::<Vec<_>>());
+            fs::write(it.dir.join(FILE), list.to_string()).unwrap();
+            let why = it.may_ask().unwrap_err();
+            let end = format!("wait {} seconds", ms / 1_000);
+            assert!(why.ends_with(&end), "{opened} {closed}: {why}");
+            it.later(ms);
+            assert_eq!(it.may_ask(), Ok(()), "{opened} {closed}");
+        };
+        holds(&["a"], 30_000);
+        // The bound per minute ends too.
+        holds(&["b", "c", "d", "e"], 60_000);
     }
     // Nor does the sum overflow.
-    let _ = may_ask(&[asked("a", u64::MAX, u64::MAX, false)], "a", now);
+    let _ = may_ask(&[asked("a", u64::MAX, u64::MAX, false)], "a", start);
 }
 
 #[test]
-fn a_clock_that_was_set_back_does_not_silence_a_question() {
-    let dir = scratch("clock");
-    fs::create_dir_all(&dir).unwrap();
-    let ahead = unix_ms() + 3_600_000;
-    let list = json!([asked("a", ahead, ahead, false).json()]);
-    fs::write(dir.join(FILE), list.to_string()).unwrap();
-    let pace = Pace::new(Some(dir.clone()));
-    assert_eq!(pace.ask("b", || Ok(true)), Ok(true));
-    assert_eq!(pace.ask("a", || Ok(true)), Ok(true));
-    let _ = fs::remove_dir_all(&dir);
+fn a_no_counts_when_the_clock_is_set_back_after_it() {
+    for back in [5_000, 900_000] {
+        let it = Two::new("back-after");
+        it.ask(|| it.later(2_000), Ok(false));
+        it.later(1_000);
+        it.now.set(it.now.get() - back);
+        // The pause begins again, once: each look finds the same end of it.
+        it.waits(30);
+        it.later(10_000);
+        it.waits(20);
+        it.later(20_000);
+        assert_eq!(it.may_ask(), Ok(()), "{back}");
+    }
+}
+
+/// The program that asked looks last, and still knows the time from before.
+#[test]
+fn the_pause_after_a_clock_was_set_back_is_the_same_for_every_program() {
+    let it = Two::new("back-known");
+    it.ask(|| (), Ok(false));
+    it.now.set(it.now.get() - 900_000);
+    assert!(it.two.may_ask_at("a", it.now.get()).is_err());
+    it.later(10_000);
+    it.waits(20);
+}
+
+/// The clock was wrong for a moment only.
+#[test]
+fn a_no_outlasts_a_clock_that_is_set_back_and_put_right() {
+    let it = Two::new("back-and-right");
+    it.ask(|| (), Ok(false));
+    it.later(1_000);
+    let right = it.now.get();
+    it.now.set(right - 5_000);
+    assert!(it.two.may_ask_at("a", it.now.get()).is_err());
+    it.now.set(right);
+    let next = Pace::new(Some(it.dir.clone()));
+    for pace in [&it.two, &next, &it.one] {
+        let why = pace.may_ask_at("a", right).unwrap_err();
+        assert!(why.contains("not asked again yet"), "{why}");
+    }
+}
+
+/// Its program still holds the lock, whatever the clock says.
+#[test]
+fn a_question_that_is_open_stays_the_only_one_when_the_clock_is_set_back() {
+    let it = Two::new("back-open");
+    let look = || {
+        it.now.set(it.now.get() - 5_000);
+        let next = Pace::new(Some(it.dir.clone()));
+        for pace in [&it.two, &next] {
+            let why = pace.may_ask_at("a", it.now.get()).unwrap_err();
+            assert!(why.contains("open at the PC now"), "{why}");
+        }
+    };
+    it.ask(look, Ok(false));
+    it.waits(30);
 }

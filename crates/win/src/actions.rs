@@ -1959,11 +1959,15 @@ impl Engine {
             _ => None,
         };
         let blind = *masked;
-        // The app limit was asked before the engine got the step.
+        // The app limit was asked before the engine got the step. Scrolling
+        // waited for the person, who can be back after the reads above.
         let last = bounds
             .step(step)
             .map_err(|e| Stop::from_error("none", e))
-            .and_then(|()| self.not_stopped());
+            .and_then(|()| match op {
+                PatternOp::Scroll(..) => self.still_clear(),
+                _ => self.not_stopped(),
+            });
         if let Err(stop) = last {
             self.pool.dispose(target.handle);
             return Err(stop);
@@ -5846,6 +5850,50 @@ mod tests {
         assert!(notice.is_ok_and(|told| !told.real_input));
         assert!(meant.turn.is_some());
         assert_eq!(run(&engine, meant), outside);
+    }
+
+    /// Lets every step through, and the person is back when it is asked.
+    struct BackMeanwhile<'a>(&'a Engine);
+
+    impl Bounds for BackMeanwhile<'_> {
+        fn points(&self, _: &[Point]) -> Result<()> {
+            self.keyboard()
+        }
+        fn keyboard(&self) -> Result<()> {
+            Err(Error::new(ErrorCode::OutOfScope, "outside"))
+        }
+        fn step(&self, _: &Step) -> Result<()> {
+            self.0.stand_in.active.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// The control is the desktop, which does not scroll in any case.
+    #[test]
+    fn a_control_does_not_scroll_itself_when_the_person_is_back_at_the_last_look() {
+        let engine = Engine::bare();
+        with_control(&engine, false);
+        let mut element = lock(&engine.scene).models[&7].elements[0].clone();
+        element.actions = vec!["scroll".into()];
+        let target = RefTarget {
+            window: 7,
+            element,
+            handle: the_desktop(&engine),
+        };
+        let scroll = Step::Scroll {
+            target: Target::Ref("e1".into()),
+            dx: 0,
+            dy: 1,
+        };
+        let bounds = BackMeanwhile(&engine);
+        let ran = engine.execute(&scroll, Some(target), Meant::default(), &mut false, &bounds);
+        let Err(stop) = ran else {
+            panic!("nothing may scroll");
+        };
+        assert_eq!(
+            (stop.effect, stop.code),
+            (Effect::Refused, ErrorCode::Paused)
+        );
     }
 
     /// An engine that brings no window to the front, and whether it was let

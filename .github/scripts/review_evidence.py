@@ -253,9 +253,20 @@ CLAUDE = {
     "ok": "Claude finished a review.",
     "fork": "Claude was not asked: the pull request comes from a fork, and GitHub gives"
     " such a run no secrets.",
-    "no-token": "Claude was not asked: no CLAUDE_CODE_OAUTH_TOKEN is available to this run."
-    " Either the repository has no such secret, or GitHub withheld it, as it does for"
-    " Dependabot.",
+    "no-token": "Claude was not asked: neither way to sign in is set up for this run. It has"
+    " neither the three ANTHROPIC_ secrets of workload identity federation nor"
+    " CLAUDE_CODE_OAUTH_TOKEN. Either the repository has no such secrets, or GitHub withheld"
+    " them, as it does for Dependabot.",
+    "incomplete": "Claude was not asked: the setup of workload identity federation is"
+    " incomplete, and there is no CLAUDE_CODE_OAUTH_TOKEN. The Claude job names the missing"
+    " secrets.",
+    "no-identity": "Claude was not asked: GitHub gave the job no identity token to sign in with.",
+    "sign-in-refused": "Claude was not asked: the sign-in to the Claude API was refused. The"
+    " Claude job says where to look. The rule in the Claude Console accepts only runs that the"
+    " account of the repository owner started, and a re-run counts for the account that started"
+    " the first run.",
+    "sign-in-unreachable": "Claude was not asked: the Claude API gave no usable answer to the"
+    " sign-in. That is not a refusal.",
     "setup": "Claude was not asked: the change could not be made ready for it.",
     "empty": "Claude was not asked: the change has no text to review.",
     "too-large": "Claude was not asked: the diff is larger than the limit of this workflow.",
@@ -306,8 +317,17 @@ def report(head, found, notes, error, ended, why, posted, stars):
             " Whether there is one is not known. Re-run this job."
         )
         return lines + [problem], notice, problem, 1 if ended == "late" else 2
-    # Asking again gives the same answer for these.
-    again = "" if why in ("fork", "empty", "too-large") else " or re-run all jobs to ask Claude again,"
+    if why in ("fork", "empty", "too-large"):
+        # Asking again gives the same answer for these.
+        again = ""
+    elif why == "sign-in-refused":
+        # A re-run keeps the account of the first run, so it can be refused again.
+        again = (
+            " or, as the repository owner, look at the changes under .github/ and then start a"
+            " new run to ask Claude again (push a commit, or close and reopen the pull request),"
+        )
+    else:
+        again = " or re-run all jobs to ask Claude again,"
     problem = (
         f"No finished automated review of commit {head[:12]} was found. This says nothing"
         " about the change itself. A maintainer can ask for one with the comment"

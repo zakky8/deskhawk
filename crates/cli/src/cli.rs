@@ -19,7 +19,7 @@ use crate::client::{self, Door};
 use crate::presence::{self, Settings};
 use crate::question::{Answer, NotAsked, Pace};
 use crate::shorthand::{self, Outer};
-use crate::{bench, help, host, parse, pipe, print, state, steps, usage, Common, Fail};
+use crate::{bench, demo, help, host, parse, pipe, print, state, steps, usage, Common, Fail};
 
 /// The steps file of `act --json FILE` may be this large.
 const MAX_STEPS_FILE: usize = 1024 * 1024;
@@ -41,6 +41,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "resume" => resume(rest, common),
         "limit" => limit(rest, common),
         "serve" => serve(rest, common),
+        "demo" => demo::command(rest, common),
         "bench" => bench_command(rest, common),
         // Every word after `pilot` belongs to the pilot, `--help` included.
         "pilot" => pilot(rest),
@@ -521,6 +522,27 @@ pub(crate) fn ask_person_within(fake: bool, title: &str, question: &str, wait: D
 /// The title of the box of `resume`.
 pub(crate) const RESUME_TITLE: &str = "DeskHawk: let agents use this PC again?";
 
+/// The folders with a stop or a limit that holds for an engine: its own, the
+/// default one, where a stop made with the stop key is also on record, and the
+/// one that an older version used. The fake desktop has only its own.
+#[derive(Debug, PartialEq, Eq)]
+struct Folders {
+    own: Option<PathBuf>,
+    default: Option<PathBuf>,
+    old: Option<PathBuf>,
+}
+
+impl Folders {
+    fn of(fake: bool) -> Self {
+        let real = |dir: fn() -> Option<PathBuf>| if fake { None } else { dir() };
+        Self {
+            own: state::dir(fake),
+            default: real(state::default_dir),
+            old: real(state::old_dir),
+        }
+    }
+}
+
 /// The questions of `resume` are kept in the folder that an engine host uses
 /// for its own: the default one, whatever folder the variable names.
 fn resume_pace(fake: bool, own: Option<PathBuf>, default: Option<PathBuf>) -> Pace {
@@ -544,15 +566,8 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         return help();
     }
     let name = common.client_name()?;
-    let dir = state::dir(common.fake);
-    // A stop made with the stop key is also on record in the default folder.
-    let on_record = dir.as_deref().and_then(state::read_stop).or_else(|| {
-        if common.fake {
-            None
-        } else {
-            state::default_dir().as_deref().and_then(state::read_stop)
-        }
-    });
+    let Folders { own, default, old } = Folders::of(common.fake);
+    let on_record = state::stop_on_record(own.iter().chain(&default).chain(&old));
     let mut door = Door::existing(common.fake, &name)?;
     let live = match &mut door {
         Some(door) => {
@@ -577,21 +592,8 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
             return Ok(0);
         }
     }
-    // With no state folder of its own, a real host can still have a record
-    // of the stop key in the default folder.
-    let default = if common.fake {
-        None
-    } else {
-        state::default_dir()
-    };
-    if let Some(dir) = dir.as_deref().or(default.as_deref()) {
-        state::clear_stops(dir, default.as_deref()).map_err(|e| {
-            Fail::Runtime(format!(
-                "cannot remove the stop record in {}: {e}",
-                dir.display()
-            ))
-        })?;
-    }
+    state::clear_stops(own.iter().chain(&default), old.as_ref())
+        .map_err(|why| Fail::Runtime(format!("still stopped: {why}")))?;
     // The stopped engine cannot be started again: end its host and let a
     // fresh one take its place.
     if let Some(mut door) = door {
@@ -810,11 +812,13 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     } else {
         Some(Box::new(presence::overlay))
     };
+    let folders = Folders::of(common.fake);
     let options = host::Options {
         pipe: client::pipe_name(common.fake)?,
         idle_exit_s,
-        state_dir: state::dir(common.fake),
-        default_dir: state::default_dir(),
+        state_dir: folders.own,
+        default_dir: folders.default,
+        old_dir: folders.old,
         audit: Audit::from_env(common.fake),
         fake: common.fake,
         presence,
@@ -1079,6 +1083,19 @@ mod tests {
         let asked = ask_person_within(true, "title", "question", Duration::ZERO);
         assert_eq!(asked, Err(FAKE_NOBODY.into()));
         assert_eq!(ask_person(true, "title", "question"), asked);
+    }
+
+    /// Only the names are looked at: no test reads one of these folders.
+    #[test]
+    fn a_real_engine_has_the_default_and_the_old_folder_and_the_fake_one_has_not() {
+        let real = Folders::of(false);
+        assert_eq!(real.default, state::default_dir());
+        assert_eq!(real.old, state::old_dir());
+        assert!(real.default.is_some());
+        assert_eq!(real.old.is_some(), cfg!(windows));
+        assert_ne!(real.default, real.old);
+        let fake = Folders::of(true);
+        assert_eq!((fake.default, fake.old), (None, None));
     }
 
     /// A `resume` with a state folder of its own still counts with the

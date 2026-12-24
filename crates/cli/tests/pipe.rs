@@ -286,6 +286,7 @@ fn version_and_help() {
         &["bench", "--help"],
         &["apps", "--help"],
         &["clipboard", "--help"],
+        &["demo", "--help"],
     ] {
         let (code, out, err) = bed.run(args);
         assert_eq!((code, err.as_str()), (0, ""), "{args:?}");
@@ -317,6 +318,7 @@ fn version_and_help() {
             "DESKHAWK_NO_AUTOSTART",
             "deskhawk apps [TEXT]",
             "deskhawk clipboard",
+            "deskhawk demo",
         ] {
             assert!(out.contains(word), "{word} is missing from the help");
         }
@@ -1226,6 +1228,50 @@ no changes since #0
         detail.starts_with("\"File\" shows no \"Close\"; it shows \"New\", \"Open Recent\", "),
         "{detail}"
     );
+}
+
+#[test]
+fn the_demo_runs_on_the_fake_desktop_and_ends_with_a_reason() {
+    let mut bed = Bed::new("demo");
+    bed.start_host(&[]);
+    let (code, out, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.contains("\n> deskhawk --fake act open calc\n"), "{out}");
+    assert!(out.contains("read from Calculator: \"Display is 144\""));
+    // The printed step reaches Calculator also when another window has the
+    // keyboard, as a terminal does.
+    let line = out.lines().find(|l| l.contains("act type")).unwrap();
+    let r = line.rsplit(' ').next().unwrap();
+    bed.run(&["--fake", "act", "focus", "Fake Editor"]);
+    let (code, said, _) = bed.run(&["--fake", "act", "type", "7+1=", "--into", r]);
+    assert_eq!(code, 0);
+    assert!(said.contains("\"Display is 8\""), "{said}");
+    // Its Calculator is still open, so it does not run a second time.
+    let (code, out, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.starts_with("deskhawk: Calculator is open already."));
+    for wrong in [&["--json"][..], &["--changes", "none"], &["now"]] {
+        let args = [&["--fake", "demo"][..], wrong].concat();
+        assert_eq!(bed.run(&args).0, 2, "{wrong:?}");
+    }
+    let (code, _, _) = bed.run(&["--fake", "limit", "--app", "fakenotes"]);
+    assert_eq!(code, 0);
+    let (code, out, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert!(err.contains("leaves Calculator out"), "{err}");
+    bed.run(&["--fake", "stop"]);
+    let (code, _, err) = bed.run(&["--fake", "demo"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("`deskhawk --fake resume`"), "{err}");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_demo_says_that_it_runs_on_windows_only() {
+    let bed = Bed::new("demo-elsewhere");
+    let (code, out, err) = bed.run(&["demo"]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(err, "deskhawk: the demo runs on Windows only for now\n");
 }
 
 #[test]

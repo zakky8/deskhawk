@@ -112,7 +112,7 @@ fn only_the_programs_inside_the_limit_are_listed() {
         programs.into_iter().map(|p| p.name).collect()
     };
     let (_, lim, dir) = limited("programs", None);
-    assert_eq!(names(&lim).len(), 5);
+    assert_eq!(names(&lim).len(), 6);
     lim.store.save(Some(&set(&["fakeedit"]))).unwrap();
     assert_eq!(names(&lim), ["Fake Editor"]);
     // A program that is not known is inside no limit, whatever that names.

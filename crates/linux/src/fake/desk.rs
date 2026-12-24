@@ -53,8 +53,8 @@ pub(super) struct Desk {
     deaf: bool,
     /// Happens once, at that moment.
     pub(super) meanwhile: Option<(When, Meanwhile)>,
-    /// Happens while the nth question from now is answered, and how many
-    /// inputs were sent by then.
+    /// Happens while the nth question of a step from now is answered, and how
+    /// many inputs were sent by then.
     pub(super) at_question: Option<(usize, Happens)>,
     pub(super) sent_by_then: usize,
     /// How long an app takes to tell what is in its window.
@@ -111,6 +111,9 @@ pub(super) struct Desk {
     like_gtk: bool,
     /// The items are pressed with a key.
     pub(super) by_key: bool,
+    /// What the one question whether an item still shows ends with, in place
+    /// of an answer.
+    shows_fails: Option<ErrorCode>,
     /// The item that is chosen in its menu, and whether the app lets one be.
     chosen: Option<String>,
     no_choice: bool,
@@ -161,6 +164,7 @@ impl Default for Desk {
             hides: None,
             like_gtk: false,
             by_key: false,
+            shows_fails: None,
             chosen: None,
             no_choice: false,
             astray: 0,
@@ -179,7 +183,13 @@ impl Fake {
     }
 
     /// The system or an app answers a question, and takes its time for it.
+    /// What the engine asks on its own two threads is no question of a step:
+    /// it comes at any time, also between the last look of a step and its key.
     pub(super) fn answered(&self) {
+        let asks = std::thread::current();
+        if matches!(asks.name(), Some("deskhawk-refresh" | "deskhawk-windows")) {
+            return;
+        }
         let mut s = self.state();
         let due = match &mut s.desk.at_question {
             Some((left, _)) if *left > 1 => {
@@ -338,6 +348,16 @@ impl Fake {
         }
         s.desk.chosen = Some(item.path.clone());
         Ok(())
+    }
+
+    pub(super) fn item_shows(&self, item: &Handle) -> Result<bool> {
+        self.answered();
+        let s = self.state();
+        if let Some(code) = s.desk.shows_fails {
+            return Err(Error::new(code, "no answer for this item"));
+        }
+        let at = s.paths[&1].iter().position(|p| *p == item.path);
+        Ok(at.is_some_and(|at| !s.trees[&1][at].offscreen))
     }
 
     /// A key goes to the window in front. In that with the menus, Escape
@@ -1240,20 +1260,68 @@ fn no_key_is_sent_when_the_menu_is_gone_at_the_last_look() {
     }
 }
 
+/// The menu is open for all that was read, and the last question about it gets
+/// no answer, or the item is gone by then.
+#[test]
+fn no_key_is_sent_when_the_last_look_gets_no_answer() {
+    let gone = "the menu closed, so no key was sent";
+    let silent = "no answer for this item";
+    std::thread::scope(|scope| {
+        for (code, says) in [
+            (ErrorCode::Timeout, silent),
+            (ErrorCode::Os, silent),
+            (ErrorCode::StaleRef, gone),
+            (ErrorCode::NotFound, gone),
+        ] {
+            for (path, says) in [
+                (["File", "New"], says),
+                (
+                    ["File", "Export"],
+                    "; what was opened could not be closed again",
+                ),
+            ] {
+                scope.spawn(move || {
+                    let fake = notes(true);
+                    let d = fake.desktop();
+                    fake.state().desk.shows_fails = Some(code);
+                    let r = one(&d, menu(&path));
+                    let s = fake.state();
+                    assert_eq!(s.inputs, ["activate 1"], "no key: {code:?}, {r:?}");
+                    assert_eq!(s.pressed_items(), [""; 0]);
+                    assert!(r.error.is_some(), "{r:?}");
+                    assert!(r.detail.contains(says), "{code:?}: {r:?}");
+                });
+            }
+        }
+    });
+}
+
 /// Run a menu step in an app like one made with GTK 3, let this happen while
-/// its `n`th question is answered, and tell how many it asked, as far as `n`.
-/// With no menu open Enter and Escape go to the window itself, and else to
-/// whatever is in front.
-fn no_key_goes_astray(path: [&str; 2], n: usize, happens: Happens) -> usize {
+/// its `n`th question is answered, and tell how many it asked, as far as `n`,
+/// and what it sent. From the look before the first key on, the app takes
+/// `read_takes` to tell what is in its window. With no menu open Enter and
+/// Escape go to the window itself, and else to whatever is in front.
+fn no_key_goes_astray(
+    path: [&str; 2],
+    read_takes: Duration,
+    n: usize,
+    happens: Happens,
+) -> (usize, Vec<String>) {
     let fake = notes(true);
     fake.add(window(2, "Letter", false), vec![]);
     let d = fake.desktop();
+    let slows: Meanwhile = Box::new(move |_, s| s.desk.read_takes = read_takes);
+    fake.state().desk.meanwhile = Some((When::Key, slows));
     fake.state().desk.at_question = Some((n, happens));
     let limit = Lists(|| fake.answered());
     let r = d.act_within(&menu(&path), &limit).unwrap();
     let s = fake.state();
-    assert_eq!(s.desk.astray, 0, "question {n}: {:?}, {r:?}", s.inputs);
-    s.desk.at_question.map_or(n, |(left, _)| n - left)
+    let sent = s.inputs.clone();
+    assert_eq!(
+        s.desk.astray, 0,
+        "question {n}, a read of {read_takes:?}: {sent:?}, {r:?}"
+    );
+    (s.desk.at_question.map_or(n, |(left, _)| n - left), sent)
 }
 
 /// An app has a second for an action. To list the windows for the app limit
@@ -1285,7 +1353,9 @@ fn a_slow_look_at_the_app_limit_does_not_count_as_a_slow_app() {
 }
 
 /// The app, the system and the limit take their time to answer, and the menu
-/// can close or another window come to the front meanwhile.
+/// can close or another window come to the front meanwhile. After a read that
+/// is slow enough the list of windows is too old, and a new one is made
+/// between that read and the key.
 #[test]
 fn a_key_for_a_menu_goes_to_one_that_is_open_and_nowhere_else() {
     let closes: Happens = |fake| {
@@ -1300,16 +1370,44 @@ fn a_key_for_a_menu_goes_to_one_that_is_open_and_nowhere_else() {
     std::thread::scope(|scope| {
         // One item is pressed with Enter, and the menu of the other closed
         // with Escape.
-        for path in [["File", "New"], ["File", "Print"]] {
-            let asked = no_key_goes_astray(path, usize::MAX, |_| ());
-            assert!(asked > 4, "only {asked} questions");
-            for happens in [closes, overtakes] {
-                for n in 1..=asked {
-                    scope.spawn(move || no_key_goes_astray(path, n, happens));
+        for (path, key) in [(["File", "New"], "enter"), (["File", "Print"], "escape")] {
+            for takes in [Duration::ZERO, Duration::from_millis(410)] {
+                let (asked, sent) = no_key_goes_astray(path, takes, usize::MAX, |_| ());
+                assert!(asked > 4, "only {asked} questions");
+                assert_eq!(sent, ["activate 1", key], "a read of {takes:?}");
+                for happens in [closes, overtakes] {
+                    for n in 1..=asked {
+                        scope.spawn(move || no_key_goes_astray(path, takes, n, happens));
+                    }
                 }
             }
         }
     });
+}
+
+/// The engine lists the windows and reads them again when something changed.
+/// What a test planned for a question of a step does not happen then.
+#[test]
+fn what_the_engine_asks_by_itself_is_no_question_of_a_step() {
+    let fake = editor();
+    let d = fake.desktop();
+    let _ = d.see(&WindowSel::Focused, &see_all()).unwrap();
+    let seq = d.status().seq;
+    let finds = |change: fn(&ChangeKind) -> bool| {
+        let began = Instant::now();
+        while !d.changes_since(seq).0.iter().any(|c| change(&c.kind)) {
+            assert!(began.elapsed() < TIME, "nobody looked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    fake.state().desk.at_question = Some((1, |_| ()));
+    fake.add(window(2, "Letter", false), vec![]);
+    fake.hub.windows_dirty();
+    finds(|kind| matches!(kind, ChangeKind::WindowOpened { .. }));
+    fake.state().node_mut(1, "Ready").value = Some("working".into());
+    fake.hub.mark(1);
+    finds(|kind| matches!(kind, ChangeKind::ElementChanged { .. }));
+    assert!(fake.state().desk.at_question.is_some());
 }
 
 #[test]

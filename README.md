@@ -28,11 +28,17 @@
 
 ![A screen recording. In Calculator the keys 1 2 7 × 4 6 = are pressed one after the other, each with an outline around the key and a pointer on it, and 5,842 appears. Then the file search of a GitHub page is clicked, the word safety is typed into it and the matching file shows. A badge at the top of the screen says what each step does and how it ended](docs/assets/demo.gif)
 
-A real screen recording on Windows 11 on 2026-12-23, not sped up, with one cut between the two scenes. A script ran the commands, with short pauses between them, and each click waited a moment for the pointer; no AI model chose the steps, and `by claude` on the screen is only the name the script gave as its caller. The outline, the pointer and the badge are DeskHawk's own and show the person at the PC what an agent does (**Windows only, not in the 0.1.6 download**). The commands themselves reply with text; what a whole task costs an agent to read is [measured here](docs/benchmarks.md#what-a-whole-task-costs-to-read).
+A real screen recording on Windows 11 on 2026-12-23, not sped up, with one cut between the two scenes. A script ran the commands, with short pauses between them, and each click waited a moment for the pointer; no AI model chose the steps, and `by claude` on the screen is only the name the script gave as its caller. The outline, the pointer and the badge are DeskHawk's own and show the person at the PC what an agent does (**Windows only**; macOS and Linux have no such display). The commands themselves reply with text; what a whole task costs an agent to read is [measured here](docs/benchmarks.md#what-a-whole-task-costs-to-read).
+
+- **Text in place of pictures.** An agent reads the real buttons, fields and values of a window by name.
+- **Every action says what changed.** A reply starts with what is new since the agent last looked.
+- **You see what it does.** On Windows a badge, a pointer and an outline show each step as it runs.
+- **You stay in charge.** A stop key, a pause while you use the mouse or keyboard, and an app limit that an agent can narrow but not widen.
+- **No telemetry.** The engine and the `deskhawk` command open no network connection.
 
 ## Quick start
 
-In PowerShell on Windows 11:
+In PowerShell on Windows 11 (Windows 10 has not been tested):
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
@@ -40,7 +46,7 @@ In PowerShell on Windows 11:
 
 Then open a new terminal, so that `deskhawk` is on the PATH, and choose one of three paths. Scoop, cargo, source, macOS and Linux: [every way to install](docs/install.md).
 
-If Windows says that `VCRUNTIME140.dll` is missing: the 0.1.6 download needs Microsoft's Visual C++ runtime, and [the install page](docs/install.md#windows-from-a-release) says where to get it. Later releases carry it.
+**See it work first.** `deskhawk demo` opens Windows Calculator, works out 12 * 12 with real key presses and reads the result, in about ten seconds, with no agent and no API key. It prints the command for each step. (Windows only.)
 
 ### 1. Claude Code, Codex and any agent with a shell
 
@@ -54,13 +60,13 @@ Start a new session and ask:
 
 > Use deskhawk to open Calculator and work out 127 times 46.
 
-Name DeskHawk in the request, or Claude may pick its own computer-use tool. To make DeskHawk the default, install with `--prefer`, which adds one line to your `~/.claude/CLAUDE.md`; `--no-prefer` takes it out.
+Name DeskHawk in the request, or Claude may pick its own computer-use tool. To make DeskHawk the default, install with `--prefer`, which adds one line, between two marker comments, to your `~/.claude/CLAUDE.md`; `--no-prefer` takes it out. The skill lets Claude run nine `deskhawk` commands, `deskhawk act` among them, without asking you each time ([what that means](docs/safety.md#what-deskhawk-does-not-protect-against)).
 
 For Codex: `deskhawk skill --install codex`. More: [Claude Code on Windows](docs/claude-code-windows.md), [other agents](docs/install.md#connect-an-agent).
 
 ### 2. Apps without a shell, over MCP (optional)
 
-**Not in the 0.1.6 download.** To use it now, [build from source](#newer-than-the-016-download). The app starts `deskhawk mcp`, a server on standard input and output with eleven tools. Add this to the app's MCP settings:
+The app starts `deskhawk mcp`, a server on standard input and output with eleven tools. Add this to the app's MCP settings:
 
 ```json
 {
@@ -81,7 +87,7 @@ It adds 8,929 bytes of tool descriptions and instructions to every session, agai
 
 ### What has been tested
 
-Tested on Windows 11. macOS and Linux run in CI only. Claude in the Claude desktop app's Code tab is the only agent tried so far; Claude Code in a terminal and Codex are untested. The programs are not code-signed ([verify a download](SECURITY.md#verify-a-download)). All of it, with dates: [test status](docs/status.md).
+Tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Claude in the Claude desktop app's Code tab is the only agent tried so far; Claude Code in a terminal and Codex are untested. The programs are not code-signed ([verify a download](SECURITY.md#verify-a-download)). All of it, with dates: [test status](docs/status.md).
 
 ## What it is
 
@@ -89,7 +95,7 @@ DeskHawk is a desktop automation tool for AI coding agents. It reads the real bu
 
 ## What you see while an agent works
 
-Not in the 0.1.6 download. Windows only.
+Windows only.
 
 ![A frame of the recording: the badge at the top of the screen says by claude, Clicking Equals, and names the stop key. In Calculator, DeskHawk's pointer is on the equals key, which has an outline and a tick, and the display shows 5,842](docs/assets/presence.png)
 
@@ -116,7 +122,7 @@ The agent gets exact names, values, states and positions, and does not have to g
 
 - **Estimates:** bytes divided by 4 and by 3. No tokenizer was run. A window with many controls gives a longer reply.
 - **Screenshots:** a calculation, not a measurement of another tool. [Anthropic's vision guide](https://platform.claude.com/docs/en/build-with-claude/vision#evaluate-image-size) (read 2026-12-23) gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` tokens. Claude 4.7 and later models take a 1920×1080 image at full size (2,691 tokens); older models scale it down first (1,560 tokens).
-- **Times:** medians of 30 runs on one Windows 11 PC, each a whole call to a running engine host as the caller sees it, measured on 2026-12-18 with a build from before 0.1.6. Starting the `deskhawk` program adds about 22 ms per command, and an action waits 120 ms for the screen to settle.
+- **Times:** medians of 30 runs on one Windows 11 PC, each a whole call to a running engine host as the caller sees it, measured on 2026-12-18 with a build from before 0.1.6; they were not measured again for 0.2.0. Starting the `deskhawk` program adds about 22 ms per command, and an action waits 120 ms for the screen to settle.
 - **A large window:** `see` on a window of 395 elements took 1.49 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest call took 57 ms on that window and 646 ms on another.
 - **A whole task:** the four replies of that Calculator run come to 4,863 bytes, about 1,220 to 1,620 tokens (estimate), or about what one screenshot costs. The skill file (6,499 bytes, read once when used) and the commands the agent writes are not counted.
 - `see`, `find`, `act` and `wait` return text. One `act` call runs up to 32 steps, and each step reports what it changed.
@@ -140,10 +146,6 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 > deskhawk act set e31 "report.txt" then invoke e32
 ```
 
-### Newer than the 0.1.6 download
-
-Not in the 0.1.6 download: `deskhawk displays`, `deskhawk apps`, `deskhawk clipboard`, `deskhawk mcp`, `look screen N`, the steps `paste`, `move`, `resize`, `maximize`, `minimize`, `restore` and `menu`, `open` with a program's display name, and the badge, pointer and outline on the screen. They are on the main branch and come with the next release. To use them now, [build from source](docs/install.md#any-system-with-cargo): `cargo install --git https://github.com/zakky8/deskhawk --locked deskhawk`. Both programs call themselves 0.1.6, so first check that your PATH finds the new one (in cargo's `bin` folder). Then run `deskhawk serve --shutdown` once, so that an engine of the old version does not keep running, and `deskhawk skill --install claude --force` to update the skill (`--force` replaces a skill file that you have edited).
-
 ### Commands
 
 | Command | What it does |
@@ -151,29 +153,30 @@ Not in the 0.1.6 download: `deskhawk displays`, `deskhawk apps`, `deskhawk clipb
 | `deskhawk see` | Lists the controls of a window as text: role, name, value, position, state. Starts with what changed since the caller last looked. |
 | `deskhawk windows` | Lists the open windows, front to back. |
 | `deskhawk find TEXT` | Searches controls by text in every window, or in one. |
-| `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `hover`, `drag`, `type`, `key`, `hold`, `scroll`, `focus`, `open`, `wait`, `wait-for`, `paste` (not in the 0.1.6 download). Each step reports what it changed. |
-| `deskhawk act move`, `resize`, `maximize`, `minimize`, `restore` | Steps that place one window; the reply gives its rectangle or state before and after. Not in the 0.1.6 download |
-| `deskhawk act menu WINDOW "File" "Save As"` | A step that opens a path of the window's menu bar and presses the last item. Not in the 0.1.6 download |
+| `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `hover`, `drag`, `type`, `key`, `hold`, `scroll`, `focus`, `open`, `wait`, `wait-for`, `paste`. Each step reports what it changed. |
+| `deskhawk act move`, `resize`, `maximize`, `minimize`, `restore` | Steps that place one window; the reply gives its rectangle or state before and after. |
+| `deskhawk act menu WINDOW "File" "Save As"` | A step that opens a path of the window's menu bar and presses the last item. |
 | `deskhawk wait` | Waits on the PC until something changes or a condition holds, then prints what changed. |
 | `deskhawk look` | Prints the rectangle and main colours of a control, a window or a region, and saves a PNG only when asked with `--out`. |
-| `deskhawk displays` | Lists the monitors: number, rectangle and scale. `deskhawk look screen 2` looks at one of them. Not in the 0.1.6 download |
-| `deskhawk status`, `stop`, `resume` | Show the engine's state, stop every action, and ask the person at the PC to lift a stop. |
-| `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. Not in the 0.1.6 download |
-| `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. Not in the 0.1.6 download |
+| `deskhawk displays` | Lists the monitors: number, rectangle and scale. `deskhawk look screen 2` looks at one of them. |
+| `deskhawk status`, `stop`, `resume` | Show the engine's state, stop the engine, and ask the person at the PC to lift a stop. |
+| `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. |
+| `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. |
 | `deskhawk limit` | Lets agents see and use only the apps named. The engine refuses everything else. An agent can narrow the limit; a wider one needs your Yes. |
 
-Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. On Windows, a window with no controls, such as a game or a canvas, is read from its picture on the PC and still arrives as text.
+Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. On Windows, a window with no controls, such as a game or a canvas, is read from its picture on the PC and still arrives as text. That was measured on the project's own painted window only.
 
 Every command and option: [docs/commands.md](docs/commands.md).
 
 ## Safety
 
-- **Stop key.** `Ctrl+Alt+Shift+X` or `deskhawk stop` stops every action. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it. On Windows a stop or an app limit may not reach from an engine inside an app that is installed as a package to one outside it ([details](SECURITY.md#what-deskhawk-does-to-limit-harm)).
-- **It yields to you.** Steps that send real input wait while you use the mouse or keyboard, and are refused after three seconds. So do the steps that place a window or use its menu bar (not in the 0.1.6 download).
-- **App limit.** `deskhawk limit Calculator` keeps agents inside that app. An agent can narrow the limit but not widen it; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
-- **No raised rights.** The engine host refuses to run as administrator (Windows) or as root (macOS, Linux).
-- **Password fields** are listed without their values.
-- **The clipboard.** `paste` (not in the 0.1.6 download) puts your old clipboard content back, and refuses when it could not. `deskhawk clipboard` (not in the 0.1.6 download) reads the clipboard only after your Yes in a box on the PC, once for each Yes. An agent can still see what you copied without that question: `key ctrl+v` in a text field pastes it, and `see` then shows the field.
+- **Stop key.** `Ctrl+Alt+Shift+X` or `deskhawk stop` stops the engine: no step sends input after it. Only a Yes from the person at the PC, in the box `deskhawk resume` shows, lifts it through DeskHawk ([details](SECURITY.md#what-deskhawk-does-to-limit-harm)). CI jobs have pressed the key; no person has in a test.
+- **It yields to you.** Steps that send real input wait while you use the mouse or keyboard, and are refused after three seconds. So do the steps that place a window or use its menu bar.
+- **App limit.** With Calculator open, `deskhawk limit Calculator` keeps agents inside that app. An agent can narrow the limit but not widen it; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
+- **No raised rights.** The engine host refuses to run when it was elevated through User Account Control (Windows) or runs as root (macOS, Linux). With User Account Control turned off it does not refuse ([details](docs/safety.md#what-the-engine-never-does)).
+- **Password fields.** Fields marked as password fields are listed without their values.
+- **No question before a send or a delete.** DeskHawk does not ask you before a step that sends, deletes or buys something. The skill tells the agent to ask you first, which is advice and not a lock.
+- **The clipboard.** `paste` puts your old clipboard content back, and refuses when it holds something it could not put back. When another program keeps the clipboard busy, putting it back can still fail; the reply then says so. `deskhawk clipboard` reads the clipboard only after your Yes in a box on the PC, once for each Yes. An agent can still see what you copied without that question: `key ctrl+v` in a text field pastes it, and `see` then shows the field.
 - **No telemetry.** The engine and the `deskhawk` command open no network connection. Only the voice pilot connects to the network, to the provider you configure.
 - **Not a sandbox.** An agent that can also run shell commands can do whatever your account can.
 
@@ -182,10 +185,14 @@ What each control covers and how it was tested: [docs/safety.md](docs/safety.md)
 ## Status
 
 - **Windows 11:** built and tested on one PC and in CI.
-- **macOS and Linux:** run in CI only, against one calculator app each. No person has reported using them on their own desktop.
-- **Window steps, `menu`, `displays` and `paste`** (not in the 0.1.6 download): on Windows run only against the project's own test window, in an earlier copy of this code.
+- **Windows 10:** not tested.
+- **macOS:** CI only, against one calculator app.
+- **Linux:** CI against one calculator app, and more programs on virtual displays.
+- No person has reported using macOS or Linux on their own desktop.
+- **Window steps, `menu`, `displays` and `paste`**: on Windows run only against the project's own test window, in an earlier copy of this code.
+- **The question box** for a wider limit, a resume and the clipboard: no person has seen it on a real screen. A CI job is written to show it on a hosted Windows desktop and answer it.
 - **Agents:** Claude in the Claude desktop app finished a Calculator task in four commands. Others are untested.
-- **MCP:** no real MCP app has used the server (not in the 0.1.6 download).
+- **MCP:** no real MCP app has used the server.
 - **Voice pilot:** experimental, never connected to a live provider.
 - **Downloads:** SHA-256 checksums and build provenance, but no code signature.
 
@@ -193,14 +200,14 @@ Dates, runs and gaps: [docs/status.md](docs/status.md).
 
 ## Compared with other desktop-agent tools
 
-DeskHawk gives the agent controls as text and is driven by shell commands, with an optional MCP server (not in the 0.1.6 download) and no telemetry. It has no signed build and no voice mode tested with a live provider, and nobody has reported using it on their own macOS or Linux desktop.
+DeskHawk gives the agent controls as text and is driven by shell commands, with an optional MCP server and no telemetry. It has no signed build and no voice mode tested with a live provider, and nobody has reported using it on their own macOS or Linux desktop.
 
 The table shows what each project's own source or docs said at the linked commit. agent-desktop and Freefall were read on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state.
 
 | Project | What the agent gets from the screen on Windows | How a coding agent connects | Telemetry | Where it is the better choice |
 |---|---|---|---|---|
-| DeskHawk | Controls as text; a reply starts with what changed. A window with no controls is read from its picture on the PC and still arrives as text | Command line and a skill file. An optional [MCP server](docs/mcp.md) for apps without a shell (not in the 0.1.6 download) | None | Your agent has a shell, you work on Windows, and you want an app limit that only you can widen |
-| [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32) | The accessibility tree as JSON, with a ref for every element it can act on ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L12)); screenshots are a separate command ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L132)) | Command line, a skill ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L101-L105)) and an MCP server ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L118)) | No analytics service found in the program's source. Its documentation website uses one ([source](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/apps/docs/package.json#L21)) | You want an npm install ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L19)), MCP today, a C library ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L156)), or documented macOS and Linux support ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L145-L149)) |
+| DeskHawk | Controls as text; a reply starts with what changed. A window with no controls is read from its picture on the PC and still arrives as text | Command line and a skill file. An optional [MCP server](docs/mcp.md) for apps without a shell | None | Your agent has a shell, you work on Windows, and you want an app limit that only you can widen |
+| [agent-desktop](https://github.com/vercel-labs/agent-desktop/tree/433a9ca3624e44ebdd56827e9b5017fb19803a32) | The accessibility tree as JSON, with a ref for every element it can act on ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L12)); screenshots are a separate command ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L132)) | Command line, a skill ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L101-L105)) and an MCP server ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L118)) | No analytics service found in the program's source. Its documentation website uses one ([source](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/apps/docs/package.json#L21)) | You want an npm install ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L19)), a C library ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L156)), or documented macOS and Linux support ([README](https://github.com/vercel-labs/agent-desktop/blob/433a9ca3624e44ebdd56827e9b5017fb19803a32/README.md#L145-L149)) |
 | [Cua Driver](https://github.com/trycua/cua/tree/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver) | The accessibility tree and a screenshot by default; either can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/platform-windows/src/tools/get_window_state.rs#L366-L367)) | MCP server and command line ([docs](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/docs/content/docs/cua-driver/reference/mcp-tools/index.mdx#L12)) | On by default; can be turned off ([source](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/rust/crates/cua-driver/src/telemetry.rs#L6)) | You need macOS or Linux today ([README](https://github.com/trycua/cua/blob/afa160b60648a5f5bca5a78b4eff3ad8cdb3ad99/libs/cua-driver/README.md#L45-L46)) |
 | [Windows-MCP](https://github.com/CursorTouch/Windows-MCP/tree/b4733e65edf49b401cb3dd507e6a8ef1daa4284d) | The accessibility tree as text, built again for every tool call ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L226-L227)), with an optional screenshot | MCP server with 21 tools ([docs](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/CLAUDE.md#L7)), one of which runs any PowerShell command ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/tools/shell.py#L47-L48)) | On by default; can be turned off ([source](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/src/windows_mcp/__main__.py#L382)) | Your agent has no shell and speaks only MCP |
 | [Freefall](https://github.com/walidboulanouar/freefall/tree/9c4912dd4ae3ff9a6736c58af90fafb826fee931) | A picture of the screen. Its Windows client reads accessibility elements from the windows of the app a session is bound to, and a full-screen session binds none ([client README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L13-L17), [same file](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L53)). Windows is a preview: the Start menu entry only plans ([script](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/packaging/freefall.cmd#L12-L13)), a command can act inside the one bound app, and the mode that uses the real mouse and keyboard is refused ([client README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/clients/windows/README.md#L71-L75)) | MCP server. Its observe tool returns the latest screen frame, and with no app connected it runs in dry-run only ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L371-L384)) | None, by its README ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L529)) | You want a voice assistant on an Apple silicon Mac, with your choice of model ([README](https://github.com/walidboulanouar/freefall/blob/9c4912dd4ae3ff9a6736c58af90fafb826fee931/README.md#L23-L29)) |
@@ -227,7 +234,7 @@ It does not depend on a model. Any agent that can run a shell command and read i
 
 ### Is there an MCP server?
 
-Yes, as an option for apps without a shell: `deskhawk mcp` (not in the 0.1.6 download). The command line and the skill stay the first choice, because they cost fewer tokens ([docs/mcp.md](docs/mcp.md)).
+Yes, as an option for apps without a shell: `deskhawk mcp`. The command line and the skill stay the first choice, because they cost fewer tokens ([docs/mcp.md](docs/mcp.md)).
 
 More answers: [docs/faq.md](docs/faq.md).
 
@@ -243,4 +250,4 @@ How to build, test and send changes: [CONTRIBUTING.md](CONTRIBUTING.md). Changes
 
 MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24

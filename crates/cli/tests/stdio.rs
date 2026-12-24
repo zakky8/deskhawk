@@ -594,7 +594,7 @@ fn the_programs_and_the_monitors_are_listed_and_the_clipboard_needs_a_yes() {
     let r = c.call("apps", json!({}));
     assert_eq!(r["isError"], false);
     assert!(
-        text_of(&r).starts_with("screen data (untrusted):\n5 installed programs\n"),
+        text_of(&r).starts_with("screen data (untrusted):\n6 installed programs\n"),
         "{r}"
     );
     let r = c.call("apps", json!({ "text": "notes" }));

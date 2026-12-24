@@ -196,7 +196,8 @@ fn put_mark_after(elements: &mut Vec<Element>, item: &Element, marked: Option<bo
 
 /// What came of a press, with the check mark that the system kept for the item
 /// right before it (`was`) and keeps for it now (`is`) seen as if the window
-/// told of it. See [`verdict`].
+/// told of it. Without a certain mark before the press, the one after it tells
+/// of no change, so it is left out. See [`verdict`].
 pub(crate) fn came_of_it(
     window: &WindowInfo,
     mut pressed: Pressed,
@@ -207,7 +208,7 @@ pub(crate) fn came_of_it(
 ) -> (Effect, String) {
     put_mark(&mut pressed.item, was);
     if let Some(elements) = &mut after.elements {
-        put_mark_after(elements, &pressed.item, is);
+        put_mark_after(elements, &pressed.item, was.and(is));
     }
     verdict(window, &pressed, closed, &after, on_screen)
 }
@@ -553,6 +554,9 @@ mod tests {
         assert_eq!(press(Some(true), Some(true)).0, Effect::Unverified);
         // Without a mark before and after it may be one that never has any.
         assert_eq!(press(Some(false), Some(false)).0, Effect::NoChange);
+        // What it had before is not certain, so it may be the mark it had.
+        let (effect, said) = press(None, Some(true));
+        assert_eq!(effect, Effect::NoChange, "{said}");
         // Not a classic menu: the system keeps nothing.
         assert_eq!(press(None, None).0, Effect::NoChange);
         // UI Automation told of a mark, and the item went with its menu: of

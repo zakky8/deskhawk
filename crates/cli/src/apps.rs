@@ -104,15 +104,16 @@ mod tests {
         assert_eq!(v["isError"], false);
         assert_eq!(
             text(&v),
-            "screen data (untrusted):\n5 installed programs\n\
+            "screen data (untrusted):\n6 installed programs\n\
              \"Fake Editor\" fakeedit\n\
              \"Fake Notes\" fakenotes\n\
              \"Fake Player\" fakeplayer id fake/player-1\n\
              \"Fake Player\" fakeplayer id fake/player-2\n\
-             \"Fake Web App\" ?"
+             \"Fake Web App\" ?\n\
+             \"Fake Calculator\" calculatorapp"
         );
         let data = &v["structuredContent"];
-        assert_eq!(data["programs"].as_array().unwrap().len(), 5);
+        assert_eq!(data["programs"].as_array().unwrap().len(), 6);
         assert_eq!(
             data["programs"][0],
             json!({ "name": "Fake Editor", "app": "fakeedit", "id": "fake/editor" })

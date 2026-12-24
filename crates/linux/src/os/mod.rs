@@ -975,6 +975,10 @@ impl System for LinuxSystem {
         self.choose_item(item, now)
     }
 
+    fn shows(&self, item: &Handle) -> Result<bool> {
+        Ok(self.states(item)? & STATE_SHOWING != 0)
+    }
+
     fn menu_key(&self, keys: &[Key], now: &dyn Fn() -> Result<()>) -> Result<()> {
         // Once it is down it has to come up again, whatever happened.
         let down = Cell::new(false);

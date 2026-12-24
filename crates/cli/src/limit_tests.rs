@@ -355,6 +355,123 @@ fn the_default_folder_limits_a_host_with_a_folder_of_its_own() {
     let _ = fs::remove_dir_all(&default);
 }
 
+/// The apps of a limit on record.
+fn on_record(dir: &Path, apps: &[&str]) {
+    write_limit(dir, Some(&set(apps)), SystemTime::now()).unwrap();
+}
+
+#[test]
+fn the_narrowest_of_three_limits_holds() {
+    let [own, default, old] = ["own", "default", "old"].map(|n| scratch(&format!("three-{n}")));
+    let of = |apps: &[&str]| Allowed::Apps(set(apps));
+    on_record(&own, &["a", "b", "c"]);
+    on_record(&default, &["b", "c", "d"]);
+    on_record(&old, &["c", "d", "a"]);
+    let new =
+        || LimitStore::new(Some(own.clone()), Some(default.clone())).with_old(Some(old.clone()));
+    assert_eq!(new().allowed(), of(&["c"]));
+    // The old one alone is a limit, and the other two get it.
+    fs::remove_file(own.join(LIMIT_FILE)).unwrap();
+    fs::remove_file(default.join(LIMIT_FILE)).unwrap();
+    let store = new();
+    assert_eq!(store.allowed(), of(&["a", "c", "d"]));
+    store.reload();
+    assert_eq!(read_limit(&own), of(&["a", "c", "d"]));
+    assert_eq!(read_limit(&default), of(&["a", "c", "d"]));
+    // It narrows a running host, and is not written back when it is wider.
+    on_record(&old, &["a"]);
+    assert_eq!(store.reload(), of(&["a"]));
+    on_record(&old, &["a", "b"]);
+    assert_eq!(store.reload(), of(&["a"]));
+    assert_eq!(read_limit(&old), of(&["a", "b"]));
+    // One that cannot be read allows nothing.
+    fs::write(old.join(LIMIT_FILE), "broken").unwrap();
+    assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+    for dir in [own, default, old] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_wider_limit_reaches_the_old_folder() {
+    let [own, default, old] = ["own", "default", "old"].map(|n| scratch(&format!("widen-{n}")));
+    let of = |apps: &[&str]| Allowed::Apps(set(apps));
+    on_record(&old, &["fakeedit"]);
+    let store =
+        LimitStore::new(Some(own.clone()), Some(default.clone())).with_old(Some(old.clone()));
+    let desktop = FakeDesktop::new();
+    let change = |change: Value| {
+        store.pace.forget();
+        answer(&store, &desktop, &change, &|_, _| Ok(true), None)
+    };
+    let wider = json!({ "apps": ["fakeedit", "fakenotes"] });
+    let reply = change(wider.clone());
+    assert_eq!(reply["isError"], false, "{reply}");
+    for dir in [&own, &default, &old] {
+        assert_eq!(read_limit(dir), of(&["fakeedit", "fakenotes"]));
+    }
+    // In its place, with no other file beside it.
+    assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
+    // A narrower one needs no change there, and one that cannot be read is
+    // set again.
+    assert_eq!(change(json!({ "apps": ["fakeedit"] }))["isError"], false);
+    assert_eq!(read_limit(&old), of(&["fakeedit", "fakenotes"]));
+    fs::write(old.join(LIMIT_FILE), "broken").unwrap();
+    assert_eq!(change(wider)["isError"], false);
+    assert_eq!(read_limit(&old), of(&["fakeedit", "fakenotes"]));
+    let reply = change(json!({ "off": true }));
+    assert!(text(&reply).starts_with("no limit"), "{reply}");
+    assert_eq!(store.reload(), Allowed::Every);
+    for dir in [own, default, old] {
+        assert_eq!(read_limit(&dir), Allowed::Every);
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn an_old_limit_that_cannot_be_changed_still_holds_and_the_reply_says_so() {
+    let [own, default, old] = ["own", "default", "old"].map(|n| scratch(&format!("stuck-{n}")));
+    let desktop = FakeDesktop::new();
+    // A folder in place of the file can be neither read nor removed.
+    fs::create_dir_all(old.join(LIMIT_FILE).join("inside")).unwrap();
+    let store =
+        LimitStore::new(Some(own.clone()), Some(default.clone())).with_old(Some(old.clone()));
+    for change in [json!({ "off": true }), json!({ "apps": ["fakeedit"] })] {
+        store.pace.forget();
+        let reply = answer(&store, &desktop, &change, &|_, _| Ok(true), None);
+        assert_eq!(reply["isError"], true, "{reply}");
+        assert!(text(&reply).contains("was not widened"), "{reply}");
+        assert!(text(&reply).contains(&old.display().to_string()), "{reply}");
+        assert!(matches!(store.reload(), Allowed::Unreadable(_)));
+        // The records that every engine host sees are as they were.
+        assert_eq!(read_limit(&own), Allowed::Every);
+        assert_eq!(read_limit(&default), Allowed::Every);
+    }
+    fs::remove_dir_all(&old).unwrap();
+    // One that can be read and not written.
+    if cfg!(windows) {
+        on_record(&old, &["fakeedit"]);
+        let file = old.join(LIMIT_FILE);
+        let locked = |yes: bool| {
+            let mut may = fs::metadata(&file).unwrap().permissions();
+            may.set_readonly(yes);
+            fs::set_permissions(&file, may).unwrap();
+        };
+        locked(true);
+        let store =
+            LimitStore::new(Some(own.clone()), Some(default.clone())).with_old(Some(old.clone()));
+        let wider = json!({ "apps": ["fakeedit", "fakenotes"] });
+        let reply = answer(&store, &desktop, &wider, &|_, _| Ok(true), None);
+        assert_eq!(reply["isError"], true, "{reply}");
+        assert!(text(&reply).ends_with("\nlimit: \"fakeedit\""), "{reply}");
+        assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+        locked(false);
+    }
+    for dir in [own, default, old] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 /// The `limit` lines of an audit log folder, in order.
 fn limit_lines(audit_dir: &Path) -> Vec<Value> {
     let Ok(days) = fs::read_dir(audit_dir) else {
@@ -1148,7 +1265,16 @@ fn a_caller_that_left_is_not_asked_about_the_limit_not_logged_and_not_counted() 
     let wider = json!({ "apps": ["fakeedit", "fakenotes"] });
     let ask = |gone: &dyn Fn() -> bool| {
         let waits = Waits::default();
-        answer_unless_gone(&store, &desktop, &wider, &never, &waits, Some(&audit), gone)
+        let caller = Caller { gone, left: gone };
+        answer_unless_gone(
+            &store,
+            &desktop,
+            &wider,
+            &never,
+            &waits,
+            Some(&audit),
+            caller,
+        )
     };
     let looks = std::cell::Cell::new(0);
     // There at the first look, and gone once the steps have ended.
@@ -1410,7 +1536,16 @@ impl Asking {
         gone: &dyn Fn() -> bool,
     ) -> Value {
         let audit = Some(&self.audit);
-        answer_unless_gone(&self.store, &self.desktop, &params, ask, waits, audit, gone)
+        let caller = Caller { gone, left: gone };
+        answer_unless_gone(
+            &self.store,
+            &self.desktop,
+            &params,
+            ask,
+            waits,
+            audit,
+            caller,
+        )
     }
 
     fn log(&self) -> Vec<Value> {
@@ -1578,6 +1713,22 @@ fn the_log_says_when_the_caller_left_before_the_answer() {
         assert_eq!(it.store.allowed(), Allowed::Every);
         assert_eq!(it.log()[0]["caller_left"], leaves);
     }
+}
+
+/// Inside a packaged app the record that is changed can be a private copy, and
+/// the one that is read another. A change that does not show did not happen.
+#[test]
+fn an_old_limit_that_still_allows_less_after_the_change_is_an_error() {
+    let dir = scratch("widen-behind");
+    let now = std::time::SystemTime::now();
+    write_limit(&dir, Some(&set(&["fakeedit"])), now).unwrap();
+    let hidden = |_: &Path| Allowed::Apps(set(&["fakeedit"]));
+    let more = set(&["fakeedit", "fakenotes"]);
+    for apps in [Some(&more), None] {
+        let why = widen_and_look(&dir, apps, now, &hidden).unwrap_err();
+        assert!(why.to_string().contains("still allows less"), "{why}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The questions of every host count together, whatever its own folder is.

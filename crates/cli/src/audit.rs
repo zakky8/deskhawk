@@ -51,7 +51,7 @@ impl Audit {
     /// unless `DESKHAWK_AUDIT_DIR` names a folder, so a test run can never
     /// write into the person's own folders.
     pub fn from_env(fake: bool) -> Self {
-        let dir = resolve_dir(std::env::var_os(DIR_VAR), crate::data_home(), fake);
+        let dir = resolve_dir(std::env::var_os(DIR_VAR), crate::app_dir(), fake);
         Self {
             dir: dir.map(crate::state::whole),
             reported: false,
@@ -114,20 +114,14 @@ impl Audit {
 }
 
 /// Where the log goes: the variable when set (`off` disables it), otherwise
-/// `audit` in the product's folder inside `data_home` (see
-/// [`crate::data_home`]), and nowhere for the fake desktop.
-pub fn resolve_dir(
-    var: Option<OsString>,
-    data_home: Option<OsString>,
-    fake: bool,
-) -> Option<PathBuf> {
+/// `audit` in the product's own folder `app_dir` (see [`crate::app_dir`]), and
+/// nowhere for the fake desktop.
+pub fn resolve_dir(var: Option<OsString>, app_dir: Option<PathBuf>, fake: bool) -> Option<PathBuf> {
     match var.filter(|v| !v.is_empty()) {
         Some(v) if v.to_string_lossy().trim().eq_ignore_ascii_case("off") => None,
         Some(v) => Some(PathBuf::from(v)),
         None if fake => None,
-        None => data_home
-            .filter(|v| !v.is_empty())
-            .map(|base| PathBuf::from(base).join(crate::APP_DIR).join("audit")),
+        None => app_dir.map(|dir| dir.join("audit")),
     }
 }
 
@@ -290,10 +284,11 @@ mod tests {
     #[test]
     fn where_the_log_goes() {
         let os = |s: &str| Some(OsString::from(s));
-        assert_eq!(resolve_dir(os("off"), os("C:\\L"), false), None);
-        assert_eq!(resolve_dir(os(" OFF "), os("C:\\L"), false), None);
+        let own = || Some(PathBuf::from("C:\\L"));
+        assert_eq!(resolve_dir(os("off"), own(), false), None);
+        assert_eq!(resolve_dir(os(" OFF "), own(), false), None);
         assert_eq!(
-            resolve_dir(os("D:\\logs"), os("C:\\L"), false),
+            resolve_dir(os("D:\\logs"), own(), false),
             Some(PathBuf::from("D:\\logs"))
         );
         assert_eq!(
@@ -301,15 +296,15 @@ mod tests {
             Some(PathBuf::from("D:\\logs"))
         );
         assert_eq!(
-            resolve_dir(None, os("C:\\L"), false),
-            Some(PathBuf::from("C:\\L").join(crate::APP_DIR).join("audit"))
+            resolve_dir(None, own(), false),
+            Some(PathBuf::from("C:\\L").join("audit"))
         );
         assert_eq!(
-            resolve_dir(os(""), os("C:\\L"), false),
-            Some(PathBuf::from("C:\\L").join(crate::APP_DIR).join("audit"))
+            resolve_dir(os(""), own(), false),
+            Some(PathBuf::from("C:\\L").join("audit"))
         );
         // The fake desktop never falls back to the person's own folder.
-        assert_eq!(resolve_dir(None, os("C:\\L"), true), None);
+        assert_eq!(resolve_dir(None, own(), true), None);
         assert_eq!(resolve_dir(None, None, false), None);
     }
 

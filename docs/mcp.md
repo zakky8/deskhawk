@@ -5,13 +5,11 @@ description: How to connect Claude Desktop, Cursor, Windsurf or Cline to DeskHaw
 
 # DeskHawk over MCP
 
-Last updated: 2026-12-23.
+Last updated: 2026-12-24.
 
 `deskhawk mcp` is an MCP server on standard input and output. It lets an app that has no shell see and use Windows desktop apps through DeskHawk. It is optional: the command line and the skill do the same work for fewer tokens.
 
-**Not in the 0.1.6 download,** which answers `this build has no MCP door`. To use it now, [build from source](install.md#any-system-with-cargo), then run `deskhawk serve --shutdown` once.
-
-**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-23, in a build from source. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. **What is not:** any real MCP app, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
+**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-24. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. **What is not:** any real MCP app, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
 
 ## Should I use MCP or the command line?
 
@@ -25,7 +23,7 @@ Last updated: 2026-12-23.
 
 At three to four bytes a token, 8,929 bytes is about 2,230 to 2,980 tokens. That is an estimate; no tokenizer was run. An app that loads the whole tool list pays it in every session, also in one that never touches the desktop. Some clients load tool definitions only when they are needed; Claude Code does so by default, and its documentation still calls command-line tools more context-efficient than MCP servers ([source](https://code.claude.com/docs/en/costs), read 2026-12-23).
 
-The sizes were measured on 2026-12-23 in a build from source and can still change. `deskhawk bench --sizes` prints them for your copy. What a reply costs is in the [benchmarks](benchmarks.md#what-mcp-adds).
+The sizes were measured on 2026-12-23. `deskhawk bench --sizes` prints them for your copy. What a reply costs is in the [benchmarks](benchmarks.md#what-mcp-adds).
 
 ## Which tools does it offer?
 
@@ -41,11 +39,11 @@ The sizes were measured on 2026-12-23 in a build from source and can still chang
 | `clipboard` | Returns the text on the clipboard, one time, after you answer Yes in a box on your screen |
 | `status` | Reports the engine's state, the app limit, and the folders of the audit log and of the stop record. It changes nothing |
 | `limit` | Without arguments, shows the app limit. With `windows` or `apps`, sets it; with `"off": true`, removes it |
-| `stop` | Stops every action of every agent at once, with a `reason` if one is given, also while another call of the same app is running. A running `wait` then ends, normally within a second; after any other call, or while a question box this app asked for waits for you, the answer comes when that is over |
+| `stop` | Stops the engine for every agent that uses it, at once, with a `reason` if one is given, also while another call of the same app is running. A running `wait` then ends, normally within a second; after any other call, or while a question box this app asked for waits for you, the answer comes when that is over |
 
 No tool can lift a stop; that takes `deskhawk resume` in a terminal and your Yes. A first or a narrower app limit is set at once. A wider one, or `off`, opens a box on your screen, and nothing changes unless you answer Yes. One request can name at most 32 apps and add at most ten to a limit, fewer when their names are so long that the box could not show them all on a small screen. While that box is open, no step that acts runs, for any agent. While the engine is stopped, no box opens and the limit cannot be made wider. `look` is the one tool that sends a picture to the model; the others return text.
 
-What to know about the new ones:
+What to know about some of them:
 
 - `apps` prints one line for each program, which can be a hundred lines or more. Giving it a `text` keeps the reply short.
 - `clipboard` asks you for every single reading. No answer within 30 seconds is a No, and then the reply says nothing about what is on the clipboard. The text can be up to 100,000 characters long, and all of it goes to the model. It is written to no log.
@@ -60,11 +58,11 @@ The rules of each are in the [commands](commands.md) and the [safety model](safe
 
 It goes through the same engine host, so the same controls apply:
 
-- `Ctrl+Alt+Shift+X` stops every action, and only your Yes in the box that `deskhawk resume` shows lifts it.
+- `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it. Only your Yes in the box that `deskhawk resume` shows lifts it through DeskHawk.
 - Real input waits while you use the mouse or keyboard, and is refused after three seconds.
 - An app limit holds for every tool, whoever set it: windows outside it are refused, hidden or only counted. An agent can narrow it with the `limit` tool; only your Yes makes it wider.
 - Without an app limit an agent can open a terminal and type into it, so MCP does not keep a shell away from an app. Set `deskhawk limit` if that matters.
-- Password fields are listed without their values.
+- Fields marked as password fields are listed without their values.
 - Every step, and every change of the limit, is written to the local audit log with the name the app gives itself. That name is also what the badge on the screen shows. The app chooses it, so it is a label and not a proof. An app that gives no name, a name with "deskhawk" in it, or one of DeskHawk's own (`cli`, `bench`, `pilot`) is shown as `mcp`.
 - The server opens no network connection. What the app then sends to its model provider is up to that app.
 
@@ -74,7 +72,7 @@ Text read from the screen is marked as untrusted, but a page or document can sti
 
 If your coding app lets its agent run terminal commands, try the [skill text](install.md#any-other-agent) first: it costs fewer tokens. That is untested in these apps too.
 
-1. [Install DeskHawk](install.md) in a version that has MCP, and check it with `deskhawk status` in a new terminal.
+1. [Install DeskHawk](install.md) and check it with `deskhawk status` in a new terminal.
 2. Add the entry below to your app's settings file. If the file already has `mcpServers`, add only the `deskhawk` part inside it.
 3. Quit the app completely and start it again.
 
@@ -87,17 +85,17 @@ If the app cannot find `deskhawk`, use the full path. With the install script on
 ### Things to know
 
 - After `deskhawk resume` or `deskhawk serve --shutdown` the engine host ends, and the MCP server ends with it (exit code 3). If the app does not start it again by itself, restart the app.
-- After an update, an engine host of the version before can still be running and answers `Method not found: initialize`. Run `deskhawk serve --shutdown` once.
+- After an update from 0.1.6 or older, an engine host of the old version can still be running and answers `Method not found: initialize`. Run `deskhawk serve --shutdown` once.
 - The engine host keeps running while an app holds its MCP connection open.
 - When the `limit` tool asks you, the app can give up waiting before you answer. The box stays open, and your answer still counts. With `clipboard` nothing is read for an app that has left by then.
-- An app installed as a Windows package can have its own copy of your data folders. `deskhawk status` and the `status` tool name the real ones. So a stop or an app limit saved by an engine started inside such an app may be unknown to one started outside it, and the other way round; see "A DeskHawk started from inside a store-packaged app" in the [safety model](safety.md#what-deskhawk-does-not-protect-against).
+- A stop or an app limit is kept in your profile folder, which an engine started inside an app that is installed as a Windows package and one started outside it both see. One that 0.1.6 or older saved inside such an app may be known only there. `deskhawk status` and the `status` tool name the folders in use; see the [safety model](safety.md#what-deskhawk-does-not-protect-against).
 - Cancelling in the app does not end an `act` that has begun; the stop key or the `stop` tool does. An `act`, `limit` or `clipboard` that still waits for its turn when the app closes the connection is not run. You are not asked for an app that has left, or has cancelled its request, before the box opens.
 - At most 64 requests, of 4 MiB together, can wait behind a running call, and 16 subscriptions can be open. More are answered with an error; a stop still gets through, as long as the app reads its replies. One request can be 4 MiB long.
 - `DESKHAWK_MCP_STRUCTURED=1` adds the reply's data as JSON next to the text. It is off because it makes replies about three times as long.
 
 ### Claude Desktop
 
-Open Settings, then Developer, then **Edit Config**. The file is `%APPDATA%\Claude\claude_desktop_config.json` on Windows, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and `~/.config/Claude/claude_desktop_config.json` on Linux ([MCP documentation](https://modelcontextprotocol.io/docs/develop/connect-local-servers), read 2026-12-23).
+Open Settings, then Developer, then **Edit Config**. The file is `%APPDATA%\Claude\claude_desktop_config.json` on Windows, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS and `~/.config/Claude/claude_desktop_config.json` on Linux ([MCP documentation](https://modelcontextprotocol.io/docs/develop/connect-local-servers), read 2026-12-23). An app that is installed as a Windows package can keep its file inside its own data instead, so open it with **Edit Config**. If the app does not find `deskhawk`, give the full path, as shown above.
 
 ```json
 {

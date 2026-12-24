@@ -70,6 +70,13 @@ $r = Step act focus Notepad then type 'saved by deskhawk' then key ctrl+s
 $r = Step wait window 'Save As' --timeout 15000
 if ($r.Code -ne 0) { Bad "the Save As dialog did not open" }
 $f = Step find 'File name' --window 'Save As'
+# While Notepad opens the dialog it can leave the read of the step before
+# unanswered. The reply then says to try again, as an agent would. Each try
+# counts in the cost below.
+for ($i = 0; $i -lt 3 -and $f.Out -match '(?m)^error timeout'; $i++) {
+    Start-Sleep -Seconds 1
+    $f = Step find 'File name' --window 'Save As'
+}
 $name = Ref-Of $f.Out '(edit|combobox) "File name:?".* set'
 $b = Step find Save --window 'Save As' --role button
 $save = Ref-Of $b.Out 'button "Save"'

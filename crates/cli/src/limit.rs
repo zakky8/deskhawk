@@ -8,6 +8,11 @@
 //! around it; when both folders hold one, only what both allow is allowed. A
 //! limit file that cannot be read or understood allows nothing.
 //!
+//! On Windows a limit that a version up to 0.1.6 left in the folder it used
+//! (see [`crate::state::old_dir`]) still counts as a third record. No new
+//! limit is written there: a wider one that the person allowed is written over
+//! the record that is there, and `--off` removes it.
+//!
 //! [`Limited`] stands between the engine and every door of the host (the
 //! tools, and the engine's own door), so no option a client sends can widen
 //! what it reaches. A narrower limit needs nobody's approval. Any other
@@ -19,7 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
@@ -43,6 +48,7 @@ use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
 use crate::marks::is_mark;
 use crate::presence::{open_goes_on, unseen};
 use crate::question::{person_is_free, Answer, NotAsked, Pace};
+use crate::server::Caller;
 use crate::tools::NOTICE;
 
 /// The file in the state folder that holds the limit.
@@ -307,8 +313,48 @@ pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime)
     fs::rename(&fresh, &path)
 }
 
+/// Change the limit that an older version left in the folder `dir`, so that it
+/// allows what the person agreed to. A record that allows it already, or none,
+/// is left as it is, so nothing new is written there. The record is written
+/// over in its place: a new file next to it could be one that only this
+/// program sees.
+fn widen_old_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime) -> io::Result<()> {
+    widen_and_look(dir, apps, now, &read_limit)
+}
+
+/// `read` reads the record, before the change and again after it.
+fn widen_and_look(
+    dir: &Path,
+    apps: Option<&BTreeSet<String>>,
+    now: SystemTime,
+    read: &dyn Fn(&Path) -> Allowed,
+) -> io::Result<()> {
+    let wanted = apps.map_or(Allowed::Every, |apps| Allowed::Apps(apps.clone()));
+    let enough = || wanted.clone().and(read(dir)) == wanted;
+    if enough() {
+        return Ok(());
+    }
+    match apps {
+        None => write_limit(dir, None, now)?,
+        Some(apps) => {
+            let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(dir.join(LIMIT_FILE))?;
+            file.write_all(format!("{line}\n").as_bytes())?;
+        }
+    }
+    if enough() {
+        Ok(())
+    } else {
+        Err(io::Error::other("it still allows less after the change"))
+    }
+}
+
 /// The limit of one engine host: its own state folder and, for a host with
-/// a real engine, the default one. The records are read again at most four
+/// a real engine, the default one, and what an older version left in the
+/// `old` one, which is only read and widened. The records are read again at most four
 /// times a second, so a narrower limit set elsewhere soon holds here too.
 ///
 /// The store holds the limit the host last accepted: the one on record when
@@ -322,6 +368,8 @@ pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime)
 pub struct LimitStore {
     own: Option<PathBuf>,
     default: Option<PathBuf>,
+    /// Not one of the two above.
+    old: Option<PathBuf>,
     current: Mutex<Current>,
     /// Where a record written back is logged.
     audit: OnceLock<Arc<Mutex<Audit>>>,
@@ -354,10 +402,11 @@ fn wider_than(found: &Allowed, held: &Allowed) -> bool {
 impl LimitStore {
     pub fn new(own: Option<PathBuf>, default: Option<PathBuf>) -> Self {
         let default = default.filter(|d| own.as_ref() != Some(d));
-        let mut store = Self {
+        let store = Self {
             pace: Pace::new(default.clone().or_else(|| own.clone())),
             own,
             default,
+            old: None,
             current: Mutex::new(Current {
                 allowed: Allowed::Every,
                 at: Instant::now(),
@@ -367,11 +416,29 @@ impl LimitStore {
             audit: OnceLock::new(),
             gate: RwLock::new(()),
         };
-        let found = store.read();
-        let current = store.current.get_mut().unwrap_or_else(|p| p.into_inner());
+        store.started()
+    }
+
+    /// Obey the limit in this folder of an older version too.
+    pub fn with_old(mut self, old: Option<PathBuf>) -> Self {
+        self.old = old;
+        self.started()
+    }
+
+    /// Hold what is on record, as a host does when it starts.
+    fn started(mut self) -> Self {
+        let found = self.read();
+        let current = self.current.get_mut().unwrap_or_else(|p| p.into_inner());
         current.held = found.clone();
         current.allowed = found;
-        store
+        self
+    }
+
+    /// The old folder, while a limit is on record there.
+    pub fn old_record(&self) -> Option<&Path> {
+        self.old
+            .as_deref()
+            .filter(|dir| read_limit(dir).is_limited())
     }
 
     /// Log every record written back to this audit log.
@@ -379,6 +446,7 @@ impl LimitStore {
         let _ = self.audit.set(audit);
     }
 
+    /// The folders that the limit is written to.
     fn folders(&self) -> impl Iterator<Item = &PathBuf> {
         self.own.iter().chain(self.default.iter())
     }
@@ -386,6 +454,7 @@ impl LimitStore {
     /// What the records of every folder allow together.
     fn read(&self) -> Allowed {
         self.folders()
+            .chain(&self.old)
             .map(|dir| read_limit(dir))
             .fold(Allowed::Every, Allowed::and)
     }
@@ -414,14 +483,16 @@ impl LimitStore {
     }
 
     /// Read the records under the lock: narrow the held limit to what they
-    /// allow, write the held limit back to each record that allows more, and
-    /// return what is allowed now and the line to log, if any.
+    /// allow, write the held limit back to each record that allows more (never
+    /// to the old folder), and return what is allowed now and the line to log,
+    /// if any.
     fn follow(&self, current: &mut Current) -> (Allowed, Option<Value>) {
         let found: Vec<(&PathBuf, Allowed)> =
             self.folders().map(|dir| (dir, read_limit(dir))).collect();
         let all = found
             .iter()
             .map(|(_, a)| a.clone())
+            .chain(self.old.iter().map(|dir| read_limit(dir)))
             .fold(Allowed::Every, Allowed::and);
         let allowed = current.held.clone().and(all);
         if !matches!(allowed, Allowed::Unreadable(_)) {
@@ -491,7 +562,9 @@ impl LimitStore {
     }
 
     /// Record a new limit, or none, in every folder, hold it, and read it
-    /// back. Both folders are tried; the first error is returned. This is
+    /// back. When a limit that an older version left allows less and cannot be
+    /// changed, no other is: it would go on to hold. Of the other two folders
+    /// both are tried; the first error is returned. This is
     /// the one way the limit held becomes wider: [`answer`] calls it after
     /// the person's Yes.
     pub fn save(&self, apps: Option<&BTreeSet<String>>) -> std::result::Result<Allowed, String> {
@@ -506,6 +579,14 @@ impl LimitStore {
             // Held across the writes, so no read in between finds the old
             // records and narrows the new limit back.
             let mut current = locked(&self.current);
+            if let Some(old) = &self.old {
+                widen_old_limit(old, apps, now).map_err(|e| {
+                    format!(
+                        "the limit was not widened: the one that an older version left in {} still holds and cannot be changed: {e}",
+                        old.display()
+                    )
+                })?;
+            }
             current.held = match apps {
                 Some(apps) => Allowed::Apps(apps.clone()),
                 None => Allowed::Every,
@@ -909,13 +990,14 @@ pub fn answer(
     audit: Option<&Mutex<Audit>>,
 ) -> Value {
     let waits = Waits::default();
-    answer_unless_gone(store, desktop, params, ask, &waits, audit, &|| false)
+    answer_unless_gone(store, desktop, params, ask, &waits, audit, Caller::STAYS)
 }
 
-/// [`answer`] for a caller that can leave: `gone` is asked before a question
+/// [`answer`] for a caller that can leave: `caller` is asked before a question
 /// is put, and once more when it has waited for the steps that were running.
 /// When it says yes the person is not asked, no question is logged or counted,
-/// nothing changes, and the answer is `null`. `waits` says how long the
+/// nothing changes, and the answer is `null`. Once the person has answered it is
+/// asked for the log only, because the answer counts in any case. `waits` says how long the
 /// question waits for the person to pause and for the steps to end.
 pub fn answer_unless_gone(
     store: &LimitStore,
@@ -924,7 +1006,7 @@ pub fn answer_unless_gone(
     ask: &dyn Fn(&str, &str) -> Answer,
     waits: &Waits,
     audit: Option<&Mutex<Audit>>,
-    gone: &dyn Fn() -> bool,
+    caller: Caller<'_>,
 ) -> Value {
     let off = match params.get("off") {
         None | Some(Value::Null) => false,
@@ -1032,7 +1114,7 @@ pub fn answer_unless_gone(
     }
     let asked = matches!(verdict, Verdict::Wider { .. });
     if let Verdict::Wider { added } = &verdict {
-        if gone() {
+        if (caller.gone)() {
             return Value::Null;
         }
         if let Err(e) = may_open(desktop, waits.person) {
@@ -1053,7 +1135,7 @@ pub fn answer_unless_gone(
             };
             // The steps may have taken a while. The pace counts a question
             // from here on, so one that is not put is not counted.
-            if gone() {
+            if (caller.gone)() {
                 return Value::Null;
             }
             if let Err(e) = may_open(desktop, Duration::ZERO) {
@@ -1081,7 +1163,7 @@ pub fn answer_unless_gone(
         };
         line["answer"] = json!(if yes { "yes" } else { "no" });
         // The answer is the person's own, so it counts all the same.
-        line["caller_left"] = json!(gone());
+        line["caller_left"] = json!((caller.left)());
         // The stop key works while the box is open.
         let stopped = yes && desktop.status().state == RunState::Stopped;
         if stopped {
@@ -1123,7 +1205,7 @@ pub fn answer_unless_gone(
     data.insert("limit".into(), now.json());
     data.insert("changed".into(), json!(true));
     data.insert("asked".into(), json!(asked));
-    if apps.is_none() {
+    if !now.is_limited() {
         return reply(
             "no limit: every app can be seen and used again".into(),
             data,

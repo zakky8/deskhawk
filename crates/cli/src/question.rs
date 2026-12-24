@@ -390,13 +390,25 @@ impl Asked {
         self.opened == other.opened && self.title == other.title
     }
 
-    /// Does it still count at this time?
+    /// Does it still count at this time? An open box does for as long as its
+    /// program holds the lock.
     fn counts(&self, now: u64) -> bool {
-        if self.open {
-            return self.ours || self.opened <= now;
+        self.open || self.closed.saturating_add(MINUTE_MS) > now
+    }
+
+    /// The clock was set back after the answer when its time is one to come.
+    /// The answer still counts, from now on: it is not lost, and it holds
+    /// nothing back for longer than any other. `opened` stays, because other
+    /// programs know the question by it.
+    fn put_right(&mut self, now: u64) {
+        if !self.open {
+            self.closed = self.closed.min(now);
         }
-        // A time to come is from a clock that was set back since.
-        self.opened <= now && self.closed <= now && self.closed.saturating_add(MINUTE_MS) > now
+    }
+
+    /// When it was put, for the bound per minute. Never later than its end.
+    fn put_at(&self) -> u64 {
+        self.opened.min(self.closed)
     }
 }
 
@@ -425,7 +437,7 @@ fn may_ask(asked: &[Asked], title: &str, now: u64) -> Result<(), String> {
     }
     let mut ends: Vec<u64> = asked
         .iter()
-        .map(|a| a.opened.saturating_add(MINUTE_MS))
+        .map(|a| a.put_at().saturating_add(MINUTE_MS))
         .filter(|end| *end > now)
         .collect();
     ends.sort_unstable_by(|a, b| b.cmp(a));
@@ -539,6 +551,10 @@ impl Pace {
                         let ended = known.open && !other.open;
                         if !known.ours && (ended || other.closed > known.closed) {
                             *known = other;
+                        } else if !known.open && !other.open && known.closed > now {
+                            // The clock was set back, and another program has
+                            // seen it: the pause began then, not now.
+                            known.closed = known.closed.min(other.closed);
                         }
                     }
                     None => asked.push(other),
@@ -551,6 +567,7 @@ impl Pace {
                 a.open = false;
             }
         }
+        asked.iter_mut().for_each(|a| a.put_right(now));
         asked.retain(|a| a.counts(now));
         let result = change(&mut asked, now);
         if let Some(file) = &mut shared {

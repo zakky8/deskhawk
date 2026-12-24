@@ -7,15 +7,15 @@ description: What DeskHawk sends over the network, what it keeps on your PC and 
 
 **The `deskhawk` program sends nothing over the internet.** It has no telemetry, no update check and no account. It keeps a log of agents' steps on your own PC, which you can turn off or delete. Two things around it do send data: the AI agent you run it with, and the optional voice pilot.
 
-Last updated: 2026-12-23. The statements about the programs were checked in the source code on that day.
+Last updated: 2026-12-24. The statements about the programs were checked in the source code on that day.
 
 ## What your AI agent receives
 
-DeskHawk prints what it reads from your windows to the agent that ran the command: window titles, the names and values of controls, and text on screen. The agent can then send it to its AI provider, under that provider's terms. DeskHawk has no part in that and cannot take it back. An app connected through [MCP](mcp.md) (not in the 0.1.6 download) gets the same text, and a picture when it uses `look` without asking for none.
+DeskHawk prints what it reads from your windows to the agent that ran the command: window titles, the names and values of controls, and text on screen. The agent can then send it to its AI provider, under that provider's terms. DeskHawk has no part in that and cannot take it back. An app connected through [MCP](mcp.md) gets the same text, and a picture when it uses `look` without asking for none.
 
 - Values of password fields are never read. A field that does not tell the system it is a password field is read like any other.
-- `deskhawk clipboard` (not in the 0.1.6 download) gives the agent the text on your clipboard, each time only after your Yes in a box on the PC. `key ctrl+v` puts that text into a field without a question, where the agent can read it.
-- `deskhawk apps` (not in the 0.1.6 download) gives the agent the list of the programs installed on your PC. Under an app limit it lists only those inside it.
+- `deskhawk clipboard` gives the agent the text on your clipboard, each time only after your Yes in a box on the PC. `key ctrl+v` puts that text into a field without a question, where the agent can read it.
+- `deskhawk apps` gives the agent the list of the programs installed on your PC. Under an app limit it lists only those inside it.
 - [`deskhawk limit`](commands.md#limit) keeps agents to the apps you name. The [safety page](safety.md#the-app-limit) says what that does not cover.
 
 ## What the `deskhawk` program sends
@@ -35,24 +35,24 @@ Its records are in one folder of your user account:
 
 | System | Folder |
 |---|---|
-| Windows | `%LOCALAPPDATA%\DeskHawk` |
+| Windows | `%USERPROFILE%\.deskhawk` |
 | macOS | `~/Library/Application Support/DeskHawk` |
 | Linux | `$XDG_STATE_HOME/deskhawk`, or `~/.local/state/deskhawk` |
 
-**On Windows the folder can be in a second place.** When the engine was started from an app that is installed as a Windows package, such as the Claude desktop app, the folder is inside that app's own data: `%LOCALAPPDATA%\Packages\<the app's package folder>\LocalCache\Local\DeskHawk`. For the Claude desktop app the name of the package folder starts with `AnthropicPBC.Claude_`. This was seen on 2026-12-23 on one Windows 11 PC, where a terminal outside the app saw no `%LOCALAPPDATA%\DeskHawk` at all. Microsoft [describes](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes) the cause (read 2026-12-23): Windows can put new files that a packaged app makes in `AppData` in a private place for that app. If you have used DeskHawk both ways, look in both places. The reply of `status` holds these paths, and with them your Windows account name; an agent that calls it passes them to its model provider.
+**On Windows there can be an older folder.** Up to 0.1.6 the folder was `%LOCALAPPDATA%\DeskHawk`. DeskHawk still obeys a stop or an app limit in it and writes no new record there. Its old audit files stay until you delete them. When 0.1.6 or older was started from an app that is installed as a Windows package, such as the Claude desktop app, the old folder can be inside that app's own data: `%LOCALAPPDATA%\Packages\<the app's package folder>\LocalCache\Local\DeskHawk`. For the Claude desktop app the name of the package folder starts with `AnthropicPBC.Claude_`. This was seen on 2026-12-23 on one Windows 11 PC, where a terminal outside the app saw no `%LOCALAPPDATA%\DeskHawk` at all. Microsoft [describes](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes) the cause (read 2026-12-23): Windows can put new files that a packaged app makes in `AppData` in a private place for that app. That is why the folder moved. If you used an older version both ways, look in both places. The reply of `status` holds these paths, and with them your Windows account name; an agent that calls it passes them to its model provider.
 
 `DESKHAWK_STATE_DIR` and `DESKHAWK_AUDIT_DIR` can name other folders. An app limit, and a stop made with the stop key, are then still written to the folder above as well. On macOS and Linux the engine also has a socket and an empty lock file in the runtime or temporary folder.
 
 | File | What is in it |
 |---|---|
-| `audit/YYYY-MM-DD.jsonl` | The audit log, one file a day: every step an agent ran or was refused, every start of the engine (not in the 0.1.6 download), every change of the app limit, or question about one, with the names of the apps, and every question about reading the clipboard (not in the 0.1.6 download), with your answer, whether the text was read, and the name of the caller, and without the text |
+| `audit/YYYY-MM-DD.jsonl` | The audit log, one file a day: every step an agent ran or was refused, every start of the engine, every change of the app limit, or question about one, with the names of the apps, and every question about reading the clipboard, with your answer, whether the text was read, and the name of the caller, and without the text |
 | `stopped` | Only while DeskHawk is stopped: the time and the reason |
 | `limit` | Only while an app limit is set: the time and the names of the allowed apps |
-| `questions` | Not in the 0.1.6 download. The last questions put to you in a box: the title of the box, when it opened and closed, whether it is open, and whether you said Yes. No app name and no text of the clipboard. Entries older than about a minute go when the next question is looked at |
-| `questions.open` | Not in the 0.1.6 download. Always empty: a program that shows you a box holds it open meanwhile |
+| `questions` | The last questions put to you in a box: the title of the box, when it opened and closed, whether it is open, and whether you said Yes. No app name and no text of the clipboard. Entries older than about a minute go when the next question is looked at |
+| `questions.open` | Always empty: a program that shows you a box holds it open meanwhile |
 | `pilot-consent.json` | Only if you agreed to a voice pilot session: the providers, microphone or typing, and the time |
 
-**The audit log can hold text that an agent typed.** A line about a step has the time, the name the caller gave itself (not in the 0.1.6 download), the step, its effect, how it was done, an error code and the duration. A line about the app limit has the caller's name too (not in the 0.1.6 download). While a limit is set, a limit request refused because of its windows is logged with the first ten window titles or ids it asked for, each cut to 60 characters (that line is not in the 0.1.6 download). The step is written as the agent gave it, with each text cut to 60 characters. That includes text it typed into a field, a window title it named, and a file or web address it opened. For a password field, and where DeskHawk cannot tell whether a field is one, only the length of the typed text is written. Of the text of a `paste` (not in the 0.1.6 download) only the length is ever written. A field that does not tell the system it is a password field is logged like any other.
+**The audit log can hold text that an agent typed.** A line about a step has the time, the name the caller gave itself, the step, its effect, how it was done, an error code and the duration. A line about the app limit has the caller's name too. While a limit is set, a limit request refused because of its windows is logged with the first ten window titles or ids it asked for, each cut to 60 characters. The step is written as the agent gave it, with each text cut to 60 characters. That includes text it typed into a field, a window title it named, and a file or web address it opened. For a password field, and where DeskHawk cannot tell whether a field is one, only the length of the typed text is written. Of the text of a `paste` only the length is ever written. A field that does not tell the system it is a password field is logged like any other.
 
 The log does not hold the replies: no list of controls, no picture and no text that DeskHawk read from a window or from the clipboard.
 
@@ -60,7 +60,7 @@ The log does not hold the replies: no list of controls, no picture and no text t
 
 **How to turn the log off.** Set `DESKHAWK_AUDIT_DIR` to `off` before the engine starts.
 
-**How to delete everything.** Look up the folders with `deskhawk status`, which names the state folder and the audit log where they really are (the 0.1.6 download names the audit log only). Run `deskhawk serve --shutdown`, then delete the folder. If the engine was ever started from an app installed as a Windows package, such as the Claude desktop app, delete the `DeskHawk` folder inside that app's data too (see [above](#what-it-keeps-on-your-pc)). This also removes a stop or an app limit that is set. Removing the programs does not remove the folder.
+**How to delete everything.** Look up the folders with `deskhawk status`, which names the state folder and the audit log where they really are. Run `deskhawk serve --shutdown`, then delete the folder. If you used 0.1.6 or older on Windows, delete `%LOCALAPPDATA%\DeskHawk` too, and the `DeskHawk` folder inside the data of an app installed as a Windows package if the engine was ever started from one (see [above](#what-it-keeps-on-your-pc)). This also removes a stop or an app limit that is set. Removing the programs does not remove the folder. How to remove the programs too: [uninstall](install.md#uninstall).
 
 Some files are written elsewhere, and only when a command asks for it: `deskhawk look --out FILE.png` saves a picture, and `deskhawk skill --install` or `--dir` writes the skill file for your agent. With `--prefer` it also adds a marked block to the agent's instruction file.
 

@@ -28,7 +28,7 @@ speaking, paused or stopped, and the pointer moves to each control just
 before a step acts on it, when the pilot knows where that control is. They
 are left out of screen captures. `--no-overlay` turns them off.
 
-**With an engine host that shows its own pointer.** Not in the 0.1.6 download.
+**With an engine host that shows its own pointer.**
 
 When the engine host already shows a pointer of its own (`presence: on` or
 `record` in `deskhawk status`, see [presence](presence.md)), the pilot draws

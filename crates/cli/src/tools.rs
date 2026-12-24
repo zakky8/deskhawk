@@ -31,7 +31,7 @@ use crate::limit::MAX_APPS;
 use crate::limit::{Allowed, Limited, QuietSoFar};
 use crate::presence::{client_now, Report};
 #[cfg(feature = "mcp")]
-use crate::server::{Gone, HostLink};
+use crate::server::{Caller, Gone, HostLink};
 use crate::state::real_path;
 use crate::steps::{self, ArgError};
 
@@ -865,6 +865,9 @@ pub struct Session {
     /// Has the caller of the call in progress left, or cancelled it?
     #[cfg(feature = "mcp")]
     gone: Gone,
+    /// The same for the log alone: see [`Caller`].
+    #[cfg(feature = "mcp")]
+    left: Gone,
     /// Taken just before the engine started; engine time is measured from
     /// about here.
     epoch: Instant,
@@ -910,6 +913,8 @@ impl Session {
             from_mcp: false,
             #[cfg(feature = "mcp")]
             gone: Arc::new(|| false),
+            #[cfg(feature = "mcp")]
+            left: Arc::new(|| false),
             epoch,
             cursor: None,
             last_call_ms: 0,
@@ -949,10 +954,12 @@ impl Session {
         self.from_mcp = from_mcp;
     }
 
-    /// Ask `gone` whether the caller of the next call is still there.
+    /// Ask these whether the caller of the next call is still there: see
+    /// [`Caller`].
     #[cfg(feature = "mcp")]
-    pub fn set_gone(&mut self, gone: Gone) {
+    pub fn set_gone(&mut self, gone: Gone, left: Gone) {
         self.gone = gone;
+        self.left = left;
     }
 
     /// The engine this session acts on.
@@ -1666,8 +1673,12 @@ impl Session {
     #[cfg(feature = "mcp")]
     fn limit(&self, a: &Map<String, Value>) -> Result<ToolReply, ArgError> {
         let request = limit_request(a)?;
+        let caller = Caller {
+            gone: &*self.gone,
+            left: &*self.left,
+        };
         let answer = match (&self.host, &self.limited) {
-            (Some(host), _) => host.limit(&request, &*self.gone),
+            (Some(host), _) => host.limit(&request, caller),
             (None, Some(limited)) => limited.answer_alone(&request, &self.audit),
             (None, None) => crate::limit::not_kept(),
         };

@@ -32,6 +32,12 @@ fn refs_of_level(window: u64, level: usize) -> u64 {
     ((level as u64 + 1) << 32) | (window & u64::from(u32::MAX))
 }
 
+/// A list of the windows that took longer than this may have waited for an app.
+/// A menu that was seen open before that is looked at again.
+const LISTED_AT_ONCE: Duration = Duration::from_millis(100);
+/// So often is a menu looked at before one Escape.
+const LOOKS: usize = 3;
+
 /// A step's hold on its window. Until it ends every look at the window is
 /// one at this live element: once it is out of the Dock, another window of
 /// the app can be like it in all that a list tells. And what is in the window
@@ -286,13 +292,29 @@ impl Menus for Bar<'_> {
         // to the window itself: so the menu is looked at after that.
         let front = self.engine.foreground();
         self.told(self.in_front())?;
-        if !self.shows(opened)? {
-            return Ok(());
-        }
         let escape = keycodes::parse_chord("escape")?;
-        self.engine
-            .still_in_front(front)
-            .map_err(Stop::into_error)?;
+        // Another window can come to the front during that look, so the
+        // windows are listed after it. Where that takes long the menu can
+        // have closed by then, and both are asked again.
+        let mut looks = 0;
+        loop {
+            if !self.shows(opened)? {
+                return Ok(());
+            }
+            let seen = Instant::now();
+            self.engine
+                .still_in_front(front)
+                .map_err(Stop::into_error)?;
+            if seen.elapsed() <= LISTED_AT_ONCE {
+                break;
+            }
+            looks += 1;
+            if looks == LOOKS {
+                return Err(Error::timeout(
+                    "the windows could not be listed fast enough, so no key was sent",
+                ));
+            }
+        }
         self.still_allowed()?;
         self.clear()?;
         self.engine.sys.send(&plan::chord_plan(&escape))

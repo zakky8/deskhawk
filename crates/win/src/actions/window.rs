@@ -70,9 +70,9 @@ impl Stop {
     }
 }
 
-/// The window as it is now, with its thread, when it is the one that belonged
-/// to this process and thread before. Once a window is closed, the system can
-/// give its handle to a new one, also of another app.
+/// The window as it is now, when it is the one that belonged to this process
+/// and thread before. Once a window is closed, the system can give its handle
+/// to a new one, also of another app.
 fn still_the_same(was: (u32, u32), now: Option<(u32, WindowInfo)>) -> Result<WindowInfo> {
     match now {
         Some((thread, now)) if (now.pid, thread) == was => Ok(now),

@@ -70,6 +70,10 @@ pub(crate) struct Desk {
     late: bool,
     /// How long the app takes for each of these requests.
     takes: Duration,
+    /// How long it takes to list the windows.
+    pub lists_take: Duration,
+    /// So often the app was asked which of its windows has the keys.
+    keys_asked: usize,
     /// Happens once, at that moment.
     meanwhile: Option<(When, Meanwhile)>,
     /// What the app then waits for before it answers.
@@ -155,6 +159,8 @@ impl Default for Desk {
             deaf: false,
             late: false,
             takes: Duration::ZERO,
+            lists_take: Duration::ZERO,
+            keys_asked: 0,
             meanwhile: None,
             waits: None,
             untold: None,
@@ -357,6 +363,7 @@ impl FakeSys {
     pub(super) fn moment(&self, when: When) {
         let mut s = self.lock();
         let Some(guard) = s.guard.clone() else { return };
+        s.desk.keys_asked += usize::from(when == When::Keys);
         if let Some((_, happens)) = s.desk.meanwhile.take_if(|(at, _)| *at == when) {
             happens(&guard, &mut s);
         }
@@ -1960,7 +1967,13 @@ fn no_escape_goes_astray(n: usize, when: Option<When>, happens: fn(&mut FakeStat
 fn escape_goes_to_an_open_menu_and_nowhere_else() {
     let closes: fn(&mut FakeState) = |s| s.desk.open.clear();
     let overtakes: fn(&mut FakeState) = |s| s.overtake();
+    // An app that is asked for its windows for the list takes its time.
+    let closes_slowly: fn(&mut FakeState) = |s| {
+        std::thread::sleep(Duration::from_millis(150));
+        s.desk.open.clear();
+    };
     for (when, happens) in [
+        (Some(When::Listing), closes_slowly),
         (Some(When::Keys), closes),
         (Some(When::Keys), overtakes),
         (Some(When::Shown), overtakes),
@@ -1977,6 +1990,58 @@ fn escape_goes_to_an_open_menu_and_nowhere_else() {
         });
         assert!((2..MOST).contains(&came), "{when:?}: {came}");
     }
+}
+
+/// One slow list of the windows is no reason to leave the menu open. When
+/// every list is slow no key goes out, as the look at the menu is old by then.
+/// Each try to close the menu asks once where the keys go, so with one slow
+/// list there is no more than the one try.
+#[test]
+fn escape_goes_out_after_a_list_that_was_made_at_once() {
+    const SLOW: Duration = Duration::from_millis(150);
+    let step = |sys: &Arc<FakeSys>, limit: &dyn Bounds| {
+        sys.lock().desk.cancels = false;
+        // Nobody but the step looks at the windows.
+        let cfg = MacConfig {
+            window_poll_ms: 60_000,
+            ..config()
+        };
+        let d = MacDesktop::with_sys(cfg, sys.clone()).unwrap();
+        d.act_within(&menu(&["File", "Print"]), limit).unwrap()
+    };
+    let once = |n: usize| {
+        let sys = placed();
+        let sleeps: Meanwhile = Box::new(|_, _| std::thread::sleep(SLOW));
+        sys.lock().desk.meanwhile = at(n, When::Listing, sleeps);
+        let r = step(&sys, &Anywhere);
+        let s = sys.lock();
+        assert_eq!((s.sends, s.desk.open.len()), (1, 0), "list {n}: {r:?}");
+        (s.desk.keys_asked, s.desk.meanwhile.is_none())
+    };
+    const MOST: usize = 32;
+    let (tries, came) = once(MOST);
+    assert!(tries > 0 && !came, "every list has its turn below");
+    std::thread::scope(|scope| {
+        for n in 1..MOST {
+            scope.spawn(move || assert_eq!(once(n).0, tries, "list {n}"));
+        }
+    });
+
+    let sys = placed();
+    let limit = Lists(|| {
+        let mut s = sys.lock();
+        if !s.desk.open.is_empty() {
+            s.desk.lists_take = SLOW;
+        }
+    });
+    let r = step(&sys, &limit);
+    let s = sys.lock();
+    assert_eq!((s.sends, s.desk.open.len()), (0, 1), "{r:?}");
+    assert!(
+        r.detail
+            .ends_with("; what was opened could not be closed again"),
+        "{r:?}"
+    );
 }
 
 #[test]

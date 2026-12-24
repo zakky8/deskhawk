@@ -26,6 +26,8 @@ mod cli;
 #[cfg(any(windows, unix))]
 mod client;
 mod clipboard;
+#[cfg(any(windows, unix))]
+mod demo;
 mod fake;
 mod format;
 #[cfg(any(windows, unix))]
@@ -112,6 +114,10 @@ Usage:
   deskhawk clipboard
       Print the text on the clipboard, one time, after the person at the PC
       answers Yes in a box. The box closes after 30 seconds; that is a No.
+  deskhawk demo
+      See it work without an agent: opens Windows Calculator, works out 12 * 12
+      with real key presses, reads the result, and prints the command for each
+      step. It closes nothing. Windows only.
   deskhawk serve [--idle-exit-s N] [--presence on|off|record]
                  [--pace fast|follow|slow] [--shutdown]
       Run the engine host. The other commands start it when it is not running.
@@ -187,8 +193,9 @@ const HELP_MCP: &str = "";
 const NO_MCP: &str =
     "this build has no MCP door; agents use the deskhawk commands, see `deskhawk skill`";
 
-/// The name of the product's own folder.
-pub(crate) const APP_DIR: &str = if cfg!(any(windows, target_os = "macos")) {
+/// The name of the product's own folder on macOS and Linux. For Windows see
+/// [`windows_dirs`].
+const APP_DIR: &str = if cfg!(target_os = "macos") {
     "DeskHawk"
 } else {
     "deskhawk"
@@ -196,18 +203,69 @@ pub(crate) const APP_DIR: &str = if cfg!(any(windows, target_os = "macos")) {
 
 /// The default state folder, as the help text shows it.
 const STATE_DIR_SHOWN: &str = if cfg!(windows) {
-    "%LOCALAPPDATA%\\DeskHawk"
+    "%USERPROFILE%\\.deskhawk"
 } else if cfg!(target_os = "macos") {
     "~/Library/Application Support/DeskHawk"
 } else {
     "$XDG_STATE_HOME/deskhawk, or ~/.local/state/deskhawk"
 };
 
-/// The folder that holds the product's own folder: per user, on this machine.
-pub(crate) fn data_home() -> Option<OsString> {
+/// The product's own folder: per user, on this machine. It is the default
+/// state folder, and the audit log is in it.
+pub(crate) fn app_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        return std::env::var_os("LOCALAPPDATA");
+        return windows_dirs(
+            std::env::var_os("USERPROFILE"),
+            std::env::var_os("LOCALAPPDATA"),
+        )
+        .0;
     }
+    data_home()
+        .filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).join(APP_DIR))
+}
+
+/// The folder that versions up to 0.1.6 used on Windows, when it is not the
+/// one that [`app_dir`] gives. A stop or a limit that is on record there still
+/// holds; nothing new is written there.
+pub(crate) fn old_app_dir() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    windows_dirs(
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("LOCALAPPDATA"),
+    )
+    .1
+}
+
+/// The product's folder on Windows, and the one before it.
+///
+/// It is in the profile folder and not in `%LOCALAPPDATA%`, because a program
+/// that was started from a packaged app, such as the Claude desktop app, gets
+/// a view of its own of `%LOCALAPPDATA%`: a new file that it makes there is
+/// private to the app, and a terminal does not see it. So a stop recorded by
+/// an engine host inside the app did not reach one outside it. A new file in
+/// the profile folder is seen by all. Measured on Windows 11 on 2026-12-24.
+///
+/// Without a profile folder the old folder stays the only one.
+fn windows_dirs(
+    profile: Option<OsString>,
+    local: Option<OsString>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let folder = |base: Option<OsString>, name: &str| {
+        base.filter(|v| !v.is_empty())
+            .map(|v| PathBuf::from(v).join(name))
+    };
+    let old = folder(local, "DeskHawk");
+    match folder(profile, ".deskhawk") {
+        Some(new) => (Some(new), old),
+        None => (old, None),
+    }
+}
+
+/// The folder that holds the product's own folder on macOS and Linux.
+fn data_home() -> Option<OsString> {
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -224,8 +282,8 @@ pub(crate) fn data_home() -> Option<OsString> {
 }
 
 /// The engine's state folder, as the engine host resolves it:
-/// `DESKHAWK_STATE_DIR` when set, otherwise the product's folder in the
-/// per-user data folder. `None` when neither can be worked out.
+/// `DESKHAWK_STATE_DIR` when set, otherwise the product's own folder. `None`
+/// when neither can be worked out.
 pub fn state_dir() -> Option<PathBuf> {
     state::dir(false)
 }
@@ -752,7 +810,7 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         }
         "skill" => skill_command(rest, &mut common),
         "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
-        | "limit" | "serve" | "bench" | "pilot" | "apps" | "clipboard" | "displays" => {
+        | "limit" | "serve" | "bench" | "pilot" | "apps" | "clipboard" | "displays" | "demo" => {
             hosted(&command, rest, common)
         }
         other => Err(usage(format!(
@@ -798,6 +856,42 @@ mod tests {
         .map_err(|f| match f {
             Fail::Usage(t) | Fail::Runtime(t) | Fail::Unreachable(t) => t,
         })
+    }
+
+    #[test]
+    fn on_windows_the_folder_is_in_the_profile_and_the_old_one_is_known() {
+        let os = |s: &str| Some(OsString::from(s));
+        let new = PathBuf::from("C:/me").join(".deskhawk");
+        let old = PathBuf::from("C:/me/local").join("DeskHawk");
+        assert_eq!(
+            windows_dirs(os("C:/me"), os("C:/me/local")),
+            (Some(new.clone()), Some(old.clone()))
+        );
+        assert_eq!(windows_dirs(os("C:/me"), None), (Some(new), None));
+        // Without a profile the old folder is the one in use, so it is not
+        // also the one before it.
+        for none in [None, os("")] {
+            assert_eq!(
+                windows_dirs(none.clone(), os("C:/me/local")),
+                (Some(old.clone()), None)
+            );
+            assert_eq!(windows_dirs(none.clone(), none), (None, None));
+        }
+    }
+
+    /// Only the names are looked at; nothing in the folders is.
+    #[test]
+    fn the_help_names_the_folder_that_is_used() {
+        let shown = STATE_DIR_SHOWN.rsplit(['/', '\\']).next().unwrap();
+        let used = app_dir().unwrap();
+        assert_eq!(used.file_name().unwrap(), shown);
+        if cfg!(windows) {
+            let old = old_app_dir().unwrap();
+            assert_eq!(old.file_name().unwrap(), "DeskHawk");
+            assert_ne!(old, used);
+        } else {
+            assert_eq!(old_app_dir(), None);
+        }
     }
 
     #[test]

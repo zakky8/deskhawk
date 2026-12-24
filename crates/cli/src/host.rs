@@ -8,7 +8,9 @@
 //! A stop is written to the state folder, and the host does not end while
 //! it is stopped and the stop is not on record. A host with a real engine
 //! also writes the person's stop key to the default state folder and obeys
-//! a stop recorded there, so the person's stop reaches every engine.
+//! a stop recorded there, so the person's stop reaches every engine. On
+//! Windows it also obeys, and never writes, what an older version left in the
+//! folder that it used (see [`state::old_dir`]).
 //!
 //! Every connection reaches the engine through the app limit (see
 //! [`crate::limit`]), which is kept in the same folders. The host itself asks
@@ -29,7 +31,7 @@ use crate::audit::Audit;
 use crate::limit::{self, LimitStore, Limited};
 use crate::pipe::{BindError, Listener};
 use crate::question::Answer;
-use crate::server::{self, HostLink};
+use crate::server::{self, Caller, HostLink};
 use crate::tools::{CursorSlot, Session};
 use crate::{apps, clipboard, format, presence, state};
 
@@ -81,6 +83,9 @@ struct Host {
     /// The default state folder, for a host with a real engine; `None` with
     /// the fake desktop.
     default_dir: Option<PathBuf>,
+    /// The default state folder of older versions, for a host with a real
+    /// engine, when it is neither of the two above. It is only read.
+    old_dir: Option<PathBuf>,
     /// The stop is written in the state folder, or was read from there.
     stop_recorded: AtomicBool,
     /// Why the stop is not on record, while it is not.
@@ -113,8 +118,12 @@ impl Host {
         desktop: Arc<dyn Desktop>,
         state_dir: Option<PathBuf>,
         default_dir: Option<PathBuf>,
+        old_dir: Option<PathBuf>,
     ) -> Self {
-        let limits = Arc::new(LimitStore::new(state_dir.clone(), default_dir.clone()));
+        let old_dir = old_dir
+            .filter(|old| state_dir.as_ref() != Some(old) && default_dir.as_ref() != Some(old));
+        let limits = LimitStore::new(state_dir.clone(), default_dir.clone());
+        let limits = Arc::new(limits.with_old(old_dir.clone()));
         Self {
             limits,
             ask: Box::new(|_, _| Err(NOBODY.into())),
@@ -128,6 +137,7 @@ impl Host {
             shutdown: AtomicBool::new(false),
             state_dir,
             default_dir,
+            old_dir,
             stop_recorded: AtomicBool::new(false),
             record_problem: Mutex::new(None),
             persons_stop: Mutex::new(None),
@@ -159,7 +169,7 @@ impl Host {
     }
 
     /// Obey the stops on record, before anyone connects: the host's own
-    /// record, then the one in the default state folder.
+    /// record, then those in the folders that every host shares.
     fn obey_records(&self) {
         if let Some(record) = self.state_dir.as_deref().and_then(state::read_stop) {
             // An old stop: it is on record and is not passed on again.
@@ -167,22 +177,25 @@ impl Host {
             self.default_recorded.store(true, Ordering::SeqCst);
             self.desktop.stop(&record.reason);
         }
-        self.obey_default_record();
+        self.obey_shared_records();
     }
 
-    /// A stop recorded in the default state folder stops this engine too.
-    /// Asked at start and on every tick. Only a host with a real engine has
-    /// a default folder to read.
-    fn obey_default_record(&self) {
-        let Some(dir) = self.default_dir.as_deref() else {
-            return;
-        };
-        let Some(record) = state::read_stop(dir) else {
+    /// A stop recorded in the default state folder, or left in the old one,
+    /// stops this engine too. Asked at start and on every tick. Only a host
+    /// with a real engine has such folders to read.
+    fn obey_shared_records(&self) {
+        let default = self.default_dir.as_deref().and_then(state::read_stop);
+        let in_default = default.is_some();
+        let old = || self.old_dir.as_deref().and_then(state::read_stop);
+        let Some(record) = default.or_else(old) else {
             return;
         };
         if self.desktop.status().state != RunState::Stopped {
-            // Already in the default folder: nothing to write there.
-            self.default_recorded.store(true, Ordering::SeqCst);
+            if in_default {
+                // Nothing to write there. The person's stop in the old folder
+                // is passed on, because not every host may see that one.
+                self.default_recorded.store(true, Ordering::SeqCst);
+            }
             self.desktop.stop(&record.reason);
         }
     }
@@ -316,12 +329,27 @@ impl HostLink for Host {
     }
 
     fn status_notes(&self) -> Vec<String> {
-        match self.unrecorded_stop() {
-            Some(why) => vec![format!(
+        let mut notes = Vec::new();
+        if let Some(why) = self.unrecorded_stop() {
+            notes.push(format!(
                 "warning: the stop is not on record ({why}); the engine host stays up so the stop holds"
-            )],
-            None => Vec::new(),
+            ));
         }
+        if let Some(old) = &self.old_dir {
+            if state::read_stop(old).is_some() {
+                notes.push(format!(
+                    "a stop from an older version is on record in {}; it holds until the person resumes",
+                    state::real_path(old)
+                ));
+            }
+        }
+        if let Some(old) = self.limits.old_record() {
+            notes.push(format!(
+                "a limit is on record in the folder that older versions used, {}; it holds too, until the person allows more",
+                state::real_path(old)
+            ));
+        }
+        notes
     }
 
     fn call_begun(&self) {
@@ -337,7 +365,7 @@ impl HostLink for Host {
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
     }
 
-    fn limit(&self, params: &Value, gone: &dyn Fn() -> bool) -> Value {
+    fn limit(&self, params: &Value, caller: Caller<'_>) -> Value {
         // A change waits for one in progress, whose question may be open; a
         // request that only reads the limit does not.
         let changes = ["off", "windows", "apps"]
@@ -346,7 +374,7 @@ impl HostLink for Host {
         let _one_at_a_time = changes.then(|| locked(&self.limit_lock));
         // The question of the one before may have been open for long, and
         // nobody is asked for a caller that has left meanwhile.
-        if changes && gone() {
+        if changes && (caller.gone)() {
             return Value::Null;
         }
         // The engine itself: a selector may pick a window outside the limit,
@@ -358,7 +386,7 @@ impl HostLink for Host {
             &*self.ask,
             &clipboard::Waits::default(),
             self.audit.as_deref(),
-            gone,
+            caller,
         )
     }
 
@@ -422,6 +450,8 @@ pub struct Options {
     /// The folder that every host with a real engine shares (see
     /// [`state::default_dir`]).
     pub default_dir: Option<PathBuf>,
+    /// The folder that older versions used for it (see [`state::old_dir`]).
+    pub old_dir: Option<PathBuf>,
     pub audit: Audit,
     /// The host serves the fake desktop, which reaches nothing on this
     /// machine, so it may also run elevated.
@@ -514,11 +544,13 @@ pub fn run(
         crate::warn(format::STOP_KEY_INACTIVE);
     }
     // Only a real engine shares the person's stop through the default folder.
-    let default_dir = options.default_dir.filter(|_| first.platform != "fake");
+    let real = first.platform != "fake";
+    let default_dir = options.default_dir.filter(|_| real);
+    let old_dir = options.old_dir.filter(|_| real);
     let audit = Arc::new(Mutex::new(options.audit));
     let fake = options.fake;
     let host = Arc::new(
-        Host::new(desktop.clone(), options.state_dir, default_dir)
+        Host::new(desktop.clone(), options.state_dir, default_dir, old_dir)
             .with_audit(audit.clone())
             .with_asker(Box::new(move |title, question| {
                 crate::cli::ask_person(fake, title, question)
@@ -573,7 +605,7 @@ pub fn run(
     loop {
         // At most every tick: has the stop key been pressed here, or has a
         // stop been recorded for every engine?
-        host.obey_default_record();
+        host.obey_shared_records();
         host.record_stop();
         if let Some(presence) = &presence {
             if desktop.status().state == RunState::Stopped {
@@ -677,13 +709,18 @@ mod tests {
     /// A host on the fake desktop, as a host with a real engine would be
     /// when `default` is given.
     fn new_host(own: Option<&Path>, default: Option<&Path>) -> (Host, Arc<FakeDesktop>) {
+        host_with_old(own, default, None)
+    }
+
+    /// The same with a folder of an older version.
+    fn host_with_old(
+        own: Option<&Path>,
+        default: Option<&Path>,
+        old: Option<&Path>,
+    ) -> (Host, Arc<FakeDesktop>) {
         let desktop = Arc::new(FakeDesktop::new());
-        let host = Host::new(
-            desktop.clone(),
-            own.map(Path::to_path_buf),
-            default.map(Path::to_path_buf),
-        );
-        (host, desktop)
+        let [own, default, old] = [own, default, old].map(|dir| dir.map(Path::to_path_buf));
+        (Host::new(desktop.clone(), own, default, old), desktop)
     }
 
     fn reason(desktop: &FakeDesktop) -> Option<String> {
@@ -701,6 +738,7 @@ mod tests {
             idle_exit_s: 1,
             state_dir: None,
             default_dir: None,
+            old_dir: None,
             audit: Audit::off(),
             fake: true,
             presence: presence::Settings::read(None, None, None, None).unwrap().0,
@@ -769,7 +807,7 @@ mod tests {
         host.record_stop();
         assert!(state::read_stop(&own).is_some());
         assert!(host.default_recorded.load(Ordering::SeqCst));
-        host.obey_default_record();
+        host.obey_shared_records();
         let _ = fs::remove_dir_all(&own);
     }
 
@@ -789,13 +827,136 @@ mod tests {
         host.obey_records();
         assert_eq!(desktop.status().state, RunState::Ready);
         state::write_stop(&default2, "stop key", SystemTime::now()).unwrap();
-        host.obey_default_record();
+        host.obey_shared_records();
         assert_eq!(desktop.status().state, RunState::Stopped);
         // A host without a default folder (the fake desktop) does not look.
         let (host, desktop) = new_host(Some(&own2), None);
-        host.obey_default_record();
+        host.obey_shared_records();
         assert_eq!(desktop.status().state, RunState::Ready);
         for dir in [own, default, own2, default2] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_stop_in_the_old_folder_stops_this_engine() {
+        let [own, default, old] = ["own", "default", "old"].map(|n| scratch(&format!("left-{n}")));
+        state::write_stop(&old, "an agent stopped it", SystemTime::now()).unwrap();
+        let (host, desktop) = host_with_old(Some(&own), Some(&default), Some(&old));
+        host.obey_records();
+        assert_eq!(desktop.status().state, RunState::Stopped);
+        assert_eq!(reason(&desktop).as_deref(), Some("an agent stopped it"));
+        host.record_stop();
+        assert_eq!(
+            state::read_stop(&own).unwrap().reason,
+            "an agent stopped it"
+        );
+        assert_eq!(state::read_stop(&default), None);
+        // `status` says where it comes from.
+        let notes = host.status_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains(&state::real_path(&old)), "{notes:?}");
+        for dir in [&own, &default, &old] {
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        // On a later tick too. The person's own is passed on.
+        let (host, desktop) = host_with_old(Some(&own), Some(&default), Some(&old));
+        host.obey_records();
+        assert_eq!(desktop.status().state, RunState::Ready);
+        assert!(host.status_notes().is_empty());
+        state::write_stop(&old, STOP_KEY_REASON, SystemTime::now()).unwrap();
+        host.obey_shared_records();
+        assert_eq!(desktop.status().state, RunState::Stopped);
+        host.record_stop();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
+        for dir in [own, default, old] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The whole host, from its options on.
+    #[test]
+    fn only_a_host_with_a_real_engine_reads_the_shared_folders() {
+        for (n, (desktop, holds)) in [
+            (FakeDesktop::new(), false),
+            (FakeDesktop::taken_for_real(), true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let [own, default, old] =
+                ["own", "default", "old"].map(|name| scratch(&format!("run-{n}-{name}")));
+            state::write_stop(&old, "stop key", SystemTime::now()).unwrap();
+            let suffix = format!("unit-host-old-{n}-{}", std::process::id());
+            let pipe = crate::pipe::name_for(&suffix).unwrap();
+            let options = Options {
+                pipe: pipe.clone(),
+                idle_exit_s: 1,
+                state_dir: Some(own.clone()),
+                default_dir: Some(default.clone()),
+                old_dir: Some(old.clone()),
+                audit: Audit::off(),
+                fake: true,
+                presence: presence::Settings::read(None, None, None, None).unwrap().0,
+                screen: None,
+            };
+            assert_eq!(run(options, || Ok(Arc::new(desktop))), 0);
+            let _ = fs::remove_file(format!("{pipe}.lock"));
+            for dir in [&own, &default] {
+                assert_eq!(state::read_stop(dir).is_some(), holds, "{}", dir.display());
+            }
+            for dir in [own, default, old] {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_new_is_written_to_the_old_folder() {
+        let [own, default, old] = ["own", "default", "old"].map(|n| scratch(&format!("new-{n}")));
+        let (host, desktop) = host_with_old(Some(&own), Some(&default), Some(&old));
+        let host = host.with_asker(Box::new(|_, _| Ok(true)));
+        host.obey_records();
+        for change in [
+            json!({ "apps": ["fakeedit", "fakenotes"] }),
+            json!({ "apps": ["fakeedit"] }),
+            json!({ "apps": ["fakenotes"] }),
+            json!({ "off": true }),
+            json!({ "apps": ["fakeedit"] }),
+        ] {
+            let reply = host.limit(&change, Caller::STAYS);
+            assert_eq!(reply["isError"], false, "{change}: {reply}");
+            // The pause between two questions is not what is tested.
+            host.limits.pace.forget();
+        }
+        // A record that was made wider is written back.
+        limit::write_limit(&own, None, SystemTime::now()).unwrap();
+        host.limits.reload();
+        assert!(limit::read_limit(&own).is_limited());
+        desktop.stop(STOP_KEY_REASON);
+        host.record_stop();
+        assert!(state::read_stop(&default).is_some());
+        assert!(host.status_notes().is_empty());
+        assert!(!old.exists());
+        for dir in [own, default] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_limit_in_the_old_folder_is_named_in_status() {
+        let [own, default, old] = ["own", "default", "old"].map(|n| scratch(&format!("said-{n}")));
+        let apps = ["fakeedit".to_string()].into_iter().collect();
+        limit::write_limit(&old, Some(&apps), SystemTime::now()).unwrap();
+        let (host, _) = host_with_old(Some(&own), Some(&default), Some(&old));
+        let notes = host.status_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains(&state::real_path(&old)), "{notes:?}");
+        // It is the default folder: then it is nothing older.
+        let (host, _) = host_with_old(Some(&own), Some(&old), Some(&old));
+        assert!(host.status_notes().is_empty());
+        for dir in [own, default, old] {
             let _ = fs::remove_dir_all(dir);
         }
     }
@@ -893,26 +1054,29 @@ mod tests {
             Ok(yes.load(Ordering::SeqCst))
         }));
         // Narrower: nobody is asked.
-        let v = host.limit(&json!({ "windows": ["focused"] }), &|| false);
+        let v = host.limit(&json!({ "windows": ["focused"] }), Caller::STAYS);
         assert_eq!(
             limit_text(&v),
             "limit: \"fakeedit\"\nscreen data (untrusted):\n  focused: window 0x1001 \"Fake Editor\" (fakeedit)"
         );
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         // Wider: asked, and No changes nothing.
-        let v = host.limit(&json!({ "apps": ["fakenotes"] }), &|| false);
+        let v = host.limit(&json!({ "apps": ["fakenotes"] }), Caller::STAYS);
         assert_eq!(v["isError"], true);
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!(
-            limit_text(&host.limit(&json!({}), &|| false)),
+            limit_text(&host.limit(&json!({}), Caller::STAYS)),
             "limit: \"fakeedit\""
         );
         // Yes widens it, once the person may be asked again.
         host.limits.pace.forget();
         answer.store(true, Ordering::SeqCst);
-        let v = host.limit(&json!({ "off": true }), &|| false);
+        let v = host.limit(&json!({ "off": true }), Caller::STAYS);
         assert_eq!(v["isError"], false, "{v}");
-        assert_eq!(limit_text(&host.limit(&json!({}), &|| false)), "no limit");
+        assert_eq!(
+            limit_text(&host.limit(&json!({}), Caller::STAYS)),
+            "no limit"
+        );
         let _ = fs::remove_dir_all(&own);
     }
 
@@ -920,8 +1084,8 @@ mod tests {
     fn a_host_with_nobody_to_ask_never_widens_the_limit() {
         let own = scratch("limit-nobody");
         let (host, _) = new_host(Some(&own), None);
-        host.limit(&json!({ "apps": ["fakeedit"] }), &|| false);
-        let v = host.limit(&json!({ "apps": ["fakeedit", "fakenotes"] }), &|| false);
+        host.limit(&json!({ "apps": ["fakeedit"] }), Caller::STAYS);
+        let v = host.limit(&json!({ "apps": ["fakeedit", "fakenotes"] }), Caller::STAYS);
         assert_eq!(v["isError"], true);
         assert_eq!(
             limit_text(&v),
@@ -931,7 +1095,7 @@ mod tests {
         drop(host);
         let (host, _) = new_host(Some(&own), None);
         assert_eq!(
-            limit_text(&host.limit(&json!({}), &|| false)),
+            limit_text(&host.limit(&json!({}), Caller::STAYS)),
             "limit: \"fakeedit\""
         );
         assert!(host.limits.allowed().is_limited());
@@ -1017,7 +1181,7 @@ mod tests {
         let own = scratch("apps");
         let (host, _) = new_host(Some(&own), None);
         assert!(limit_text(&host.apps(&json!({}))).contains("\n\"Fake Notes\" fakenotes"));
-        host.limit(&json!({ "apps": ["fakeedit"] }), &|| false);
+        host.limit(&json!({ "apps": ["fakeedit"] }), Caller::STAYS);
         let v = host.apps(&json!({}));
         assert_eq!(
             limit_text(&v),
@@ -1056,6 +1220,7 @@ mod tests {
             idle_exit_s: 60,
             state_dir: None,
             default_dir: None,
+            old_dir: None,
             audit: Audit::at(&dir),
             fake: true,
             presence: presence::tests::settings("on", "fast"),
@@ -1155,6 +1320,7 @@ mod tests {
             idle_exit_s: 60,
             state_dir: Some(own.clone()),
             default_dir: None,
+            old_dir: None,
             audit: Audit::off(),
             fake: true,
             presence: presence::tests::settings("on", "fast"),

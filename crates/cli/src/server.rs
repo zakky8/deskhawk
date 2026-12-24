@@ -444,6 +444,26 @@ pub enum Outcome {
 /// Has the caller of a request left, or cancelled it?
 pub type Gone = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// The caller of a request, as the work for it asks about it.
+#[derive(Clone, Copy)]
+pub struct Caller<'a> {
+    /// Asked before the work goes on. Once it says yes the request is not
+    /// run, and the caller is told so.
+    pub gone: &'a dyn Fn() -> bool,
+    /// The same question for the log alone, about work that is done in any
+    /// case: the caller still gets the reply of the work.
+    pub left: &'a dyn Fn() -> bool,
+}
+
+impl Caller<'static> {
+    /// One that waits for its reply.
+    #[cfg(any(test, feature = "mcp"))]
+    pub const STAYS: Self = Self {
+        gone: &|| false,
+        left: &|| false,
+    };
+}
+
 /// What a connection on the engine host's pipe may ask of the host. An MCP
 /// conversation on stdio has no host and so has none of the extra methods.
 pub trait HostLink: Send + Sync {
@@ -471,9 +491,10 @@ pub trait HostLink: Send + Sync {
     /// `deskhawk/limit`: show, set or remove the app limit. The host asks
     /// the person itself before the limit becomes wider. The answer is
     /// shaped like a tool result. When a change has waited for another one,
-    /// or its question for running steps, `gone` is asked before it goes on;
-    /// once it says yes, nothing is done and the answer is not used.
-    fn limit(&self, _params: &Value, _gone: &dyn Fn() -> bool) -> Value {
+    /// or its question for running steps, `caller` is asked before it goes on
+    /// whether it is gone; once it is, nothing is done and the answer is not
+    /// used.
+    fn limit(&self, _params: &Value, _caller: Caller<'_>) -> Value {
         crate::limit::not_kept()
     }
     /// `deskhawk/apps`: the installed programs inside the app limit, shaped
@@ -516,8 +537,9 @@ pub struct Core {
     /// Tool results also carry `structuredContent`. Off unless asked for:
     /// it repeats the text, and a model pays for both.
     structured: bool,
-    /// Asked about the request in progress.
+    /// Asked about the request in progress: see [`Caller`].
     gone: Gone,
+    left: Gone,
 }
 
 impl Core {
@@ -542,6 +564,7 @@ impl Core {
             host,
             structured,
             gone: Arc::new(|| false),
+            left: Arc::new(|| false),
         }
     }
 
@@ -587,8 +610,12 @@ impl Core {
                 Err(why) => error(id, SHUTDOWN_REFUSED, why, None),
             }),
             "deskhawk/limit" => {
-                let gone = self.gone.clone();
-                let answer = acting_as(&self.client, || host.limit(params, &*gone));
+                let (gone, left) = (self.gone.clone(), self.left.clone());
+                let caller = Caller {
+                    gone: &*gone,
+                    left: &*left,
+                };
+                let answer = acting_as(&self.client, || host.limit(params, caller));
                 Some(result(id, answer))
             }
             "deskhawk/apps" => Some(result(id, host.apps(params))),
@@ -667,7 +694,7 @@ impl Core {
         #[cfg(feature = "mcp")]
         session.set_from_mcp(!self.said_hello);
         #[cfg(feature = "mcp")]
-        session.set_gone(self.gone.clone());
+        session.set_gone(self.gone.clone(), self.left.clone());
         let reply = acting_as(&caller, || session.call(name, arguments, &view, stop));
         match reply {
             Some(mut reply) => {
@@ -1236,10 +1263,14 @@ where
         // Asked again by a request that has to wait for its turn elsewhere.
         // It is not `stop`, which is also true while a stop waits.
         let not_run = Arc::new(AtomicBool::new(false));
+        core.left = {
+            let (shared, k) = (shared.clone(), k.clone());
+            Arc::new(move || shared.is_cancelled(&k) || shared.eof.load(Ordering::SeqCst))
+        };
         core.gone = {
-            let (shared, k, not_run) = (shared.clone(), k.clone(), not_run.clone());
+            let (left, not_run) = (core.left.clone(), not_run.clone());
             Arc::new(move || {
-                let gone = shared.is_cancelled(&k) || shared.eof.load(Ordering::SeqCst);
+                let gone = left();
                 not_run.store(gone, Ordering::SeqCst);
                 gone
             })

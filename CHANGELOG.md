@@ -6,11 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+Agents can place windows, use menu bars, paste long texts, list and open installed programs and read the clipboard after a Yes. On Windows the person at the PC sees each step on the screen. There is an optional MCP server for apps without a shell. Several safety faults are fixed.
+
+### Updating from 0.1.6
+
+What you do once:
+
+- Run `deskhawk serve --shutdown`, so that the engine host of the old version ends. `install.ps1` does it by itself.
+- Run `deskhawk skill --install claude --force` (or `codex`) for the new skill file. `--force` replaces a file that you have edited.
+- Update `deskhawk` and `deskhawk-pilot` together.
+
+What behaves differently:
+
+- Windows: the stop record, the app limit and the audit log are in `%USERPROFILE%\.deskhawk` (see "Security" below). A script of yours that names the old path needs the new one. The voice pilot asks for your consent once more.
+- Windows and Linux with X11: a `scroll` that uses the control's own scrolling waits for the person like all real input, for up to three seconds, and is then `refused` with `paused`. Before, it ran at once. It still runs at once on an X server without XInput 2.1, where the person's input cannot be seen.
+- `deskhawk limit`, `deskhawk resume`: when no question box could be shown, the reply says that the person was not asked and why. Before, that read as a No.
+- `deskhawk limit`: a wider limit is refused while the engine is stopped, while the person uses the PC for longer than three seconds, and when a running step does not end within three seconds. Some names are refused that were taken before: with invisible characters, characters that change the direction of the text, signs that look like a double quote, two single quotes or accents side by side.
+- A step that was cut short is `failed` in more cases where it was `refused`, which means that nothing ran.
+- `open` answers `not_found` where it said `os`. On Windows and macOS a file or folder needs its full path.
+- `deskhawk bench`: the numbers do not compare with those of 0.1.6.
+
 ### Added
 
 Commands and steps:
 
-- The step `paste <text> [--into <ref>]` puts a text of up to 100,000 characters into a field over the clipboard, for long or non-Latin text. Its text stays on the clipboard until the field has shown it for 0.4 seconds, so that a field that changes by itself does not get your old clipboard content. The old content comes back however the step ends, and the step is refused when that content could not be put back whole. Putting it back is tried three times on Windows and macOS. It is `confirmed` only when the field's own text shows what was pasted. See "The clipboard" in `docs/safety.md`.
+- `deskhawk demo` shows DeskHawk at work without an agent: it opens Windows Calculator, works out 12 * 12 with real key presses, reads the result and prints the command for each step. It types only into a Calculator window that opened after it asked for one and that shows 0, and it closes nothing. Windows only. It ran to the end on one Windows 11 PC, in an earlier copy of this code. See [docs/status.md](docs/status.md#demo).
+- The step `paste <text> [--into <ref>]` puts a text of up to 100,000 characters into a field over the clipboard, for long or non-Latin text. Its text stays on the clipboard until the field has shown it for 0.4 seconds, so that a field that changes by itself does not get your old clipboard content. The step is refused when the old content could not be put back whole. Otherwise that content is put back however the step ends, unless the engine host itself is ended by force. While another program keeps the clipboard busy this is tried for up to ten seconds on Windows, and three times in a row on macOS; when it fails the reply says so, and the content is lost. It is `confirmed` only when the field's own text shows what was pasted. See "The clipboard" in `docs/safety.md`.
 - `deskhawk clipboard` prints the text on the clipboard once, after a Yes from the person at the PC in a box that closes as a No after 30 seconds. Content marked as not for clipboard history or viewers is not read, nor on Windows a text of more than 64 MiB. When the program that asked has left or cancelled before the box opens, the question is not put, logged or counted; when it leaves while the box is open, nothing is read.
 - `deskhawk apps [TEXT]` lists the installed programs by their display names, under an app limit only those inside it. On Windows it leaves out entries that lead straight to a document, a script, an address or a network drive.
 - `open` also takes such a display name. Two programs with one name are an error that lists both.
@@ -18,7 +41,7 @@ Commands and steps:
 - Steps that place one window: `move <window> X,Y`, `resize <window> WxH`, `maximize`, `minimize` and `restore`. The result gives the state and the rectangle before and after. At least 120 x 24 points of the title bar stay on a monitor; otherwise the step is refused and names the nearest value that is allowed. `minimize` says when it hid the last window of a program.
 - The step `menu <window> "File" "Save As..."` opens a path of the window's menu bar through the items' own actions and presses the last item, at most 5 levels deep. The last item is pressed within 5 seconds or not at all. A disabled item, an item that is known to close the window or a tab, an item whose shortcut cannot be told, and one of two equal names are refused, and the menus are closed again. On Windows a check mark that changes in a classic menu bar makes the step `confirmed`, and the system's own Close command is known by its number, whatever the item is called.
 - The window steps and `menu` are refused like real input: while the person uses the mouse or keyboard or holds a mouse button down, after a stop, and outside the app limit. On Linux they need X11.
-- What has run of these: on Windows 11 the window steps, `menu`, `displays`, `look screen N` and `paste`, on the project's own test window and in an earlier copy of this code; on Linux all but `paste`, `clipboard` and `apps`, on virtual displays; nothing on macOS. Opening a program by its display name and the clipboard question have not been run for real. See [docs/status.md](docs/status.md#monitors-windows-and-menus).
+- What has run of these: on Windows 11 the window steps, `menu`, `displays`, `look screen N` and `paste`, on the project's own test window and in an earlier copy of this code; on Linux all but `paste`, `clipboard` and `apps`, on virtual displays; nothing on macOS. Opening a program by its display name and the clipboard question have not been run for real. `move`, `menu` and the rest are not part of the desktop jobs on GitHub. See [docs/status.md](docs/status.md#monitors-windows-and-menus).
 
 For apps without a shell:
 
@@ -26,8 +49,8 @@ For apps without a shell:
 
 What the person sees:
 
-- Presence: on Windows the person at the PC sees what an agent does. A badge at the top of the screen says who is acting, what the step does, how it ended, with the reason or the value that was read back, and how to stop; DeskHawk's own pointer goes to each target, with a ring at the moment a click goes out; an outline with a sign marks the control and how the step ended; key caps show chords; a tray icon stays while the engine host runs, with "Stop" in its menu. `move`, `resize`, `maximize`, `minimize` and `restore` have an outline around the window; `menu` shows the path that is chosen and marks the item that is pressed. After a stop the badge says how to resume, also once, for about 10 seconds, when an engine host starts while a stop is on record. See `docs/presence.md`.
-- Presence never shows the text of a `type`, `set` or `paste` step as it was sent, nor what is on the clipboard. A value is shown only once it was read back from the field, and never for a password field or a field whose name says that it holds a secret, in English or with a common word for a password in German, Spanish, French, Portuguese or Dutch. Keys in a password field, single character keys and full paths or addresses are not shown. Signs in names from other programs that look like a quote are replaced.
+- Presence: on Windows the person at the PC sees what an agent does. A badge at the top of the screen says who is acting, what the step does, how it ended, with the reason or the value that was read back, and how to stop; DeskHawk's own pointer goes to each target, with a ring at the moment a click goes out; an outline with a sign marks the control and how the step ended; key caps show chords; a tray icon stays while the engine host runs, with "Stop" in its menu. `move`, `resize`, `maximize`, `minimize` and `restore` have an outline around the window; `menu` shows the path that is chosen, of a long one the first and the last name, and marks the item that is pressed. After a stop the badge says how to resume, also once, for about 10 seconds, when an engine host starts while a stop is on record. See `docs/presence.md`.
+- Presence never shows the text of a `type`, `set` or `paste` step as it was sent, nor what is on the clipboard. A value is shown only once it was read back from the field, after a `paste` only when it is confirmed without any warning, and never for a password field or a field whose name says that it holds a secret, in English or with a common word for a password in German, Spanish, French, Portuguese or Dutch. Keys in a password field, single character keys and full paths or addresses are not shown. Signs in names from other programs that look like a quote are replaced.
 - `DESKHAWK_PRESENCE` and `deskhawk serve --presence`: `on` (the default), `off`, or `record`, which screen recordings show too. `DESKHAWK_PACE` and `--pace`: `fast` (the default: no step waits for the pointer; looking up what to show takes about 1 ms, and about 40 ms at most when an app is slow to answer), `follow` or `slow` (a step waits for at most 250 or 1,200 ms, and looks at everything it relies on after that).
 - `deskhawk status` has a line, and with `--json` a field, `presence`. It also says when Windows does not leave DeskHawk's windows out of screen capture (`presence_in_capture`), and when the drawing of presence has stopped working (`"presence_alive": false`); the host then writes one warning and one line in the audit log. Steps go on and none waits for the pointer any more.
 
@@ -37,12 +60,14 @@ Records, measurements and pages:
 - `deskhawk status` names the state folder, with `--json` as `state_dir`. It and the audit log folder are shown as the system resolves them, links and redirections followed.
 - `deskhawk bench` times `see` also after a pause of 150 ms before each call, and every element of the focused window, and it names the first call of each row apart from the rest. With `--json`, which it took and ignored before, it prints one JSON object.
 - The Windows programs carry the DeskHawk icon and their version details: product name, description, version and copyright. The build writes them itself and needs no further tool; on other systems nothing changes.
+- The skill tells the agent to ask the person before it sends, deletes, buys, closes unsaved work or types into a terminal, and names the app limit.
 - `docs/privacy.md`: what DeskHawk sends over the network, what it keeps on the PC and how to delete it, and what the voice pilot sends.
 - CI builds the documentation site as GitHub Pages does and fails on a page without exactly one main heading or a title, and on a broken internal link.
 
 ### Changed
 
-- After an upgrade, run `deskhawk serve --shutdown` once: an engine host of the version before that is still running answers the new commands with `invalid`. `install.ps1` ends it by itself. Update `deskhawk` and `deskhawk-pilot` together.
+- A `scroll` that uses the control's own scrolling waits for the person and for its turn on Windows and Linux, as the wheel does. On Wayland and on an X server without XInput 2.1, where the person's input cannot be seen, it does not wait for the person.
+- A `menu` step reads the item again after it was held up, and does not press it when it changed.
 - The Windows programs of a release hold the C runtime themselves, so they start on a PC without Microsoft's Visual C++ runtime. The release build fails if one of them needs it again.
 - The reply of `deskhawk limit` marks window titles as untrusted screen data and shows an app given by name as `app "NAME"`. App names stand in quotes there, in `deskhawk status` and in a refusal by the limit. The refusal says that only the person at the PC can widen the limit; an agent can narrow it.
 - The box that asks about a wider limit puts every app name in quotes, each new one on a line of its own, and lists all apps that would be allowed afterwards and those that would no longer be. One request can name at most 32 apps and add at most ten to a limit. On Windows the whole box is kept small enough for a screen of 1366 by 768 at 100% and one of 1920 by 1080 at 150%: long lists of the apps allowed now, and of those no longer allowed, are shortened to the first names and a count, and a request whose names are too long together is refused.
@@ -72,9 +97,13 @@ Records, measurements and pages:
 
 ### Security
 
+- Windows: the stop record, the app limit and the audit log are now in `%USERPROFILE%\.deskhawk`, no longer in `%LOCALAPPDATA%\DeskHawk`. A program started from a packaged app, such as the Claude desktop app, gets a private view of the old place, so a stop or a limit recorded there could be unknown to an engine started from a terminal. 0.1.6 has this fault. A stop or a limit in the old folder still holds, `deskhawk status` names it, and `deskhawk resume` and a wider limit change it there too. Old audit files stay where they are. That both sides see the new folder was measured with test files on one PC, not yet with DeskHawk itself.
+- Windows: `paste --into` and `type --into` ask the app limit before they bring the window of the field to the front.
+- When an app comes late to the paste keys, the field can hold what the person had copied. The badge then shows no value of that field, and none later until a `set` on it is confirmed. Until then a step for that whole window says `a window` in place of its title.
+- Linux: a step that uses a control's own action, such as `invoke`, `set` or its own scrolling, asks the app limit and looks for a stop once more right before it acts, as on Windows.
 - Linux (X11): the stop key also works while a menu is open.
-- The question box of `deskhawk limit`, `deskhawk resume` and `deskhawk clipboard` no longer takes a key that was meant for another window as Yes. On Windows it is a window of DeskHawk's own, in the look of the system, and a Yes needs a pause of one second before each key or click. On macOS and Linux a Yes is asked for twice, and the box says that a Yes in the first second does not count. The new box has not been shown on a real screen yet.
-- After a No, or no answer, the same question waits 30 seconds, and at most four questions open in a minute. The 30 seconds begin when the box closes, however long it was open, and a question that is open is not put a second time. A question about the app limit is no longer put, logged or counted when the program that asked has already left or cancelled.
+- The question box of `deskhawk limit`, `deskhawk resume` and `deskhawk clipboard` is much less likely to take a key that was meant for another window as Yes. On Windows it is a window of DeskHawk's own, in the look of the system, and a Yes needs a pause of one second before each key or click. On macOS and Linux a Yes is asked for twice, and the box says that a Yes in the first second does not count. No person has seen the new box on a real screen yet. A CI job is written to show it on a hosted Windows desktop and answer it.
+- After a No, or no answer, the same question waits 30 seconds, and at most four questions open in a minute. The 30 seconds begin when the box closes, however long it was open. When the clock is set back after that they begin again once. A question that is open is not put a second time. A question about the app limit is no longer put, logged or counted when the program that asked has already left or cancelled.
 - A wider app limit is not asked for while the person uses the mouse or keyboard, as with the clipboard: the request waits up to three seconds and is then refused. It waits up to three seconds for a running step too, where it waited without an end.
 - While the engine is stopped a wider app limit is not asked for and not set, also not after a Yes to a box that was open when the stop came. `deskhawk resume` comes first. A narrower limit can be set.
 - When no question box can be shown, or the question has no room on the screen, the reply and the audit log say that the person was not asked and why. Before, that counted as a No.
@@ -103,6 +132,14 @@ Records, measurements and pages:
 - `Bounds` has three new methods: `step`, for steps that send no real input, `program`, for a program that `open` starts by its display name and for the app of a `menu` step's window, and `window`, for the window steps and `menu`. Bounds that do not implement them allow none of those.
 - `deskhawk-win` has `is_own_window`, `add_own_process`, `limited_window_at`, `limited_window_in_front` and `virtual_screen`.
 - `deskhawk-input` has `click_telling`, which calls back right before the first press of a click, and `no_button_down`, which is an error while a mouse button is down.
+
+### Tested
+
+- Automated tests on Windows 11 on 2026-12-24, all without a window on the screen: the engine with stand-ins, the engine host and the command line with a built-in fake desktop, and the parts for macOS and Linux with pretend desktops.
+- On a real Windows 11 desktop, in an earlier copy of this code and on the project's own test window (2026-12-23): the window steps, `menu`, `displays`, `look screen N` and `paste`. The badge, pointer and outline were seen in recordings.
+- On virtual Linux displays (2026-12-22 and 2026-12-23): the window steps, `menu`, `displays`, `look screen N`, and the clicks in GTK 4 programs.
+- Not seen or run yet: the new question box by a person, on any system; reading the clipboard with `deskhawk clipboard`; opening a program by its display name; the new state folder with DeskHawk itself inside a packaged app; anything new on a Mac; `paste`, `clipboard` and `apps` on macOS and Linux; any real MCP app; the voice pilot with a live provider.
+- The Windows desktop job on GitHub is written to show the new question box and answer it. It has no step for `paste`, `clipboard`, `menu` or the window steps.
 
 ## [0.1.6] - 2026-12-23
 
@@ -234,6 +271,8 @@ Records, measurements and pages:
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
+[Unreleased]: https://github.com/zakky8/deskhawk/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/zakky8/deskhawk/releases/tag/v0.2.0
 [0.1.6]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.6
 [0.1.5]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.5
 [0.1.4]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.4
