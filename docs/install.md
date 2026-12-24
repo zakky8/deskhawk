@@ -154,7 +154,7 @@ An agent can still reach for its own desktop tool first unless the request names
 deskhawk skill --install codex
 ```
 
-This writes `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox. On Linux its default sandbox stops a command from reaching the engine host, also one that runs in another terminal; what to do is on [the Codex page](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands). On Windows and macOS this is not tested: if a command ends with exit code 3 there, run `deskhawk serve` in a normal terminal, leave it open, and try again.
+This writes `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox. On Linux its default sandbox stops a command from reaching the engine host, also one that runs in another terminal; what to do is on [the Codex page](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands). On Windows and macOS this is not tested: if a command ends with exit code 3 there, its message says what to do.
 
 ### Gemini CLI and GitHub Copilot CLI
 
