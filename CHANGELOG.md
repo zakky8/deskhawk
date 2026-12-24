@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Known
 
-- With Codex's default sandbox on Linux a `deskhawk` command cannot reach the engine host. GitHub Copilot CLI starts an MCP server with a temporary folder of its own, so on a system without `XDG_RUNTIME_DIR` the server does not find the engine host that a terminal started. Both are described, with a way around each, on the pages of the two programs. Neither is changed in DeskHawk yet.
+- With Codex's default sandbox on Linux a `deskhawk` command cannot reach the engine host. Codex hands an MCP server neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`, and GitHub Copilot CLI gives one a temporary folder of its own when the terminal has no `TMPDIR`; in both cases the server can look for the engine host in another place than a terminal does. All three are described, with a way around each, on the pages of the two programs. None is changed in DeskHawk yet.
 
 ## [0.2.1] - 2026-12-24
 
