@@ -77,5 +77,13 @@ case ":$PATH:" in
     *":$dir:"*) ;;
     *) echo "Add $dir to your PATH to run it as 'deskhawk'." ;;
 esac
-echo "Next: 'deskhawk --fake demo' works out a small sum on a pretend desktop. The real demo runs on Windows only."
-echo "Then: 'deskhawk skill --install claude' (or codex)."
+# The demo came with 0.2.0.
+case "$version" in
+    0.0.* | 0.1.*)
+        echo "Next: 'deskhawk status', then 'deskhawk skill --install claude' (or codex)."
+        ;;
+    *)
+        echo "Next: 'deskhawk --fake demo' works out a small sum on a pretend desktop. The real demo runs on Windows only."
+        echo "Then: 'deskhawk skill --install claude' (or codex)."
+        ;;
+esac

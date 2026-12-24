@@ -94,16 +94,22 @@ jobs:
           .\install.ps1
           $path = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (@($path -split ';' | Where-Object { $_ -like '*Programs\DeskHawk' }).Count -ne 1) { throw 'the install folder is on the PATH more than once' }
-      - name: The script in PowerShell 7, into another folder
+      - name: The script in PowerShell 7, into another folder, given with a name in it
         shell: pwsh
         run: |
           $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
           $before = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-          .\install.ps1 -Dir "$env:RUNNER_TEMP\ps7"
+          .\install.ps1 -Dir '%RUNNER_TEMP%\ps7'
           $path = $key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
           if ($path -cne "$before;$env:RUNNER_TEMP\ps7") { throw "the user PATH was: $before and is: $path" }
           if ($key.GetValueKind('Path') -ne 'ExpandString') { throw 'the user PATH no longer expands names' }
           & "$env:RUNNER_TEMP\ps7\deskhawk.exe" --version
+      - name: An old release, whose last line names no demo
+        shell: powershell
+        run: |
+          $lines = @(.\install.ps1 -Version 0.1.6 -Dir "$env:RUNNER_TEMP\old" -NoPath 6>&1 | ForEach-Object { "$_" })
+          $lines
+          if ($lines[-1] -notlike "Next: 'deskhawk status'*") { throw 'the last line is not the one for 0.1.6' }
       # By name, with the PATH that a new terminal gets. Not the real demo:
       # Windows Server is expected to have the classic Calculator, which the
       # demo probably cannot read. That has not been tried.
@@ -140,6 +146,14 @@ jobs:
           PATH="$HOME/.local/bin:$PATH"
           deskhawk --fake demo
           deskhawk --fake serve --shutdown
+      - name: The last lines, for the latest release and for an old one
+        run: |
+          DESKHAWK_INSTALL_DIR="$PWD/new" sh install.sh > new.txt
+          DESKHAWK_INSTALL_DIR="$PWD/old" sh install.sh v0.1.6 > old.txt
+          tail -n 2 new.txt old.txt
+          tail -n 2 new.txt | grep -q "^Next: 'deskhawk --fake demo'"
+          tail -n 1 new.txt | grep -q "^Then: 'deskhawk skill --install claude'"
+          tail -n 1 old.txt | grep -q "^Next: 'deskhawk status'"
       - name: The one-line form from the README
         run: |
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | DESKHAWK_INSTALL_DIR="$PWD/oneline" sh
