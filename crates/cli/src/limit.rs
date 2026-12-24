@@ -1955,6 +1955,21 @@ impl Limited {
         step: &Step,
         running: &mut Option<RwLockReadGuard<'a, ()>>,
     ) -> (StepResult, bool) {
+        let mut window = None;
+        let (mut result, told) = self.press_and_ask(step, running, &mut window);
+        result.window = result.window.or(window);
+        (result, told)
+    }
+
+    /// [`Limited::press`], which gives the result its window. An attempt that
+    /// the question ended leaves in `window` the one it went on with: what
+    /// comes after it can end the step before it has a window again.
+    fn press_and_ask<'a>(
+        &'a self,
+        step: &Step,
+        running: &mut Option<RwLockReadGuard<'a, ()>>,
+        window: &mut Option<u64>,
+    ) -> (StepResult, bool) {
         let mut agreed: Option<Pressing> = None;
         loop {
             let looked = match &agreed {
@@ -1986,6 +2001,7 @@ impl Limited {
                     };
                     // That was not the end of the step.
                     open_goes_on();
+                    *window = result.window.or(*window);
                     asks
                 }
             };

@@ -364,6 +364,85 @@ fn no_box_presses_nothing_and_is_not_called_a_no() {
     assert_eq!(trial.store.pace.may_ask(PRESS_TITLE), Ok(()));
 }
 
+/// The menu was open when the question came, so the step has a window however
+/// it ends then, and the log says which.
+#[test]
+fn a_menu_step_that_ends_at_the_question_keeps_its_window_for_the_log() {
+    let check = |trial: &Trial, left: Gone, code: ErrorCode, says: &str| {
+        let step = menu(&["File", "Send Now"]);
+        let result = act_for(trial, &left, step.clone());
+        assert_eq!(trial.desktop.take_done(), [""; 0], "{result:?}");
+        assert_eq!(trial.asked().len(), 1, "{says}");
+        assert_eq!(result.error, Some(code), "{result:?}");
+        assert!(result.detail.contains(says), "{result:?}");
+        assert_eq!(result.window, Some(EDITOR_ID), "{says}");
+        // Not in what goes to the caller.
+        let told = serde_json::to_value(&result).unwrap();
+        assert!(told.get("window").is_none(), "{told}");
+        Audit::at(trial.audit.clone()).record("tester", &[step], &[result]);
+        let log = trial.log();
+        let id = crate::format::hex_id(EDITOR_ID);
+        assert_eq!(log.last().unwrap()["window"], id, "{says}");
+    };
+    let stays = || -> Gone { Arc::new(|| false) };
+    let refused = ErrorCode::Refused;
+
+    let trial = Trial::new("window-no", |_| Ok(false));
+    check(&trial, stays(), refused, "did not say Yes");
+    // A box that closes by itself is a No too.
+    let trial = Trial::new("window-late", |_| {
+        std::thread::sleep(QUICK.answer);
+        Ok(false)
+    });
+    check(&trial, stays(), refused, "did not say Yes");
+    let trial = Trial::new("window-no-box", |_| Err("no desktop".into()));
+    check(&trial, stays(), refused, "could not be asked");
+    let trial = Trial::new("window-changed", |desktop| {
+        desktop.alter("e25", |e| e.name = "Send Now to All".into());
+        Ok(true)
+    });
+    check(&trial, stays(), ErrorCode::StaleRef, "changed while");
+
+    // The question looks for its caller once more after a Yes, when steps can
+    // run again and before this one goes on. What happens at that look comes
+    // between the two.
+    let after_the_yes = |trial: &Trial, what: Box<dyn FnOnce() + Send>| -> Gone {
+        let (asked, what) = (trial.asked.clone(), Mutex::new(Some(what)));
+        let looks = AtomicUsize::new(0);
+        Arc::new(move || {
+            // The first look with the box closed is about the Yes itself.
+            let closed = !asked.lock().unwrap().is_empty();
+            if closed && looks.fetch_add(1, Ordering::SeqCst) == 1 {
+                what.lock().unwrap().take().expect("one time")();
+            }
+            false
+        })
+    };
+    // Another question opens, so this step does not get its turn again.
+    let trial = Trial::new("window-gate", yes);
+    let store = trial.store.clone();
+    let (ends, ended) = std::sync::mpsc::channel::<()>();
+    let left = after_the_yes(
+        &trial,
+        Box::new(move || {
+            let (opens, opened) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _open = store.asking();
+                opens.send(()).unwrap();
+                let _ = ended.recv();
+            });
+            opened.recv().unwrap();
+        }),
+    );
+    check(&trial, left, refused, "no step runs until");
+    drop(ends);
+    // The engine ends the second attempt before that one has a window.
+    let trial = Trial::new("window-stopped", yes);
+    let desktop = trial.desktop.clone();
+    let left = after_the_yes(&trial, Box::new(move || desktop.stop("stop key")));
+    check(&trial, left, ErrorCode::Stopped, "stopped");
+}
+
 /// Without an engine host nobody can be asked.
 #[test]
 fn without_a_host_nothing_risky_is_pressed() {
