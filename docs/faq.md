@@ -49,7 +49,7 @@ The engine and the `deskhawk` command open no network connection and send no tel
 
 ## Can it ask me before the agent sends or deletes something?
 
-Yes, when you run `deskhawk confirm on`. It is off by default. A press on a control whose name says that it sends, deletes, pays or publishes then waits for your Yes in a box. It goes by names, so it cannot catch everything: not Enter in the text field of a chat app, not a button without a name, not Enter on an item of an open menu. It can also ask when nothing is at stake. It has been tested with a pretend desktop only. The [safety page](safety.md#the-question-before-a-risky-press) has the whole list.
+Yes, when you run `deskhawk confirm on`. It is off by default. A press on a control whose name says that it sends, deletes, pays or publishes then waits for your Yes in a box. It goes by names, so it cannot catch everything: not Enter in the text field of a chat app, not a button without a name, not Enter on an item of an open menu. It can also ask when nothing is at stake. It has been tested with a pretend desktop, and on a real one only by a CI job on Windows, with one button of the project's own test window. No person has seen the box. The [safety page](safety.md#the-question-before-a-risky-press) has the whole list.
 
 ## Can I see what the agent does?
 

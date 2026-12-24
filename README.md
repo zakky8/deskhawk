@@ -192,7 +192,7 @@ What each control covers and how it was tested: [docs/safety.md](docs/safety.md)
 - No person has reported using macOS or Linux on their own desktop.
 - **Window steps, `menu`, `displays` and `paste`**: on Windows run only against the project's own test window, in an earlier copy of this code.
 - **The question box** for a wider limit, a resume and the clipboard: no person has seen it on a real screen. A CI job is written to show it on a hosted Windows desktop and answer it.
-- **The question before a risky press**: automatic tests with a pretend desktop only. It has not run on a real one.
+- **The question before a risky press**: automatic tests with a pretend desktop. On a real one, a CI job on Windows tried it with one button of the project's own test window, and a script answered the box. No person has seen the box.
 - **Agents:** Claude in the Claude desktop app finished a Calculator task in four commands. Others are untested.
 - **MCP:** no real MCP app has used the server.
 - **Voice pilot:** experimental, never connected to a live provider.

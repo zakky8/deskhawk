@@ -17,7 +17,7 @@ You can have DeskHawk ask you before a press that by its name sends, deletes, pa
 
 ### Added
 
-- `deskhawk confirm on`: a step that would press a control whose name says that it sends, deletes, pays or publishes something runs only after a Yes from the person at the PC in a box that shows the name and the window. It is off until it is turned on, and turning it off needs a Yes too. It goes by names in ten languages and cannot catch everything: not a button without a name, a click on a picture item, a drag onto a control, Enter in a text field, or Enter on an item of an open menu. In a window that is too large to be read whole, clicks and some other steps are refused while it is on. Every risky press is refused for 30 seconds after a No or no answer, and any after four questions in a minute. See [docs/safety.md](docs/safety.md#the-question-before-a-risky-press). It has been tested with the fake desktop and a stand-in for the box only, not on a real desktop.
+- `deskhawk confirm on`: a step that would press a control whose name says that it sends, deletes, pays or publishes something runs only after a Yes from the person at the PC in a box that shows the name and the window. It is off until it is turned on, and turning it off needs a Yes too. It goes by names in ten languages and cannot catch everything: not a button without a name, a click on a picture item, a drag onto a control, Enter in a text field, or Enter on an item of an open menu. In a window that is too large to be read whole, clicks and some other steps are refused while it is on. Every risky press is refused for 30 seconds after a No or no answer, and any after four questions in a minute. See [docs/safety.md](docs/safety.md#the-question-before-a-risky-press). It has been tested with the fake desktop and a stand-in for the box. On a real desktop it has run only in a CI job on Windows, with one button of the project's own test window.
 - The skill tells an agent to do what a `not pressed` reply says, and never to turn this question off.
 - While it is on, `deskhawk status` has the line `asks first:`, and with `--json` the field `confirm`. The audit log gets a line for each question and for each change of the setting.
 
@@ -48,7 +48,7 @@ You can have DeskHawk ask you before a press that by its name sends, deletes, pa
 
 - Automated tests on Windows 11 on 2026-12-24, all without a window on the screen: the engine host and the command line with the fake desktop, and the parts for macOS and Linux with pretend desktops.
 - The official MCP client for Python, on Linux only, with the five fixes before they were joined with the code of 0.2.0.
-- Not seen or run yet: the question before a risky press on a real desktop, on any system. A CI job on a hosted Windows desktop is written to show the box and answer it, and has not run yet.
+- The question before a risky press, on 2026-12-24 in a CI job on a hosted Windows desktop: `invoke` on the button `Delete` of the project's own test window. After a No the button was not pressed, after a Yes it was. A script answered the box. Not run on a real desktop: a press in a real program, a click on a point, a key, a menu, a drag, and anything of it on macOS or Linux. No person has seen the box.
 
 ## [0.2.0] - 2026-12-24
 

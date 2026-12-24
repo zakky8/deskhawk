@@ -45,7 +45,7 @@ The step `paste`, the commands `deskhawk clipboard` and `deskhawk apps`, and `op
 
 ## The question box
 
-The box that asks for a wider app limit, for `resume` and for the clipboard was rebuilt for 0.2.0: a Yes needs a pause of one second, and the same question does not come back at once ([the rules](safety.md#the-question-box)). On Windows the rules and the box itself, kept hidden, have automatic tests. No person has seen the new box on a real screen. The Windows desktop job on GitHub is written to show it on a hosted desktop and to try an early click, letters, No, Yes with the keyboard and a click on Yes ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml)). That job has no step for `paste`, `clipboard` or `menu`. On macOS and Linux the rule that asks twice is tested, and the boxes themselves have not been run. The CI runs named on this page answered the plain box of the code before.
+The box that asks for a wider app limit, for `resume` and for the clipboard was rebuilt for 0.2.0: a Yes needs a pause of one second, and the same question does not come back at once ([the rules](safety.md#the-question-box)). On Windows the rules and the box itself, kept hidden, have automatic tests. No person has seen the new box on a real screen. The Windows desktop job on GitHub is written to show it on a hosted desktop and to try an early click, letters, No, Yes with the keyboard and a click on Yes ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml)). That job has no step for `paste`, `clipboard` or `menu`. On macOS and Linux the rule that asks twice is tested, and the boxes themselves have not been run. The CI runs named on this page answered the plain box of the code before, apart from the one under [the question before a risky press](#the-question-before-a-risky-press).
 
 ## The question before a risky press
 
@@ -53,8 +53,8 @@ The box that asks for a wider app limit, for `resume` and for the clipboard was 
 
 - **Unit tests** of the names, of the steps that are looked at, of the setting and of the replies passed on one Windows 11 PC on 2026-12-24. The first version of them passed on Linux, before this part was joined with the code of version 0.2.0. They have not run there since.
 - **The pretend desktop.** All presses in these tests go to the built-in fake desktop, with a stand-in for the box. One more test runs the command itself against an engine host with that desktop.
-- **A hosted Windows desktop.** The Windows desktop job on GitHub has a new part: with a test button called `Delete` it shows the real box and answers No, then Yes, then turns the question off. It has not run yet.
-- **Not run:** the box, or a press in a real program, on a real desktop of any system. No person has tried it on a real screen.
+- **A hosted Windows desktop.** On 2026-12-24 the Windows desktop job on GitHub turned the option on and asked for a press on the button `Delete` of the project's own test window with `invoke`. After a No the button was not pressed and the reply said so; after a Yes it was pressed. Then it turned the option off with a Yes. A script answered the real boxes, not a person ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml)).
+- **Not run on a real desktop:** a press in a real program, a click on a point, a key, a menu, a drag, and anything of it on macOS or Linux. No person has seen the box.
 
 The five fixes of the MCP server are under [MCP](#mcp). The mark on a macOS window that is nested very deep has not run on a Mac.
 
