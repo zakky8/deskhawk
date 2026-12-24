@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** not tested. The VS Code extension needs a desktop, and the command line program lists configured servers without starting them, so neither could show DeskHawk's tools on the test machine.
+**Status:** on 2026-12-24, on Ubuntu 24.04 (x86-64), Cline 3.0.77 on the command line added the server and listed it and the skill; it did not start the server. **Not tested:** the VS Code extension, Cline on Windows or macOS, and a model using DeskHawk through it.
 
 The vendor's documentation says that Cline is joining Replit, that new sign-ups closed on 2026-12-16 and that Cline accounts wind down ([notice](https://github.com/cline/cline/blob/main/docs/joining-replit.mdx), read 2026-12-24). Check the state of the program before you set it up.
 
@@ -45,7 +45,7 @@ In the Cline panel choose the **MCP Servers** icon, then **Configure**, then **C
 }
 ```
 
-Leave `autoApprove` empty, so that Cline asks you before each call. On the command line the same entry is added by:
+Leave `autoApprove` empty, so that Cline asks you before each call. On the command line this adds the server; in the test it wrote the command and its arguments inside an object `transport`:
 
 ```
 cline mcp add deskhawk --yes -- deskhawk mcp

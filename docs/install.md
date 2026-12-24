@@ -143,7 +143,7 @@ This writes `~/.claude/skills/deskhawk/SKILL.md`, a text file that teaches Claud
 
 > Use deskhawk to open Calculator and work out 127 times 46.
 
-Calculator should open, and the answer is 5,842. Tested with Claude in the Claude desktop app (Code tab), not in a terminal. [More on Claude Code on Windows](claude-code-windows.md).
+Calculator should open, and the answer is 5,842. The maintainer reports that this worked with Claude in the Claude desktop app (Code tab); no log is published. In a terminal it is not tested with a model. [More on Claude Code on Windows](claude-code-windows.md).
 
 Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act, `deskhawk act` among them, so Claude Code does not ask you before each of those ([what that means](safety.md#what-deskhawk-does-not-protect-against)); `limit`, `confirm`, `apps`, `clipboard`, `resume`, `serve`, `skill`, `bench`, `mcp` and `pilot` still ask you.
 

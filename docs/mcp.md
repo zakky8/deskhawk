@@ -10,7 +10,7 @@ Last updated: 2026-12-24.
 
 `deskhawk mcp` is an MCP server on standard input and output. It lets an app that has no shell see and use Windows desktop apps through DeskHawk. It is optional: the command line and the skill do the same work for fewer tokens.
 
-**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-24. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. The official MCP client for Python has talked to it too, on Linux only and with the same fake desktop: see [the check with the official client](#has-it-been-checked-with-an-official-mcp-client). On 2026-12-24 six agent programs started the server on the same Linux system and three of them listed its tools, with no model behind them: see [agent programs](agents.md). **What is not:** the official client on Windows, macOS or a real desktop, a model using the tools through any real app, and the desktop apps on this page, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
+**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed in CI on 2026-12-24 on hosted Windows Server 2025, macOS and Linux ([run](https://github.com/zakky8/deskhawk/actions/runs/51548030175)). More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. The official MCP client for Python has talked to it too, on Linux only and with the same fake desktop: see [the check with the official client](#has-it-been-checked-with-an-official-mcp-client). On 2026-12-24 six agent programs started the server on the same Linux system and two of them listed its tools, with no model behind them: see [agent programs](agents.md). **What is not:** the official client on Windows, macOS or a real desktop, a model using the tools through any real app, and the desktop apps on this page, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
 
 ## Should I use MCP or the command line?
 
@@ -24,7 +24,7 @@ Last updated: 2026-12-24.
 
 At three to four bytes a token, 8,929 bytes is about 2,230 to 2,980 tokens. That is an estimate; no tokenizer was run. An app that loads the whole tool list pays it in every session, also in one that never touches the desktop. Some clients load tool definitions only when they are needed; Claude Code does so by default, and its documentation still calls command-line tools more context-efficient than MCP servers ([source](https://code.claude.com/docs/en/costs), read 2026-12-23).
 
-The sizes were measured on 2026-12-23. `deskhawk bench --sizes` prints them for your copy. What a reply costs is in the [benchmarks](benchmarks.md#what-mcp-adds).
+Measured on 2026-12-24. `deskhawk bench --sizes` prints them for your copy. What a reply costs is in the [benchmarks](benchmarks.md#what-mcp-adds).
 
 ## Which tools does it offer?
 
@@ -168,7 +168,7 @@ Leave `autoApprove` empty, so that Cline asks you before each call.
 
 ## Has it been checked with an official MCP client?
 
-Yes, on 2026-12-23 and again on 2026-12-24, on one system: Ubuntu 24.04 (x86-64), in a debug build from source, against the built-in fake desktop. The client was the MCP Python SDK, version 2.4.1 of the package `mcp`. The script is [mcp_conformance.py](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py). It is run by hand and not in CI, and all its 200 checks passed. It reaches the server in two ways: by itself, and in front of an engine host as an app does.
+Yes, on 2026-12-24, on one system: Ubuntu 24.04 (x86-64), in a debug build from source, against the built-in fake desktop. The client was the MCP Python SDK, version 2.4.1 of the package `mcp`. The script is [mcp_conformance.py](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py). It is run by hand and not in CI, and all its 200 checks passed. It reaches the server in two ways: by itself, and in front of an engine host as an app does.
 
 **What passed:**
 
@@ -178,9 +178,9 @@ Yes, on 2026-12-23 and again on 2026-12-24, on one system: Ubuntu 24.04 (x86-64)
 - A `wait` of 45 seconds was cancelled, and the next call was answered within 5 seconds. When the input closed during a `wait`, the server ended with exit code 0.
 - 40 calls at once each got their own answer. 60 tool lists at once, about 490 KB, arrived whole. `see` with every control was called too, but the fake desktop has so few that its reply was 1,006 bytes.
 
-The command line mode of the MCP Inspector, version 2.20.0, also listed the tools and called six of them on the same system.
+The command line mode of the MCP Inspector, version 2.20.0, also listed the tools on the same system and called all eleven; `clipboard` was refused.
 
-The check found five places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are neither a string nor an integer, tool arguments that are not an object, and errors that did not say which request they were for. They are fixed. Automated tests of the fixes passed on Windows 11 on 2026-12-24. On 2026-12-23 the script ran on these fixes before they were joined with the code of version 0.2.0. On 2026-12-24 it ran again, twice, on the joined code of version 0.2.1 (the code of the commit `44c19b7`), with the same client version and Python 3.13: all 200 checks passed both times and no new fault showed. The script has been run on Linux only.
+Five faults were fixed, places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are neither a string nor an integer, tool arguments that are not an object, and errors that did not say which request they were for. All 200 checks pass on the code with the fixes. Automated tests of the fixes passed in CI on hosted Windows Server 2025 on 2026-12-24 ([run](https://github.com/zakky8/deskhawk/actions/runs/51548030175)). On the same day the script ran twice on a debug build of the tag `v0.2.1`, with Python 3.13, and once on the code after it: all 200 checks passed each time ([record](https://github.com/zakky8/deskhawk/blob/main/records/2026-12-24-agent-programs-linux.md)). The runs on record are on Linux only.
 
 **What the server does where the protocol leaves a choice:**
 

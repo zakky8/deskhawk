@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Gemini CLI 0.74.1 on Ubuntu 24.04 (x86-64), DeskHawk 0.2.1 in a debug build from source, with the built-in fake desktop behind it: the MCP server was added with the command below and connected, and Gemini CLI listed the skill. **Not tested:** its list of the server's tools, which needs a session and so a sign-in, Gemini CLI on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with Gemini CLI 0.74.1 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected, and Gemini CLI listed the skill. **Not tested:** its list of the server's tools, which needs a session and so a sign-in, Gemini CLI on Windows or macOS, and a model using DeskHawk through it.
 
 The program's README says that since 2026-06-18 Gemini CLI is for enterprise licences, and that other plans moved to another program, Antigravity CLI ([README](https://github.com/google-gemini/gemini-cli#readme), read 2026-12-24). This page is about Gemini CLI only.
 
@@ -29,7 +29,7 @@ The word `gemini` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir 
 
 Things to know:
 
-- Gemini CLI also reads `~/.agents/skills/`. After `deskhawk skill --install codex` or `--install agents` it finds the skill there, and with both it lists the skill twice.
+- Gemini CLI also reads `~/.agents/skills/`. After `deskhawk skill --install codex` or `--install agents` it finds the skill there. With both it lists the skill once, from `~/.agents/skills/`, and prints `Skill conflict detected`.
 - Gemini CLI does not act on the skill's `allowed-tools` list, so its own approval settings decide when it asks before a command.
 - If you gave the context file another name in Gemini CLI's settings, `GEMINI.md` is not read, and the line of `--prefer` is not either.
 
@@ -79,7 +79,8 @@ On 2026-12-24, in an empty test folder with its own home folder, without a model
 | `gemini mcp list`, folder not trusted | `deskhawk: deskhawk mcp (stdio) - Disabled` |
 | `gemini mcp list`, folder trusted | `✓ deskhawk: deskhawk mcp (stdio) - Connected` |
 | `deskhawk skill --install gemini --prefer`, then `gemini skills list` | `deskhawk [Enabled]`, read from `~/.gemini/skills/deskhawk/SKILL.md` |
-| The same with `GEMINI_CLI_HOME` set | read from `.gemini/skills/deskhawk/SKILL.md` inside that folder |
+| `deskhawk skill --install agents` after that, then `gemini skills list` | `Skill conflict detected`, then `deskhawk [Enabled]` once, read from `~/.agents/skills/deskhawk/SKILL.md` |
+| `deskhawk skill --install gemini --prefer` with `GEMINI_CLI_HOME` set, then `gemini skills list` | read from `.gemini/skills/deskhawk/SKILL.md` inside that folder |
 
 For the test the folder was trusted with the variable `GEMINI_CLI_TRUST_WORKSPACE=true`, which the documentation names for use without a person at the keyboard. Whether Gemini CLI then reads the line in `GEMINI.md` could not be seen without a session.
 

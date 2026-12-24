@@ -110,15 +110,15 @@ Tested only against local stand-ins that speak the providers' message formats. N
 
 ## Claude Code
 
-In tests with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. No other agent program has used DeskHawk with a model. Six have been set up with it on Linux and checked without one: see [agent programs](agents.md).
+The maintainer reports that in tests with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. No transcript is published. No other agent program has used DeskHawk with a model. Six have been set up with it on Linux and checked without one: see [agent programs](agents.md).
 
-Tested on 2026-12-18 with Claude in the Claude desktop app (Code tab), on Windows 11, with the skill installed:
+The maintainer reports these runs of 2026-12-18 with Claude in the Claude desktop app (Code tab), on Windows 11, with the skill installed; no transcript is published:
 
 - **When the request named DeskHawk** ("using the deskhawk skill, open Calculator, work out 127 times 46..."), a fresh agent loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The whole run took about 22 seconds.
 - **When the request did not name it**, a fresh agent chose Claude's built-in computer-use tool instead, in 2 of 2 runs. So in the desktop app, say "use deskhawk" in your request.
 - **With one standing line of instruction**, the plain request worked. The line was "For anything in a desktop app or window on this computer, use the deskhawk skill." and it was given to the agent in its prompt, as a `CLAUDE.md` would give it. A fresh agent then loaded the skill, finished the task with four `deskhawk` commands and added `--changes Calculator` itself, in 1 of 1 run. Putting that line in your `CLAUDE.md` is the way to make DeskHawk the default: `deskhawk skill --install claude --prefer` adds it in a marked block, only when you run it, and `--no-prefer` takes it out ([details](commands.md#skill)).
 
-Claude Code in a terminal has not been tested with a model. On 2026-12-24 version 2.1.358 was set up on Linux with a fake desktop: it connected to `deskhawk mcp`, listed the eleven tools and listed the skill ([details](agents/claude-code.md#what-was-checked)). If you try it, please open a "Tested on my system" issue.
+Claude Code in a terminal has not been tested with a model. On 2026-12-24 version 2.1.358 was set up on Linux with a fake desktop: it connected to `deskhawk mcp` ([details](agents/claude-code.md#what-was-checked)). If you try it, please open a "Tested on my system" issue.
 
 ## Codex
 
@@ -126,7 +126,7 @@ Claude Code in a terminal has not been tested with a model. On 2026-12-24 versio
 
 ## Cursor and other agents
 
-No model has used DeskHawk through Cursor or any other agent program. On 2026-12-24 Gemini CLI 0.74.1, GitHub Copilot CLI 1.0.129, opencode 2.6.7 and Qwen Code 0.31.0 each started `deskhawk mcp` on Linux with a fake desktop; Copilot CLI also listed its eleven tools. Cursor, Windsurf, Cline, Continue, Zed, VS Code, goose and Claude Desktop are not tested. Each program has a page with the lines to add and what was run: [agent programs](agents.md). Any agent that can run a shell command and read its output can use DeskHawk; see [Install](install.md#any-other-agent).
+No model has used DeskHawk through Cursor or any other agent program. On 2026-12-24 Gemini CLI 0.74.1, GitHub Copilot CLI 1.0.129, opencode 2.6.7 and Qwen Code 0.31.1 each started `deskhawk mcp` on Linux with a fake desktop; Copilot CLI also listed its eleven tools. goose 1.64.0 and Cline 3.0.77 on the command line listed the skill and showed the server's entry; they did not start the server. Cursor, Windsurf, Continue, Zed, VS Code and Claude Desktop are not tested. Each program has a page with the lines to add and what was run: [agent programs](agents.md). Any agent that can run a shell command and read its output can use DeskHawk; see [Install](install.md#any-other-agent).
 
 ## Releases
 
@@ -157,9 +157,9 @@ The `see` times are medians for calls in quick succession, most of them answered
 
 ## MCP
 
-`deskhawk mcp` has eleven tools. On 2026-12-24 its automatic tests passed on Windows 11, all against a built-in fake desktop: 22 that talk to the program over standard input and output, 3 that connect it to a running engine host, and unit tests of the stop, the app limit, the question box, the 32-step limit and the caller's name. It answers the protocol revisions 2025-06-18, 2025-11-25 and 2026-07-28. No model has used it through a real MCP app yet. On 2026-12-24 six agent programs started it on Linux and three of them listed its tools, without a model ([agent programs](agents.md)); the settings in [the MCP page](mcp.md) come from each app's documentation.
+`deskhawk mcp` has eleven tools. On 2026-12-24 its automatic tests passed in CI on hosted Windows Server 2025, macOS and Linux ([run](https://github.com/zakky8/deskhawk/actions/runs/51548030175)), all against a built-in fake desktop: 22 that talk to the program over standard input and output, 3 that connect it to a running engine host, and unit tests of the stop, the app limit, the question box, the 32-step limit and the caller's name. It answers the protocol revisions 2025-06-18, 2025-11-25 and 2026-07-28. No model has used it through a real MCP app yet. On 2026-12-24 six agent programs started it on Linux and two of them listed its tools, without a model ([agent programs](agents.md)); the settings in [the MCP page](mcp.md) come from each app's documentation.
 
-On 2026-12-23 the official MCP client for Python (the package `mcp`, version 2.4.1) was run against a debug build from source on Ubuntu 24.04, with the same fake desktop. It called every tool with right and with wrong input, over the revisions 2025-11-25 and 2026-07-28, with the server by itself and in front of an engine host. All 200 checks of [the script](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py) passed, after five faults that it found were fixed. Automated tests of those fixes passed on Windows 11 on 2026-12-24. That run was on the fixes before they were joined with the code of version 0.2.0. On 2026-12-24 the script ran again, twice, on the joined code of version 0.2.1, on the same system: all 200 checks passed both times. It is not part of CI, and the official client has not been run on Windows, on macOS or against a real desktop. What was checked is listed on [the MCP page](mcp.md#has-it-been-checked-with-an-official-mcp-client).
+On 2026-12-24 the official MCP client for Python (the package `mcp`, version 2.4.1) was run against a debug build of the tag `v0.2.1` on Ubuntu 24.04, with the same fake desktop. It called every tool with right and with wrong input, over the revisions 2025-11-25 and 2026-07-28, with the server by itself and in front of an engine host. All 200 checks of [the script](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py) passed, in two runs ([record](https://github.com/zakky8/deskhawk/blob/main/records/2026-12-24-agent-programs-linux.md)). Five faults were fixed before that, and automated tests of the fixes passed in CI on hosted Windows Server 2025. The script is not part of CI, and the official client has not been run on Windows, on macOS or against a real desktop. What was checked is listed on [the MCP page](mcp.md#has-it-been-checked-with-an-official-mcp-client).
 
 ## Safety checks
 

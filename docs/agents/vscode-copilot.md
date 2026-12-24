@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** not tested in VS Code, which is a desktop app and needs a sign-in for its agent. VS Code's documentation says that it reads the same Copilot files as GitHub Copilot CLI, and those files were tested with that program on Linux: see [the Copilot CLI page](copilot-cli.md). That is a test of the files, not of VS Code.
+**Status:** not tested in VS Code, which is a desktop app and needs a sign-in for its agent. VS Code's documentation says that it reads the same Copilot files as GitHub Copilot CLI. The skill, the instructions and an entry with `"type": "local"` were tested with Copilot CLI on Linux: see [its page](copilot-cli.md). An entry with `"type": "stdio"`, as below, was not. That is a test of the files, not of VS Code.
 
 VS Code's documentation changed in 2026. What it used to call agent mode is now the Local harness, which the documentation calls deprecated, to be removed in February 2027. The documentation now describes the Copilot harness, whose runtime is shared with Copilot CLI and comes with VS Code ([agent harnesses](https://code.visualstudio.com/docs/agents/run/agent-harnesses), read 2026-12-24 in its source, the repository `microsoft/vscode-docs`). This page follows the Copilot harness.
 

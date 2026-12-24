@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with GitHub Copilot CLI 1.0.129 on Ubuntu 24.04 (x86-64), DeskHawk 0.2.1 in a debug build from source, with the built-in fake desktop behind it: the MCP server was added with the command below, and in a session without a sign-in the program showed it as connected with its eleven tools. It also listed the skill and the instructions line. With DeskHawk 0.2.1 or older one thing must hold for the plain entry to connect: see [the temporary folder](#the-temporary-folder). The code after 0.2.1 was tested the same day in the case that failed, and the plain entry connected. **Not tested:** Copilot CLI on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with GitHub Copilot CLI 1.0.129 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below, and in a session without a sign-in the program showed it as connected with its eleven tools. It also listed the skill and the instructions line. With DeskHawk 0.2.1 or older one thing must hold for the plain entry to connect: see [the temporary folder](#the-temporary-folder). The code after 0.2.1 was tested the same day in the case that failed, and the plain entry connected. **Not tested:** Copilot CLI on Windows or macOS, and a model using DeskHawk through it.
 
 ## What to install
 
@@ -52,7 +52,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ### The temporary folder
 
-When your terminal has no `TMPDIR`, which is usual on Linux, Copilot CLI gives an MCP server a temporary folder of its own: in the test the server's `TMPDIR` was a new folder such as `/tmp/copilot-7f18...`. When the terminal had a `TMPDIR`, the server got the same one.
+When your terminal has no `TMPDIR`, which is usual on Linux, Copilot CLI gives an MCP server a temporary folder of its own: in the test the server's `TMPDIR` was a new folder such as `/tmp/copilot-620c...`. When the terminal had a `TMPDIR`, the server got the same one.
 
 The code after 0.2.1 (not released yet) takes the folder of the engine host's socket from the system and reads no variable for it. With a build of it the plain entry connected without `XDG_RUNTIME_DIR` and without `TMPDIR` in the terminal, and you need nothing below.
 
@@ -92,10 +92,10 @@ On 2026-12-24, in an empty test folder with its own home folder, without a model
 | Step | Result |
 |---|---|
 | `copilot mcp add deskhawk -- deskhawk mcp` | `Added server "deskhawk"` |
-| A session with `XDG_RUNTIME_DIR` set, then `/mcp get deskhawk` | `"status": "connected"`, `tools (11)`: act, apps, clipboard, find, limit, look, see, status, stop, wait, windows |
-| A session without `XDG_RUNTIME_DIR` | `MCP servers: 1 failed (deskhawk)`, exit code 3, `cannot reach the engine host` |
-| The same session with a build of the code after 0.2.1, then `/mcp show deskhawk` | `MCP Servers reloaded: 1 server connected`, `"status": "connected"`, `tools (11)` |
-| The entry with `--env TMPDIR=/tmp`, without `XDG_RUNTIME_DIR`, then `/mcp list` | `deskhawk (DeskHawk) - connected` (the program prints a long dash there), and below it `Please use /login to sign in to use Copilot` |
+| DeskHawk 0.2.1: a session with `XDG_RUNTIME_DIR` set, then `/mcp get deskhawk` | `"status": "connected"`, `tools (11)`: act, apps, clipboard, find, limit, look, see, status, stop, wait, windows |
+| DeskHawk 0.2.1: a session with neither `XDG_RUNTIME_DIR` nor `TMPDIR`, then `/mcp get deskhawk` | `"status": "failed"`, exit code 3, `cannot reach the engine host` |
+| The same session with a build of the code after 0.2.1, then `/mcp get deskhawk` | `"status": "connected"`, `tools (11)` |
+| DeskHawk 0.2.1: the entry with `--env TMPDIR=/tmp`, without `XDG_RUNTIME_DIR`, then `/mcp get deskhawk` | `"status": "connected"`, `tools (11)` |
 | `deskhawk skill --install copilot --prefer`, then `copilot skill list` | `Personal skills: deskhawk` |
 | `copilot instruction list` | `Home copilot-instructions.md`, from `~/.copilot/copilot-instructions.md` |
 | The last two with `COPILOT_HOME` set | both read from that folder |

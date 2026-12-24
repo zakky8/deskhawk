@@ -10,7 +10,7 @@ Last updated: 2026-12-24.
 
 Install DeskHawk, run `deskhawk skill --install claude`, start a new session and ask Claude to use deskhawk for something in a desktop app. Claude then runs `deskhawk` commands that read the app's controls as text and act on them, with no screenshot needed at each step.
 
-**What is tested:** Claude in the Claude desktop app (Code tab), on Windows 11. **What is not:** Claude Code in a terminal. If you try it there, please [tell us what happened](https://github.com/zakky8/deskhawk/issues).
+**What is tested:** Claude in the Claude desktop app (Code tab), on Windows 11, as the maintainer reports; no log is published. **What is not:** Claude Code in a terminal. If you try it there, please [tell us what happened](https://github.com/zakky8/deskhawk/issues).
 
 ## Does Claude Code have its own computer use on Windows?
 
@@ -50,7 +50,7 @@ Ask:
 
 > Use deskhawk to open Calculator and work out 127 times 46.
 
-In a test on 2026-12-18 with Claude in the Claude desktop app (Code tab), a fresh agent loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The run took about 22 seconds, the model's own time included.
+The maintainer reports a test on 2026-12-18 with Claude in the Claude desktop app (Code tab), for which no transcript is published: a fresh agent loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The run took about 22 seconds, the model's own time included.
 
 A scripted run of a similar task on 2026-12-20 took 4 commands and 4,863 bytes of replies. That is an estimated 1,220 to 1,620 tokens (the pieces of text a model counts), about what one screenshot costs. The skill file, read once in a session, is not counted; with it the estimate is 2,840 to 3,790 tokens, two to three times one 1280×800 screenshot ([how this was worked out](benchmarks.md#what-a-whole-task-costs-to-read)).
 

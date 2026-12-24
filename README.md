@@ -52,7 +52,7 @@ DeskHawk is a command: there is no DeskHawk window to open. The programs are not
 
 | Your agent | Set it up | Status |
 |---|---|---|
-| Claude Code | `deskhawk skill --install claude` | Tested with Claude in the Claude desktop app (Code tab). In a terminal set up on Linux only, without a model |
+| Claude Code | `deskhawk skill --install claude` | The maintainer reports a Calculator task done with Claude in the Claude desktop app (Code tab); no log is published. In a terminal set up on Linux only, without a model |
 | Codex | `deskhawk skill --install codex` | Set up on Linux only, without a model. [Its default sandbox there blocks the commands](docs/agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands) |
 | Another agent that can run commands | Give it the text of `deskhawk skill` | No model has used it. Four more programs were set up on Linux |
 | An app over MCP | Add [`deskhawk mcp`](docs/mcp.md) to its settings | Automatic tests. Six agent programs started it on Linux, without a model. No desktop app tried |
@@ -153,8 +153,8 @@ CI means automatic runs on GitHub's computers.
 | Windows 10 | Not tested |
 | macOS | CI only. No person has reported using it |
 | Linux | CI and virtual displays. No person has reported using it |
-| Agents | Claude in the Claude desktop app (Code tab) finished a Calculator task. No other agent has used it with a model; six programs were [set up on Linux without one](docs/agents.md) |
-| MCP | Automatic tests. Six agent programs started the server on Linux and three listed its tools, without a model. No desktop app tried |
+| Agents | The maintainer reports that Claude in the Claude desktop app (Code tab) finished a Calculator task; no log is published. No other agent has used it with a model; six programs were [set up on Linux without one](docs/agents.md) |
+| MCP | Automatic tests. Six agent programs started the server on Linux and two listed its tools, without a model. No desktop app tried |
 | Voice pilot | Local stand-ins only, never a live provider |
 | Stop key | CI jobs pressed it. No person has in a test |
 | Pause while you use the PC | Automatic tests, one CI job on macOS, and a run by hand on a virtual Linux display. Not confirmed by a person at a real PC |

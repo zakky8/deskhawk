@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Claude Code 2.1.358 on Ubuntu 24.04 (x86-64), DeskHawk 0.2.1 in a debug build from source, with the built-in fake desktop behind it: the MCP server was added with the command below and connected, the program listed its eleven tools, and it listed the skill. No request went to a model in that test. On Windows 11 the Code tab of the Claude desktop app has used the skill on a real desktop: see [test status](../status.md#claude-code). **Not tested:** Claude Code in a terminal on Windows or macOS, and a model calling the MCP tools.
+**Status:** tested on 2026-12-24 with Claude Code 2.1.358 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected. No request went to a model in that test. **Not on record:** its list of the server's tools and its list of skills, because both need a session, and a session needs a sign-in. The maintainer reports that the Code tab of the Claude desktop app used the skill on Windows 11; no log is published: see [test status](../status.md#claude-code). **Not tested:** Claude Code in a terminal on Windows or macOS, and a model calling the MCP tools.
 
 Claude Code has a shell, so the skill is the main way in. It costs fewer tokens than MCP.
 
@@ -57,7 +57,7 @@ Use deskhawk to read what the Calculator window shows. Do not click anything.
 ## How to see that it works
 
 - The skill: type `/skills` in a session. The list should have `deskhawk`.
-- MCP: run `claude mcp list` in a folder you have trusted. It should print `deskhawk: deskhawk mcp - ✔ Connected`. In a session, `/mcp` shows the server and its eleven tools.
+- MCP: run `claude mcp list` in a folder you have trusted. It should print `deskhawk: deskhawk mcp - ✔ Connected`. In a session, `/mcp` should show the server and its eleven tools.
 - The answer should name what the Calculator's display shows. With the skill the agent runs `deskhawk see`; over MCP it calls the tool `see`. Each call is also a line in the audit log, in the folder that `deskhawk status` names.
 
 ## What was checked
@@ -68,10 +68,9 @@ On 2026-12-24, in an empty test folder with its own home folder, without a model
 |---|---|
 | `claude mcp add --scope user deskhawk -- deskhawk mcp` | `Added stdio MCP server deskhawk with command: deskhawk mcp to user config` |
 | `claude mcp list`, before the folder was trusted | `Not checked (folder not trusted; ...)`: run `claude` in the folder once and answer its question |
-| `claude mcp list`, after | `deskhawk: deskhawk mcp - ✔ Connected` |
-| `/mcp` in a session | `deskhawk`, `connected`, protocol `2026-07-28`, 11 tools: see, windows, find, act, wait, look, apps, clipboard, status, limit, stop |
-| `deskhawk skill --install claude`, then `/skills` | `deskhawk`, as a user skill |
+| `claude mcp list`, after the test had marked the folder as trusted | `deskhawk: deskhawk mcp - ✔ Connected` |
+| `/mcp` and `/skills` in a session | not on record: a session was not used, because it needs a sign-in |
 
-Claude Code marks seven of the tools as read-only, from what the server says about them: see, windows, find, wait, look, apps and status.
+The server marks seven of its tools as read-only: see, windows, find, wait, look, apps and status.
 
 Back to [all agent programs](../agents.md).

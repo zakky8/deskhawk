@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** not tested, and goose was not installed. Its documentation names no way to list an extension's tools before a model provider is set up, and the test used no model key.
+**Status:** on 2026-12-24, on Ubuntu 24.04 (x86-64), goose 1.64.0 listed the skill and showed the entry below; the server was not started. **Not tested:** goose with the server running, goose on Windows or macOS, and a model using DeskHawk through it.
 
 goose moved in 2026: its repository is now `aaif-goose/goose`, and its README says it is part of the Agentic AI Foundation at the Linux Foundation ([README](https://github.com/aaif-goose/goose#readme), read 2026-12-24).
 
@@ -50,7 +50,7 @@ extensions:
     timeout: 300
 ```
 
-These lines follow the shape of the documentation's example. They have not been run.
+These lines follow the shape of the documentation's example. `goose info -v` reads these lines; goose has not started the server from them.
 
 ## Try it
 
