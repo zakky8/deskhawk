@@ -1,8 +1,9 @@
 //! The audit log: one JSON line per `act` step, in one file per UTC day.
 //!
-//! A line holds the time, the name the caller gave itself, the step echo the
-//! backend marked safe to log, the effect, the route, the error code and the
-//! duration. Nothing else from the
+//! A line holds the time, the name the caller gave itself, the step, the
+//! effect, the route, the error code and the duration. The step is the echo of
+//! the engine, but of a text that was typed or set only the length is written,
+//! see [`logged`]. Nothing else from the
 //! screen is written: no reasons, no changes, no titles. Every change of the
 //! app limit, and every question about one with its answer, is a line too,
 //! and so is every start of an engine host, and every question about reading
@@ -17,7 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskhawk_core::StepResult;
+use deskhawk_core::{Step, StepResult};
 use serde_json::{json, Value};
 
 use crate::format::{code_word, effect_word};
@@ -66,20 +67,20 @@ impl Audit {
         self.dir.as_deref()
     }
 
-    /// Append one line per step of a call by `client`. Never fails the
-    /// caller.
-    pub fn record(&mut self, client: &str, results: &[StepResult]) {
-        self.record_at(SystemTime::now(), client, results);
+    /// Append one line per result of a call by `client` with these steps.
+    /// Never fails the caller.
+    pub fn record(&mut self, client: &str, steps: &[Step], results: &[StepResult]) {
+        self.record_at(SystemTime::now(), client, steps, results);
     }
 
-    fn record_at(&mut self, now: SystemTime, client: &str, results: &[StepResult]) {
+    fn record_at(&mut self, now: SystemTime, client: &str, steps: &[Step], results: &[StepResult]) {
         if results.is_empty() {
             return;
         }
         let stamp = Utc::from(now);
         let mut text = String::new();
         for r in results {
-            text.push_str(&line(&stamp, client, r));
+            text.push_str(&line(&stamp, client, &logged(steps, r), r));
             text.push('\n');
         }
         self.append(&stamp, &text);
@@ -139,7 +140,19 @@ pub fn client_json(client: &str) -> Value {
     }
 }
 
-fn line(stamp: &Utc, client: &str, r: &StepResult) -> String {
+/// The step of a result as the log has it. The echo in the result is made for
+/// the reply and quotes the text of a `type` or a `set`, so for these two the
+/// log has a line of its own with the length. A result that fits no step of
+/// the call gives the name of its step only.
+fn logged(steps: &[Step], r: &StepResult) -> String {
+    match steps.get(r.index) {
+        Some(step @ (Step::Type { .. } | Step::Set { .. })) => crate::limit::echo(step),
+        Some(_) => r.step.clone(),
+        None => r.step.split(' ').next().unwrap_or("").to_string(),
+    }
+}
+
+fn line(stamp: &Utc, client: &str, step: &str, r: &StepResult) -> String {
     let ms = if r.ms.is_finite() {
         (r.ms * 10.0).round() / 10.0
     } else {
@@ -149,7 +162,7 @@ fn line(stamp: &Utc, client: &str, r: &StepResult) -> String {
         "t": stamp.iso(),
         "client": client_json(client),
         "i": r.index,
-        "step": r.step,
+        "step": step,
         "effect": effect_word(r.effect),
         "route": r.route,
         "error": r.error.map(code_word),
@@ -233,7 +246,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use deskhawk_core::{Effect, ErrorCode};
     use serde_json::Value;
@@ -250,6 +263,48 @@ mod tests {
             .join(format!("deskhawk-unit-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// A text for a test to type, which no file holds by chance.
+    pub(crate) const TYPED: &str = "vexil 7Q4zK ornithopter";
+
+    /// Every file under this folder with what is in it.
+    pub(crate) fn files_under(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files_under(&path));
+            } else {
+                let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                found.push((path, text));
+            }
+        }
+        found
+    }
+
+    /// The lines of the log in `dir/audit`, once it is sure that no file
+    /// under `dir` holds a part of [`TYPED`].
+    pub(crate) fn lines_without_the_text(dir: &Path) -> Vec<Value> {
+        let files = files_under(dir);
+        for (path, text) in &files {
+            for part in TYPED.split(' ') {
+                assert!(!text.contains(part), "{part} in {path:?}: {text}");
+            }
+        }
+        let mut lines = Vec::new();
+        for (path, text) in files {
+            if path.parent() == Some(&dir.join("audit")) {
+                lines.extend(text.lines().map(|l| serde_json::from_str(l).unwrap()));
+            }
+        }
+        lines
+    }
+
+    fn invoke(target: &str) -> Step {
+        Step::Invoke {
+            target: target.into(),
+        }
     }
 
     fn result(index: usize, step: &str, effect: Effect, error: Option<ErrorCode>) -> StepResult {
@@ -319,20 +374,26 @@ mod tests {
         let dir = scratch("audit-lines");
         let mut audit = Audit::at(&dir);
         let when = UNIX_EPOCH + Duration::from_millis((20_805 * 86_400 + 3_661) * 1000 + 7);
+        let typed = Step::Type {
+            text: "twelve signs".into(),
+            into: None,
+        };
         audit.record_at(
             when,
             "claude",
+            &[invoke("e32"), typed],
             &[
                 result(0, "click e32", Effect::Confirmed, None),
                 result(
                     1,
-                    "type <12 chars>",
+                    "type \"twelve signs\"",
                     Effect::Failed,
                     Some(ErrorCode::StaleRef),
                 ),
             ],
         );
-        audit.record_at(when, "", &[result(0, "invoke e1", Effect::NoChange, None)]);
+        let last = [result(0, "invoke e1", Effect::NoChange, None)];
+        audit.record_at(when, "", &[invoke("e1")], &last);
         let text = fs::read_to_string(dir.join("2026-12-18.jsonl")).unwrap();
         let lines: Vec<Value> = text
             .lines()
@@ -356,10 +417,40 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Whatever the echo of a result says, and whichever step it is for.
+    #[test]
+    fn the_log_has_the_length_of_a_text_and_never_the_text() {
+        let steps = [
+            Step::Set {
+                target: "e5".into(),
+                text: TYPED.into(),
+            },
+            invoke("e1"),
+            Step::Type {
+                text: "\u{65e5}\u{672c}".into(),
+                into: Some("e7".into()),
+            },
+        ];
+        let echo = format!("set e5 \"{TYPED}\"");
+        let of =
+            |index: usize, echo: &str| logged(&steps, &result(index, echo, Effect::Skipped, None));
+        assert_eq!(of(0, &echo), "set e5 <23 chars>");
+        // Characters are counted, not bytes.
+        assert_eq!(
+            of(2, "type \"\u{65e5}\u{672c}\" into e7"),
+            "type <2 chars> into e7"
+        );
+        // Every other step stays as the engine tells it.
+        assert_eq!(of(1, "invoke e1 as told"), "invoke e1 as told");
+        // A result for a step that was not in the call.
+        assert_eq!(of(3, &echo), "set");
+    }
+
     #[test]
     fn off_writes_nothing_and_a_bad_folder_never_fails_the_call() {
         let mut off = Audit::off();
-        off.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
+        let done = [result(0, "invoke e1", Effect::Confirmed, None)];
+        off.record("cli", &[invoke("e1")], &done);
         assert!(off.dir().is_none());
 
         // A file where the folder should be: the write fails, the call does not.
@@ -368,8 +459,8 @@ mod tests {
         let blocker = base.join("not-a-folder");
         fs::write(&blocker, b"x").unwrap();
         let mut audit = Audit::at(&blocker);
-        audit.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
-        audit.record("cli", &[result(0, "click e1", Effect::Confirmed, None)]);
+        audit.record("cli", &[invoke("e1")], &done);
+        audit.record("cli", &[invoke("e1")], &done);
         assert!(audit.reported);
         let _ = fs::remove_dir_all(&base);
     }
@@ -393,9 +484,9 @@ mod tests {
             }
             std::os::unix::fs::symlink(&target, &link).unwrap();
             let mut audit = Audit::at(&dir);
-            let steps = [result(0, "click e1", Effect::Confirmed, None)];
-            audit.record_at(when, "cli", &steps);
-            audit.record_at(when, "cli", &steps);
+            let done = [result(0, "invoke e1", Effect::Confirmed, None)];
+            audit.record_at(when, "cli", &[invoke("e1")], &done);
+            audit.record_at(when, "cli", &[invoke("e1")], &done);
             assert_eq!(fs::read_to_string(&target).ok().as_deref(), text);
             assert!(audit.reported, "it is said once on stderr");
         }
@@ -423,8 +514,8 @@ mod tests {
             let dir = base.clone();
             std::thread::spawn(move || {
                 let mut audit = Audit::at(dir);
-                let steps = [result(0, "click e1", Effect::Confirmed, None)];
-                audit.record_at(when, "cli", &steps);
+                let results = [result(0, "invoke e1", Effect::Confirmed, None)];
+                audit.record_at(when, "cli", &[invoke("e1")], &results);
                 let _ = done.send(audit.reported);
             });
             wait.recv_timeout(Duration::from_secs(10))

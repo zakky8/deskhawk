@@ -116,7 +116,7 @@ fn run(
             audit
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .record(&crate::presence::client_now(), &results);
+                .record(&crate::presence::client_now(), &steps, &results);
             value(&results)
         }
         "changes" => {
@@ -452,6 +452,74 @@ mod tests {
         let v = ask(&desktop, json!({ "op": "changes", "since": 0 }));
         assert_eq!(v["ok"]["seq"], 1);
         assert_eq!(v["ok"]["changes"].as_array().map(Vec::len), Some(1));
+    }
+
+    /// The answer still has what was typed and set, and the log its length.
+    #[test]
+    fn typed_and_set_text_is_in_the_answer_and_not_on_the_disk() {
+        use crate::audit::tests::{lines_without_the_text, TYPED};
+        let set = |target: &str| Step::Set {
+            target: target.into(),
+            text: TYPED.into(),
+        };
+        let typed = |into: Option<&str>| Step::Type {
+            text: TYPED.into(),
+            into: into.map(String::from),
+        };
+        let steps = [
+            set("e3"),
+            typed(Some("e3")),
+            typed(None),
+            set("e404"),
+            typed(Some("e3")),
+        ];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("deskhawk-unit-remote-typed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let audit = Mutex::new(Audit::at(dir.join("audit")));
+        let desktop = FakeDesktop::new();
+        let params = json!({ "op": "act", "steps": steps, "stop_on_error": false });
+        let v =
+            crate::presence::acting_as("a program", || serve(&desktop, &audit, &params, &|| false));
+        let results: Vec<StepResult> = serde_json::from_value(v["ok"].clone()).unwrap();
+        let shown: Vec<&str> = results.iter().map(|r| r.step.as_str()).collect();
+        let quoted = format!("\"{TYPED}\"");
+        assert_eq!(
+            shown,
+            [
+                format!("set e3 {quoted}"),
+                format!("type {quoted} into e3"),
+                format!("type {quoted}"),
+                // No such control, so nobody can tell whether it is for a
+                // password.
+                "set e404 <23 chars>".to_string(),
+                format!("type {quoted} into e3"),
+            ]
+        );
+        let lines = lines_without_the_text(&dir);
+        let logged: Vec<&Value> = lines.iter().map(|l| &l["step"]).collect();
+        assert_eq!(
+            logged,
+            [
+                "set e3 <23 chars>",
+                "type <23 chars> into e3",
+                "type <23 chars>",
+                "set e404 <23 chars>",
+                "type <23 chars> into e3",
+            ]
+        );
+        for (n, (line, r)) in lines.iter().zip(&results).enumerate() {
+            assert_eq!(line["i"], n);
+            assert_eq!(line["client"], "a program");
+            assert!(line["t"].is_string() && line["ms"].is_number(), "{line}");
+            assert_eq!(line["effect"], crate::format::effect_word(r.effect));
+            assert_eq!(line["route"], r.route);
+            assert_eq!(line["error"], json!(r.error.map(crate::format::code_word)));
+        }
+        assert_eq!(lines[0]["effect"], "confirmed");
+        assert_eq!(lines[3]["error"], "stale_ref");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
