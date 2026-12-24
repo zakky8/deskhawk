@@ -13,7 +13,7 @@ description: DeskHawk is an open-source computer use CLI. It lets Claude Code an
 
 DeskHawk is a desktop automation tool for AI coding agents. It reads the real buttons, fields and text of a window through the system's accessibility API (UI Automation on Windows), prints them as short lines of text, and clicks, types and presses keys. Every reply says what changed. Any agent that can run a shell command can use it, and it sends no telemetry.
 
-It is tested on Windows 11, with Claude in the Claude desktop app. Claude Code in a terminal and Codex are untested. macOS has run in CI only, Linux in CI and on virtual displays, and no person has reported using them on their own desktop ([test status](status.md)).
+It is tested on Windows 11, with Claude in the Claude desktop app. Claude Code in a terminal, Codex and four more agent programs have been set up with it on Linux and checked without a model; no model has used it through them. macOS has run in CI only, Linux in CI and on virtual displays, and no person has reported using them on their own desktop ([test status](status.md)).
 
 ```
 > deskhawk see
@@ -56,6 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | s
 - [Test status: what was tested, where and when](status.md)
 - [Computer use tools compared](alternatives.md)
 - [Command reference](commands.md)
+- [Use DeskHawk from your agent program](agents.md): one page per program, with what was tested
 - [MCP server for apps without a shell](mcp.md)
 - [Architecture](architecture.md)
 - [Safety model](safety.md)

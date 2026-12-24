@@ -64,6 +64,8 @@ Name DeskHawk in the request, or Claude may pick its own computer-use tool. To m
 
 For Codex: `deskhawk skill --install codex`. More: [Claude Code on Windows](docs/claude-code-windows.md), [other agents](docs/install.md#connect-an-agent).
 
+Every agent program has a page of its own, with what was tested and when: [docs/agents.md](docs/agents.md).
+
 ### 2. Apps without a shell, over MCP (optional)
 
 The app starts `deskhawk mcp`, a server on standard input and output with eleven tools. Add this to the app's MCP settings:
@@ -79,7 +81,7 @@ The app starts `deskhawk mcp`, a server on standard input and output with eleven
 }
 ```
 
-It adds 8,929 bytes of tool descriptions and instructions to every session, against 275 characters for the skill, so use path 1 when your agent can run commands. Automatic tests talk to the server as an MCP client does. No real MCP app has been tried with it yet, neither Claude Desktop nor Cursor, Windsurf or Cline. Where the settings file is for each: [docs/mcp.md](docs/mcp.md).
+It adds 8,929 bytes of tool descriptions and instructions to every session, against 275 characters for the skill, so use path 1 when your agent can run commands. Automatic tests talk to the server as an MCP client does. On 2026-12-24 six agent programs started it on Linux, and three of them listed its tools, with no model behind them. No model has used it through a real app yet, and no desktop app such as Claude Desktop, Cursor, Windsurf or Cline has been tried. Where the settings file is for each: [docs/mcp.md](docs/mcp.md).
 
 ### 3. Voice (experimental)
 
@@ -87,7 +89,7 @@ It adds 8,929 bytes of tool descriptions and instructions to every session, agai
 
 ### What has been tested
 
-Tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Claude in the Claude desktop app's Code tab is the only agent tried so far; Claude Code in a terminal and Codex are untested. The programs are not code-signed ([verify a download](SECURITY.md#verify-a-download)). All of it, with dates: [test status](docs/status.md).
+Tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Claude in the Claude desktop app's Code tab is the only agent that has used it so far. Claude Code in a terminal, Codex and four more agent programs have been set up with it on Linux and checked without a model. The programs are not code-signed ([verify a download](SECURITY.md#verify-a-download)). All of it, with dates: [test status](docs/status.md).
 
 ## What it is
 
@@ -194,7 +196,7 @@ What each control covers and how it was tested: [docs/safety.md](docs/safety.md)
 - **The question box** for a wider limit, a resume and the clipboard: no person has seen it on a real screen. A CI job is written to show it on a hosted Windows desktop and answer it.
 - **The question before a risky press**: automatic tests with a pretend desktop. On a real one, a CI job on Windows tried it with one button of the project's own test window, and a script answered the box. No person has seen the box.
 - **Agents:** Claude in the Claude desktop app finished a Calculator task in four commands. Others are untested.
-- **MCP:** no real MCP app has used the server.
+- **MCP:** no model has used the server through a real MCP app. Six agent programs have started it on Linux, without a model.
 - **Voice pilot:** experimental, never connected to a live provider.
 - **Downloads:** SHA-256 checksums and build provenance, but no code signature.
 
