@@ -40,11 +40,12 @@ Every test ran on Ubuntu 24.04 (x86-64) with DeskHawk 0.2.1 in a debug build fro
 
 ## What the tests found
 
-- **Codex on Linux:** with Codex's default sandbox a `deskhawk` command cannot reach the engine host. Starting the host in another terminal does not help. The MCP way was not affected. [Details](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands).
-- **GitHub Copilot CLI:** it starts an MCP server with a temporary folder of its own. On a system without `XDG_RUNTIME_DIR` the server then looks for the engine host in the wrong place. [Details and a way around it](agents/copilot-cli.md#the-temporary-folder).
+- **Codex on Linux, the commands:** with Codex's default sandbox a `deskhawk` command cannot reach the engine host. The sandbox refuses every connection to a socket file, so starting the host in another terminal does not help. [Details](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands).
+- **Codex on Linux, MCP:** Codex hands an MCP server neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`, which DeskHawk uses to find the engine host of a desktop session. One line in the entry hands them on. [Details](agents/codex.md#on-a-linux-desktop-add-one-line).
+- **GitHub Copilot CLI:** when the terminal has no `TMPDIR`, it starts an MCP server with a temporary folder of its own. On a system without `XDG_RUNTIME_DIR` the server then looks for the engine host in the wrong place. [Details and a way around it](agents/copilot-cli.md#the-temporary-folder).
 - **opencode:** `opencode mcp list` says that no server is configured for a few seconds after a server was added.
 
-Neither of the first two is fixed in DeskHawk. Both come from where the engine host keeps its socket on Linux and macOS, which is part of how DeskHawk keeps other users out, so it is not changed in passing.
+None of the first three is fixed in DeskHawk. The second and the third come from the fact that DeskHawk works out the place of the engine host's socket on Linux and macOS from variables that a program can change or leave out. That place is part of how DeskHawk keeps other users out, so it is not changed in passing. The first is the sandbox doing what it is for, and DeskHawk will not go around it.
 
 ## Any other agent
 
