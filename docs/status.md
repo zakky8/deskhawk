@@ -6,7 +6,7 @@ last_modified_at: 2026-12-24
 
 # What has been tested in DeskHawk, and what has not
 
-This page holds the full dated record of what has been tested, where, and what has not; the README has a one-line summary of each part.
+This page holds the full dated record of what has been tested, where, and what has not. The README has a short table of the main parts only and leaves several parts out.
 
 ## Windows 11 (x64)
 
