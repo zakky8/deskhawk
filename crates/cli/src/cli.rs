@@ -9,8 +9,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
@@ -38,7 +37,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "wait" => wait(rest, common),
         "look" => look(rest, common),
         "status" => status(rest, common),
-        "stop" => stop(rest, common),
+        "stop" => crate::stop::run(rest, common),
         "resume" => resume(rest, common),
         "limit" => limit(rest, common),
         "confirm" => confirm(rest, common),
@@ -67,7 +66,7 @@ fn text_of(result: &Value) -> &str {
 
 /// Print a tool result: its text, or its structured content with `--json`.
 /// Returns the exit code.
-fn show(result: &Value, as_json: bool) -> i32 {
+pub(crate) fn show(result: &Value, as_json: bool) -> i32 {
     if as_json {
         print(&format!("{}\n", result["structuredContent"]));
     } else {
@@ -476,223 +475,6 @@ fn name_place(result: &mut Value, place: &str) {
         let said = block["text"].as_str().unwrap_or("").trim_end();
         block["text"] = json!(format!("{said}\nengine host listens on: {place}"));
     }
-}
-
-/// Put the stop on record in `dir` for the next engine host. An error is
-/// what the person is told.
-fn record_stop(dir: Option<&Path>, reason: &str) -> Result<(), String> {
-    let dir = dir.ok_or("there is no state folder to record the stop in")?;
-    let on_record = if reason.is_empty() {
-        "stopped from the command line"
-    } else {
-        reason
-    };
-    state::write_stop(dir, on_record, SystemTime::now())
-        .map_err(|e| format!("cannot record the stop in {}: {e}", dir.display()))
-}
-
-/// How long a stop waits for its own engine host, and then for all others
-/// together. A host takes a stop while its other calls run, so one that is
-/// silent for so long is not at work.
-const STOP_WAIT: Duration = Duration::from_secs(5);
-
-/// Something that a stop asks in a thread of its own, so that nothing at the
-/// other end can hold the stop up: not what never answers, not what answers
-/// without end, and not what does not even take the connection. A thread
-/// that is still waiting ends with this program.
-struct Asked<T> {
-    whom: String,
-    answer: mpsc::Receiver<Result<T, Fail>>,
-    until: Instant,
-}
-
-impl<T: Send + 'static> Asked<T> {
-    fn new(whom: String, ask: impl FnOnce() -> Result<T, Fail> + Send + 'static) -> Self {
-        let (tell, answer) = mpsc::channel();
-        // Without a thread `tell` is dropped, and there is no answer.
-        let _ = std::thread::Builder::new().spawn(move || tell.send(ask()));
-        Self {
-            whom,
-            answer,
-            until: Instant::now() + STOP_WAIT,
-        }
-    }
-
-    fn answer(self) -> Result<T, Fail> {
-        let left = self.until.saturating_duration_since(Instant::now());
-        self.answer.recv_timeout(left).unwrap_or_else(|_| {
-            Err(Fail::Unreachable(format!(
-                "{} did not answer within {} s",
-                self.whom,
-                STOP_WAIT.as_secs()
-            )))
-        })
-    }
-}
-
-/// Where this command's own engine host is.
-fn own_place(fake: bool) -> Result<String, Fail> {
-    // The default name can depend on who answers there.
-    Asked::new("an engine host".into(), move || client::pipe_name(fake)).answer()
-}
-
-/// Tell the host at `place` to stop, through the door that `reach` opens.
-/// The answer is `None` when nobody is there.
-fn tell_to_stop(
-    place: &str,
-    client: &str,
-    reason: &str,
-    reach: fn(&str, &str) -> Result<Option<Door>, Fail>,
-) -> Asked<Option<Value>> {
-    let mut arguments = json!({ "stop": true });
-    if !reason.is_empty() {
-        arguments["reason"] = json!(reason);
-    }
-    let (client, to) = (client.to_string(), place.to_string());
-    Asked::new(format!("the engine host on {place}"), move || {
-        reach(&client, &to)?
-            .map(|mut door| door.call("status", arguments))
-            .transpose()
-    })
-}
-
-/// A stop on its way to every engine host of this user.
-struct Stopping<'a> {
-    reason: &'a str,
-    /// The state folder; the fake desktop can have none.
-    dir: Option<PathBuf>,
-    /// The first answer of a host.
-    answer: Option<Value>,
-    /// The first place that could not be asked.
-    trouble: Option<Fail>,
-}
-
-impl Stopping<'_> {
-    /// Take what a host said, if there is one. A failure to reach it puts the
-    /// stop on record at once, before anything else is tried.
-    fn hear(&mut self, said: Result<Option<Value>, Fail>) -> Result<(), Fail> {
-        match said {
-            Ok(Some(answer)) => {
-                self.answer.get_or_insert(answer);
-            }
-            Ok(None) => {}
-            Err(fail @ Fail::Unreachable(_)) => self.failed(fail),
-            Err(fail) => return Err(fail),
-        }
-        Ok(())
-    }
-
-    fn failed(&mut self, fail: Fail) {
-        if self.trouble.is_none() {
-            // `end` writes it again, and says what went wrong with it.
-            let _ = record_stop(self.dir.as_deref(), self.reason);
-            self.trouble = Some(fail);
-        }
-    }
-
-    /// Some place could not be asked: say where the stop is on record, show
-    /// what a host answered, and end with that failure.
-    fn end_in_trouble(self, fail: Fail, json: bool) -> Fail {
-        match (record_stop(self.dir.as_deref(), self.reason), &self.dir) {
-            (Err(why), _) => crate::warn(&format!("the stop is not on record: {why}")),
-            (Ok(()), Some(dir)) => crate::warn(&format!(
-                "the stop is on record in {}; the next engine host starts stopped",
-                dir.display()
-            )),
-            (Ok(()), None) => {}
-        }
-        if let Some(answer) = &self.answer {
-            show(answer, json);
-        }
-        fail
-    }
-}
-
-/// `deskhawk stop [reason]`. It never starts an engine: with no host
-/// running nothing is acting, and the stop goes on record for the next one.
-///
-/// On macOS and Linux it also asks the other places where a host of this
-/// user can be (see [`client::other_places`]). A place that fails, or does
-/// not answer in time, does not keep the stop from the others: it goes on
-/// record too, and the first failure is what the command ends with.
-fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
-    let p = parse("stop", rest, &[], &[], 64, &mut common)?;
-    if common.help {
-        return help();
-    }
-    let reason = p.positional.join(" ");
-    let name = common.client_name()?;
-    let mut stopping = Stopping {
-        reason: reason.trim(),
-        dir: state::dir(common.fake),
-        answer: None,
-        trouble: None,
-    };
-
-    let (fake, reason) = (common.fake, stopping.reason);
-    let ask_own = |place: Result<String, Fail>| {
-        tell_to_stop(&place?, &name, reason, Door::existing_at).answer()
-    };
-    let own = own_place(fake);
-    let known = own.as_ref().ok().cloned();
-    stopping.hear(ask_own(own))?;
-    let mut unrecorded = None;
-    if stopping.answer.is_none() && stopping.trouble.is_none() {
-        // The next host here is to start stopped, whatever another place
-        // answers.
-        unrecorded = record_stop(stopping.dir.as_deref(), reason).err();
-    }
-    let others = Asked::new("an engine host".into(), move || {
-        client::other_places(fake, known.as_deref())
-    });
-    let (places, failed) = match others.answer() {
-        Err(fail @ Fail::Unreachable(_)) => (Vec::new(), vec![fail]),
-        found => found?,
-    };
-    // All at once: together they take no longer than one.
-    let asked: Vec<_> = places
-        .iter()
-        .map(|place| tell_to_stop(place, &name, reason, Door::existing_elsewhere))
-        .collect();
-    for one in asked {
-        stopping.hear(one.answer())?;
-    }
-    for fail in failed {
-        stopping.failed(fail);
-    }
-    if stopping.answer.is_none() && stopping.trouble.is_none() {
-        // Tried once more, because nothing else holds this stop.
-        unrecorded = record_stop(stopping.dir.as_deref(), reason).err();
-        if let Some(why) = unrecorded.take() {
-            return Err(Fail::Runtime(match stopping.dir {
-                Some(_) => why,
-                None => format!("no engine host is running, and {why}"),
-            }));
-        }
-        // A host may have come up in between, too late to read the record.
-        stopping.hear(ask_own(own_place(fake)))?;
-    }
-    if let Some(fail) = stopping.trouble.take() {
-        return Err(stopping.end_in_trouble(fail, common.json));
-    }
-    if let Some(answer) = &stopping.answer {
-        let code = show(answer, common.json);
-        return match unrecorded {
-            None => Ok(code),
-            Some(why) => Err(Fail::Runtime(format!(
-                "another engine host was stopped, but the stop is not on record: {why}"
-            ))),
-        };
-    }
-    if common.json {
-        print(&format!(
-            "{}\n",
-            json!({ "state": "stopped", "host_pid": null, "recorded": true })
-        ));
-    } else {
-        print("no engine host is running; the stop is on record and the next one starts stopped\n");
-    }
-    Ok(0)
 }
 
 /// Wait until no host listens on the pipe `place` any more. The name is not
@@ -1175,60 +957,6 @@ mod tests {
         let mut bare = json!({ "isError": true });
         name_place(&mut bare, "x");
         assert_eq!(bare, json!({ "isError": true }));
-    }
-
-    /// With a folder of the test's own, not the real socket folder, which
-    /// another program may be using: a folder that others can enter is
-    /// refused as one of another user is.
-    #[cfg(unix)]
-    #[test]
-    fn a_stop_that_is_refused_at_the_socket_folder_goes_on_record() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!("deskhawk-refused-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let socket = dir.join("main.sock");
-        let host = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        host.set_nonblocking(true).unwrap();
-        let state = dir.join("state");
-        let mut stopping = Stopping {
-            reason: "the test",
-            dir: Some(state.clone()),
-            answer: None,
-            trouble: None,
-        };
-        let place = socket.to_str().unwrap();
-        let said = tell_to_stop(place, "test", "the test", Door::existing_at).answer();
-        assert!(stopping.hear(said).is_ok());
-        assert!(host.accept().is_err(), "nothing was sent there");
-        assert!(stopping.answer.is_none());
-        // This failure is exit code 3.
-        assert!(matches!(stopping.trouble, Some(Fail::Unreachable(_))));
-        assert_eq!(state::read_stop(&state).unwrap().reason, "the test");
-        // The record and its folder are for this user alone.
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        let record = state.join(state::STOP_FILE);
-        assert_eq!((mode(&state), mode(&record)), (0o700, 0o600));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Later failures are often the same one again. The first is the one of
-    /// the command's own place when that failed.
-    #[test]
-    fn a_stop_ends_with_its_first_failure() {
-        let mut stopping = Stopping {
-            reason: "the test",
-            dir: None,
-            answer: None,
-            trouble: None,
-        };
-        for why in ["the first", "the second"] {
-            let said = Err(Fail::Unreachable(why.into()));
-            assert!(stopping.hear(said).is_ok());
-        }
-        assert!(matches!(stopping.trouble, Some(Fail::Unreachable(why)) if why == "the first"));
     }
 
     #[test]

@@ -887,6 +887,19 @@ fn prefer_names_the_file_that_codex_reads_in_place_of_its_own() {
     }
 }
 
+/// A mistake in how the command was written is told before anything is done.
+#[test]
+fn a_stop_with_a_name_that_cannot_be_used_is_not_on_record() {
+    let bed = Bed::new("stop-name");
+    let mut stop = bed.command(&["--fake", "stop"]);
+    stop.env("DESKHAWK_PIPE", "a/b");
+    let (code, out, err) = finish(stop.output().expect("the program runs"));
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    let says = "deskhawk: DESKHAWK_PIPE must be 1 to 128 ";
+    assert!(err.starts_with(says), "{err}");
+    assert!(!bed.state().join("stopped").exists());
+}
+
 /// With no host and no record the stop is nowhere, and that is no success.
 #[test]
 fn a_stop_that_nobody_hears_and_that_is_not_on_record_is_an_error() {
@@ -2023,7 +2036,7 @@ fn a_pipe_name_does_not_go_with_shutdown() {
 
 /// A stand-in for a host of 0.2.0 or 0.2.1 on this socket, which no new host
 /// would take. It answers one client and returns what that one asked for,
-/// or nothing when nobody came.
+/// or nothing when nobody came within the time of a stop.
 #[cfg(unix)]
 fn stand_in(
     socket: &std::path::Path,
@@ -2036,9 +2049,11 @@ fn stand_in(
     let listener = std::os::unix::net::UnixListener::bind(socket).expect("a socket");
     let serve = |listener: std::os::unix::net::UnixListener| {
         std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("a client");
-            let mut out = stream.try_clone().expect("two halves");
             let mut asked = Vec::new();
+            let Some(stream) = first_client(&listener) else {
+                return asked;
+            };
+            let mut out = stream.try_clone().expect("two halves");
             for line in BufReader::new(stream).lines() {
                 let ask = json_of(&line.expect("a line"));
                 let reply = json!({
@@ -2054,6 +2069,25 @@ fn stand_in(
         })
     };
     (listener, serve)
+}
+
+/// The first client of a stand-in, unless none comes within the time of a
+/// stop. A test whose stop asks nobody fails then and does not hang.
+#[cfg(unix)]
+fn first_client(
+    listener: &std::os::unix::net::UnixListener,
+) -> Option<std::os::unix::net::UnixStream> {
+    listener.set_nonblocking(true).expect("a socket");
+    let begun = Instant::now();
+    while begun.elapsed() < STOP_LIMIT {
+        if let Ok((stream, _)) = listener.accept() {
+            stream.set_nonblocking(false).expect("a socket");
+            stream.set_read_timeout(Some(STOP_LIMIT)).expect("a limit");
+            return Some(stream);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
 }
 
 /// A host of 0.2.0 or 0.2.1 took its folder from the variables. `stop` with
@@ -2145,9 +2179,9 @@ fn stopped(mut stop: Command) -> (i32, String, String, Duration) {
 }
 
 /// More than a stop may take: it waits 5 s for its own host and then 5 s for
-/// all the others together.
+/// all the others together, as the pages say.
 #[cfg(unix)]
-const STOP_LIMIT: Duration = Duration::from_secs(14);
+const STOP_LIMIT: Duration = Duration::from_secs(12);
 
 /// The host elsewhere stops, but the next one here would not start stopped.
 #[cfg(unix)]
@@ -2191,6 +2225,41 @@ fn a_stop_prints_what_its_own_host_says_and_reaches_the_other() {
     assert_eq!(asked[1]["params"]["arguments"]["stop"], true);
     assert_eq!(state_of(&bed, &bed.pipe).expect("a host").1, "stopped");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A system that starts no more threads: nobody can be asked without the risk
+/// of a wait without end, so the stop goes on record and says the cause.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_that_can_start_no_thread_is_on_record_and_says_so() {
+    use std::os::unix::process::CommandExt;
+
+    let mut bed = Bed::new("threads");
+    bed.start_host(&[]);
+    let mut stop = bed.command(&["--fake", "stop", "the", "test"]);
+    // SAFETY: one plain call between fork and exec, on this child alone.
+    unsafe {
+        stop.pre_exec(|| {
+            let none = libc::rlimit {
+                rlim_cur: 1,
+                rlim_max: 1,
+            };
+            match libc::setrlimit(libc::RLIMIT_NPROC, &none) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    let (code, out, err, took) = stopped(stop);
+    assert_eq!((code, out.as_str()), (3, ""), "after {took:?}: {err}");
+    let says = "\ndeskhawk: cannot look for the engine host's socket: no thread could be started";
+    assert!(err.contains(says), "{err}");
+    assert!(
+        err.starts_with("deskhawk: the stop is on record in "),
+        "{err}"
+    );
+    let record = std::fs::read_to_string(bed.state().join("stopped")).expect("the record");
+    assert!(record.contains("the test"), "{record}");
 }
 
 /// Any program of this user can put a socket where an older host could be.

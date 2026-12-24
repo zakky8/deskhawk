@@ -49,6 +49,7 @@ mod shorthand;
 mod skill;
 mod state;
 mod steps;
+mod stop;
 mod tools;
 #[cfg(test)]
 mod window_tests;
