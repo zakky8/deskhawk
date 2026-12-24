@@ -917,7 +917,7 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let p = parse(
         "serve",
         rest,
-        &["--idle-exit-s", "--presence", "--pace"],
+        &["--idle-exit-s", "--presence", "--pace", client::PIPE_OPTION],
         &["--shutdown"],
         0,
         &mut common,
@@ -934,6 +934,9 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     )
     .map_err(usage)?;
     if p.flags.contains(&"--shutdown") {
+        if p.text(client::PIPE_OPTION).is_some() {
+            return Err(usage("--pipe-name does not go with --shutdown"));
+        }
         let name = common.client_name()?;
         let Some(mut door) = Door::existing(common.fake, &name)? else {
             print("no engine host is running\n");
@@ -969,7 +972,7 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     };
     let folders = Folders::of(common.fake);
     let options = host::Options {
-        pipe: client::pipe_name(common.fake)?,
+        pipe: client::take_host_name(common.fake, p.text(client::PIPE_OPTION))?,
         idle_exit_s,
         state_dir: folders.own,
         default_dir: folders.default,

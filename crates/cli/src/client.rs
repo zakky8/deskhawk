@@ -13,6 +13,9 @@ use crate::Fail;
 
 /// Replaces the part of the pipe name after `deskhawk-`.
 pub const PIPE_VAR: &str = "DESKHAWK_PIPE";
+/// The same for a host that a door starts, as an option of `serve`. It is
+/// between the two and not in the help.
+pub const PIPE_OPTION: &str = "--pipe-name";
 /// Set to 1 to never start a host from a door.
 pub const NO_AUTOSTART_VAR: &str = "DESKHAWK_NO_AUTOSTART";
 /// How long a door waits for a host it has just started.
@@ -32,15 +35,22 @@ fn chosen_suffix() -> Result<Option<String>, Fail> {
     let Some(v) = std::env::var(PIPE_VAR).ok().filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let ok = v.len() <= 128
-        && v.bytes()
+    check_suffix(PIPE_VAR, &v)?;
+    Ok(Some(v))
+}
+
+/// Can `suffix`, given with `source`, be part of a pipe's name?
+fn check_suffix(source: &str, suffix: &str) -> Result<(), Fail> {
+    let ok = (1..=128).contains(&suffix.len())
+        && suffix
+            .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     if !ok {
         return Err(Fail::Usage(format!(
-            "{PIPE_VAR} must be 1 to 128 letters, digits, dots, dashes or underscores"
+            "{source} must be 1 to 128 letters, digits, dots, dashes or underscores"
         )));
     }
-    Ok(Some(v))
+    Ok(())
 }
 
 /// The full name of the host's pipe. The fake desktop gets a name of its
@@ -51,6 +61,25 @@ pub fn pipe_name(fake: bool) -> Result<String, Fail> {
         None => own_suffix(fake).map_err(|e| no_name(&e))?,
     };
     pipe::name_for(&suffix).map_err(|e| no_name(&e))
+}
+
+/// The full name of the pipe for the host that this process is about to be:
+/// `told` with the option, else the name that a door here would look for.
+///
+/// From here on the variable is gone from this process. Every program that
+/// the host opens gets the host's variables, and in a terminal among them
+/// `deskhawk --fake` would come to this host and act on the real desktop.
+/// Call it before another thread runs.
+pub fn take_host_name(fake: bool, told: Option<&str>) -> Result<String, Fail> {
+    let name = match told {
+        Some(suffix) => {
+            check_suffix(PIPE_OPTION, suffix)?;
+            pipe::name_for(suffix).map_err(|e| no_name(&e))?
+        }
+        None => pipe_name(fake)?,
+    };
+    std::env::remove_var(PIPE_VAR);
+    Ok(name)
 }
 
 /// The pipes other than `own` where a host of this user can listen, for
@@ -155,13 +184,14 @@ fn start_host(fake: bool, name: &str) -> std::io::Result<()> {
 
 /// Tell a host that neither variable names a pipe for which one its door
 /// waits on. By itself it would look for a host that runs, as the door did a
-/// moment before, and could come to another name.
+/// moment before, and could come to another name. An argument and not the
+/// variable: that one would go on to what the host opens.
 #[cfg(unix)]
 fn tell_name(command: &mut Command, name: &str) {
     let chosen = std::env::var_os(PIPE_VAR).is_some_and(|v| !v.is_empty());
     if !chosen && pipe::told_session().is_none() {
         if let Some(suffix) = pipe::suffix_of(name) {
-            command.env(PIPE_VAR, suffix);
+            command.args([PIPE_OPTION, suffix]);
         }
     }
 }
@@ -602,6 +632,49 @@ mod refusal_tests {
         assert!(
             text_of(no_name(&full)).starts_with("cannot work out the engine host's pipe name: ")
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod host_name {
+    use super::*;
+
+    /// In a process of its own, because the variables belong to the whole
+    /// process.
+    #[test]
+    fn what_a_host_opens_is_not_told_the_hosts_name() {
+        const AGAIN: &str = "DESKHAWK_TEST_HOST_NAME";
+        if std::env::var_os(AGAIN).is_none() {
+            let done = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "client::host_name::what_a_host_opens_is_not_told_the_hosts_name",
+                ])
+                .env(AGAIN, "1")
+                .env(PIPE_VAR, "chosen")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        // A name that cannot be used is a mistake, and leaves all as it was.
+        for bad in ["", "a/b", "a b", &"x".repeat(129)] {
+            let Err(Fail::Usage(why)) = take_host_name(true, Some(bad)) else {
+                panic!("{bad:?} was taken");
+            };
+            assert!(why.starts_with("--pipe-name must be 1 to 128 "), "{why}");
+        }
+        let told = take_host_name(true, Some("told")).ok().unwrap();
+        assert!(told.ends_with("/told.sock"), "{told}");
+
+        std::env::set_var(PIPE_VAR, "chosen");
+        let chosen = take_host_name(true, None).ok().unwrap();
+        assert!(chosen.ends_with("/chosen.sock"), "{chosen}");
+        let opened = Command::new("env").output().unwrap();
+        let variables = String::from_utf8_lossy(&opened.stdout);
+        assert!(variables.contains(AGAIN), "{variables}");
+        assert!(!variables.contains(PIPE_VAR), "{variables}");
     }
 }
 
