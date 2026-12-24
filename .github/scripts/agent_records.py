@@ -19,13 +19,13 @@ command with its whole output to OUT_FILE:
 
 It only ever starts the pretend desktop (`--fake`), and stops no engine that is
 in use. Every command of the four parts gets an environment made for it, with a
-home folder of its own, and nothing of yours but the folder of Node.js on PATH.
+home folder of its own. Of yours it is handed only the folder of Node.js on PATH.
 
 The installs of the two clients get an environment made for them too: PATH, a
-language, and new folders for home, caches and temporary files. They read no
-npm or pip settings file of yours. Of your variables they get only
-those in PASSED_ON, for a network with a proxy or a certificate of its own; a
-proxy's address that has a sign-in in it is left out.
+language, and new folders for home, caches and temporary files. npm and pip are
+told to use no settings file of yours. Of your variables the installs are handed
+only those in PASSED_ON, for a network with a proxy or a certificate of its own;
+a proxy's address that has a sign-in in it is left out.
 
 What still runs with your own environment and home folder: `cargo build`, when
 no PATH is given, and the questions for the commit and for the versions of
@@ -34,11 +34,13 @@ cargo, Node.js, npm and DeskHawk.
 The two clients are installed at an exact version. The packages that they need
 are not locked: npm and pip take what fits on that day. npm runs no install
 script of a package. pip can run code of a package that has no wheel. What is
-installed is then run, as you, by the parts: the environment keeps your
-variables from it and is no sandbox.
+installed is then run, as you, by the parts. Your other variables and the place
+of your home folder are not handed to it, but that is no sandbox: code that runs
+as you can still read the files in your real home folder and, on Linux, the
+variables of your other processes.
 
 --dry-run prints the commands of the installs and the names of the variables
-they get, never a value, and runs nothing. Run by hand on Linux or macOS; no
+they get, never the value of one, and runs nothing. Run by hand on Linux or macOS; no
 workflow runs it. Its tests are in agent_records_tests.py.
 
 It needs cargo, Node.js 22.23.4 or newer with npm, Python 3.11 or newer, and
