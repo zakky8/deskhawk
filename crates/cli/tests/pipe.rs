@@ -433,7 +433,16 @@ fn mistakes_end_with_code_2_before_anything_is_sent() {
     let (_, _, err) = bed.run(&["--fake", "skill", "--dir", "x", "--prefer"]);
     assert!(
         err.starts_with(
-            "deskhawk: --prefer goes with --install claude or --install codex, not alone or with --dir\n"
+            "deskhawk: --prefer goes with --install claude, codex, gemini or copilot, not alone or with --dir\n"
+        ),
+        "{err}"
+    );
+    // The shared folder has no instructions file, so nothing is written.
+    let (code, out, err) = bed.run(&["--fake", "skill", "--install", "agents", "--prefer"]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+    assert!(
+        err.starts_with(
+            "deskhawk: --prefer goes with --install claude, codex, gemini or copilot, not with --install agents\n"
         ),
         "{err}"
     );

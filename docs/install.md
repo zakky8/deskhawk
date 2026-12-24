@@ -77,7 +77,7 @@ Open a new terminal: one that was open before the install does not know the new 
 ### After an upgrade
 
 - Run `deskhawk serve --shutdown` once. An engine host of the old version that is still running does not know the new commands and refuses them, `deskhawk confirm` with `Method not found`. On Windows the install script ends it by itself.
-- Run `deskhawk skill --install claude --force` (or `codex`) to get the new skill file. `--force` replaces a skill file that you have edited.
+- Run `deskhawk skill --install claude --force` (or the word you installed with) to get the new skill file. `--force` replaces a skill file that you have edited.
 - Update `deskhawk` and `deskhawk-pilot` together.
 - From 0.1.6 or older on Windows: the records have moved to `%USERPROFILE%\.deskhawk`. A stop or an app limit in the old folder still holds ([details](privacy.md#what-it-keeps-on-your-pc)).
 
@@ -154,18 +154,31 @@ An agent can still reach for its own desktop tool first unless the request names
 deskhawk skill --install codex
 ```
 
-This writes `~/.agents/skills/deskhawk/SKILL.md`. Not tested: Codex runs shell commands in a sandbox, and the sandbox may stop a command from reaching the engine host. If a command ends with exit code 3, run `deskhawk serve` in a normal terminal, leave it open, and try again.
+This writes `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox. On Linux its default sandbox stops a command from reaching the engine host, also one that runs in another terminal; what to do is on [the Codex page](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands). On Windows and macOS this is not tested: if a command ends with exit code 3 there, run `deskhawk serve` in a normal terminal, leave it open, and try again.
+
+### Gemini CLI and GitHub Copilot CLI
+
+```
+deskhawk skill --install gemini
+deskhawk skill --install copilot
+```
+
+The first writes `~/.gemini/skills/deskhawk/SKILL.md`, the second `~/.copilot/skills/deskhawk/SKILL.md`. With `--prefer` each also adds the one line to that program's own instructions file, `~/.gemini/GEMINI.md` or `~/.copilot/copilot-instructions.md`. These two words are new after version 0.2.1. More: [Gemini CLI](agents/gemini-cli.md), [GitHub Copilot CLI](agents/copilot-cli.md).
+
+### Every other program
+
+Each agent program has a page with the lines to add and with what was tested: [agent programs](agents.md).
 
 ### Any other agent
 
-For any other agent, print the skill with `deskhawk skill` and put the text where that agent reads its instructions, or write it to a folder with `deskhawk skill --dir PATH`. `--install` never replaces a different file that is already there unless you add `--force`.
+For any other agent, print the skill with `deskhawk skill` and put the text where that agent reads its instructions, or write it to a folder with `deskhawk skill --dir PATH`. `deskhawk skill --install agents`, new after version 0.2.1, writes it to `~/.agents/skills/deskhawk/SKILL.md`, a folder that several agent programs read. `--install` never replaces a different file that is already there unless you add `--force`.
 
 ## Uninstall
 
-1. If you used `--prefer`, take the line out: `deskhawk skill --install claude --no-prefer --force` (or `codex`). `--force` replaces the installed skill file, also one that you have edited.
+1. If you used `--prefer`, take the line out: `deskhawk skill --install claude --no-prefer --force` (or with `codex`, `gemini` or `copilot`). `--force` replaces the installed skill file, also one that you have edited.
 2. End the engine host: `deskhawk serve --shutdown`.
 3. Delete the programs. With the install script on Windows that is the folder `%LOCALAPPDATA%\Programs\DeskHawk`; take it out of your user `PATH` too. On macOS and Linux it is `~/.local/bin/deskhawk` and `~/.local/bin/deskhawk-pilot`. If you named another folder, they are there. With Scoop: `scoop uninstall deskhawk`. With cargo: `cargo uninstall deskhawk`.
-4. Delete the skill folder: `~/.claude/skills/deskhawk` for Claude Code, `~/.agents/skills/deskhawk` for Codex.
+4. Delete the skill folder: `~/.claude/skills/deskhawk` for Claude Code, `~/.agents/skills/deskhawk` for Codex and for `--install agents`, `~/.gemini/skills/deskhawk` for Gemini CLI, `~/.copilot/skills/deskhawk` for GitHub Copilot CLI.
 5. Delete the records (audit log, a stop, an app limit). Where they are: [Privacy](privacy.md#what-it-keeps-on-your-pc).
 
 Last updated: 2026-12-24

@@ -6,11 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `deskhawk skill --install gemini` and `--install copilot` write the skill where Gemini CLI and GitHub Copilot CLI read personal skills (`~/.gemini/skills/`, `~/.copilot/skills/`), and with `--prefer` add the one line to that program's own instructions file (`~/.gemini/GEMINI.md`, `~/.copilot/copilot-instructions.md`). `GEMINI_CLI_HOME` and `COPILOT_HOME` are followed as the two programs follow them.
+- `deskhawk skill --install agents` writes the skill to `~/.agents/skills/`, the folder that several agent programs share. It has no instructions file, so `--prefer` is refused with it before anything is written.
+- Documentation: a page for each of fourteen agent programs with the lines to add, one request to try and what was tested, and an index of them ([agent programs](https://zakky8.github.io/deskhawk/agents.html)).
+
 ### Changed
 
 - The audit log holds only the length of a text that a step typed, set or waited for, such as `<12 chars>`, for every field. A single key that can be part of a text, such as `a` or `shift+7`, is `<1 key>` there, also in the `with` of a click; `enter` and `ctrl+s` are still named. What stands in the place of a control's ref or role and is none is a length as well. A window title in a step is cut to 60 characters in every line, and is written as the agent gave it under an app limit too. The line of a `focus`, `menu` or other window step has the id of the window it went on with as a field of its own, `"window"`, because a name can fit several. Before, the log could hold the first 60 characters of such a text, except what went into a password field or one where DeskHawk could not tell, and it named every key. The replies are the same as before, and log files that are there already are not changed.
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time, with and without `--json`. Before, it ended with 0, and a script that looked only at the exit code could not tell. **A script that relied on 0 must be changed:** let it take 1 from `wait` as "not met", or read the reply, which is the same as before. A condition that was met still gives 0. The MCP tool `wait` is unchanged: it gives a normal result, not an error, whose text says that the condition was not met.
 - `install.ps1` and `install.sh` end by naming a first step that shows DeskHawk at work: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop, because the real demo runs on Windows only. Before, it was `deskhawk status`. The line about the skill comes after it. For a 0.1 version, which has no demo, they print the old line.
+- The messages for a wrong `--install` word and for `--prefer` without a fitting `--install` list the new words.
 
 ### Fixed
 
@@ -19,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `install.ps1` leaves what is in your user `PATH` as it is and only adds its folder at the end. The kind of the value, plain or expanding, stays too. Before, it wrote names such as `%USERPROFILE%` back as fixed folders, dropped empty parts, and stored the value as a kind in which Windows does not replace such names. It also finds its folder there when it is written with such a name that Windows replaces, or with a backslash at the end, and does not add it twice. What an earlier version wrote back is not undone.
 - `install.ps1 -Dir` takes a folder with a name such as `%LOCALAPPDATA%` in it, and `DESKHAWK_INSTALL_DIR` too: the name is replaced by the folder it stands for. Before, the programs went into a folder that was literally called `%LOCALAPPDATA%`.
 - macOS and Linux: DeskHawk now writes its log and settings so that other users of the computer cannot read them. Before, the umask decided, and with the common 022 they could if they could open the folders above. Now a new folder has mode 700 and a new file mode 600 from the start. DeskHawk's own folder and the files in it that have wider rights lose them when DeskHawk next writes them; a folder of yours that `DESKHAWK_STATE_DIR` or `DESKHAWK_AUDIT_DIR` names keeps its rights. The log is not written when its place is taken by a symbolic link, a named pipe or anything else that is not a regular file; a named pipe there could hold the engine host for ever. In the place of a settings file or the list of questions, a link is replaced and not followed. On Windows the rights stay those of your user folder. See [docs/privacy.md](docs/privacy.md#what-it-keeps-on-your-pc), also for what this does not cover, such as older files in a folder that you named yourself or a disk that keeps no modes. The tests of this run on Linux and macOS in CI, on GitHub's hosted machines.
+
+### Known
+
+- With Codex's default sandbox on Linux a `deskhawk` command cannot reach the engine host. GitHub Copilot CLI starts an MCP server with a temporary folder of its own, so on a system without `XDG_RUNTIME_DIR` the server does not find the engine host that a terminal started. Both are described, with a way around each, on the pages of the two programs. Neither is changed in DeskHawk yet.
 
 ## [0.2.1] - 2026-12-24
 
