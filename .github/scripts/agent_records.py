@@ -2,6 +2,7 @@
 
 usage: agent_records.py OUT_FILE [--program PATH] [--inspector VERSION] [--client VERSION]
        agent_records.py records/agents-linux.md
+       agent_records.py --dry-run
 
 Run it from a checkout. It builds DeskHawk (or takes PATH), installs the two
 official test clients into a temporary folder, runs four parts and writes every
@@ -16,10 +17,29 @@ command with its whole output to OUT_FILE:
 - Two engine hosts with two state folders: `status`, `stop` and `resume` from
   each.
 
-It only ever starts the pretend desktop (`--fake`), and every command gets an
-environment of its own with a home folder made for it. So it reads and writes
-nothing in a real home folder, passes no key or token on, and stops no engine
-that is in use. Run by hand on Linux or macOS; no workflow runs it.
+It only ever starts the pretend desktop (`--fake`), and stops no engine that is
+in use. Every command of the four parts gets an environment made for it, with a
+home folder of its own, and nothing of yours but the folder of Node.js on PATH.
+
+The installs of the two clients get an environment made for them too: PATH, a
+language, and new folders for home, caches and temporary files. They read no
+npm or pip settings file of yours. Of your variables they get only
+those in PASSED_ON, for a network with a proxy or a certificate of its own; a
+proxy's address that has a sign-in in it is left out.
+
+What still runs with your own environment and home folder: `cargo build`, when
+no PATH is given, and the questions for the commit and for the versions of
+cargo, Node.js, npm and DeskHawk.
+
+The two clients are installed at an exact version. The packages that they need
+are not locked: npm and pip take what fits on that day. npm runs no install
+script of a package. pip can run code of a package that has no wheel. What is
+installed is then run, as you, by the parts: the environment keeps your
+variables from it and is no sandbox.
+
+--dry-run prints the commands of the installs and the names of the variables
+they get, never a value, and runs nothing. Run by hand on Linux or macOS; no
+workflow runs it. Its tests are in agent_records_tests.py.
 
 It needs cargo, Node.js 22.23.4 or newer with npm, Python 3.11 or newer, and
 the network for the build and the two installs. After the build it takes less
@@ -445,7 +465,8 @@ def counted(record, who, listed, results):
 def part_inspector(record, version):
     record.say(f"## The MCP Inspector {version}, command line mode", "")
     record.say(
-        "Installed with `npm install @modelcontextprotocol/inspector@" + version + "` and called as "
+        "Installed with `npm install --ignore-scripts @modelcontextprotocol/inspector@" + version + "` "
+        "in an environment made for it, and called as "
         "its README says, `npx @modelcontextprotocol/inspector --cli COMMAND --method METHOD`. The "
         "server is `deskhawk mcp` in front of an engine host with the pretend desktop, as an app "
         "would get it; `-e` hands it the names of that host's folder and socket.",
@@ -675,17 +696,82 @@ def header(record, program, built):
     )
 
 
-def install(work, args):
-    """The two clients, from npm and PyPI, at the versions asked for."""
-    folder = work / "inspector"
-    folder.mkdir()
+# The only variables of the person that an install gets, when they are set.
+PROXIES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
+PASSED_ON = [
+    *PROXIES,
+    "NO_PROXY",
+    *(name.lower() for name in [*PROXIES, "NO_PROXY"]),
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "PIP_CERT",
+]
+
+
+def install_env(work, given):
+    """What the two installs get, out of the variables `given`. Makes no folder."""
+    base = work / "install"
+    programs = [os.path.dirname(shutil.which(name) or "") for name in ("npm", "node")]
+    path = [folder for folder in programs if folder] + ["/usr/bin", "/bin"]
+    env = {
+        "PATH": os.pathsep.join(dict.fromkeys(path)),
+        "LANG": "C.UTF-8",
+        "HOME": str(base / "home"),
+        "TMPDIR": str(base / "tmp"),
+        "XDG_CACHE_HOME": str(base / "cache"),
+        "XDG_CONFIG_HOME": str(base / "config"),
+        "NPM_CONFIG_CACHE": str(base / "cache" / "npm"),
+        # Two files that are never made: no settings from outside.
+        "NPM_CONFIG_USERCONFIG": str(base / "npmrc-user"),
+        "NPM_CONFIG_GLOBALCONFIG": str(base / "npmrc-global"),
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "PIP_CACHE_DIR": str(base / "cache" / "pip"),
+        "PIP_CONFIG_FILE": os.devnull,
+    }
+    for name in PASSED_ON:
+        value = given.get(name)
+        if value and not (name.upper() in PROXIES and "@" in value):
+            env[name] = value
+    return env
+
+
+def install_commands(work, args):
+    """The commands of the two installs, at the versions asked for."""
     package = f"@modelcontextprotocol/inspector@{args.inspector}"
-    npm = subprocess.Popen(["npm", "install", "--no-fund", "--no-audit", "--prefix", folder, package])
-    subprocess.run([sys.executable, "-m", "venv", work / "client"], check=True)
+    npm = ["npm", "install", "--ignore-scripts", "--no-fund", "--no-audit"]
     python = work / "client" / "bin" / "python"
-    subprocess.run([python, "-m", "pip", "install", "-q", f"mcp=={args.client}"], check=True)
-    if npm.wait() != 0:
-        raise RuntimeError(f"npm could not install {package}")
+    return [
+        [*npm, "--prefix", str(work / "inspector"), package],
+        [sys.executable, "-m", "venv", str(work / "client")],
+        [str(python), "-m", "pip", "install", "-q", f"mcp=={args.client}"],
+    ]
+
+
+def install(work, args):
+    """The two clients, from npm and PyPI."""
+    env = install_env(work, os.environ)
+    for name in ("HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
+        Path(env[name]).mkdir(parents=True)
+    (work / "inspector").mkdir()
+    first, *others = install_commands(work, args)
+    # In `work`, so that no settings file of the folder this was started in counts.
+    npm = subprocess.Popen(first, env=env, cwd=work)
+    try:
+        for command in others:
+            subprocess.run(command, env=env, cwd=work, check=True)
+    finally:
+        code = npm.wait()
+    if code != 0:
+        raise RuntimeError(f"npm could not install {first[-1]}")
+
+
+def dry_run(args):
+    """Say what the installs would run, and with which variables."""
+    work = Path("$WORK")
+    for command in install_commands(work, args):
+        print(" ".join(command))
+    print("variables:", ", ".join(sorted(install_env(work, os.environ))))
 
 
 def main():
@@ -693,11 +779,17 @@ def main():
         asyncio.run(client_main())
         return 0
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("out", type=Path, metavar="OUT_FILE")
+    parser.add_argument("out", type=Path, metavar="OUT_FILE", nargs="?")
+    parser.add_argument("--dry-run", action="store_true", help="print the installs, run nothing")
     parser.add_argument("--program", type=Path, help="a built deskhawk; otherwise it is built")
     parser.add_argument("--inspector", default="2.20.0", metavar="VERSION")
     parser.add_argument("--client", default="2.4.1", metavar="VERSION")
     args = parser.parse_args()
+    if args.dry_run:
+        dry_run(args)
+        return 0
+    if args.out is None:
+        parser.error("OUT_FILE is missing")
     if os.name != "posix":
         print("this script runs on Linux and macOS only", file=sys.stderr)
         return 2
