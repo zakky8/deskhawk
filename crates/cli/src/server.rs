@@ -455,7 +455,8 @@ fn mcp_client_name(info: Option<&Value>) -> String {
     }
     let name = name.trim_end_matches('-');
     let bare = name.replace(['.', '-', '_'], "").to_ascii_lowercase();
-    let ours = ["cli", "bench", "pilot"].contains(&bare.as_str()) || bare.contains("deskhawk");
+    let ours = ["cli", "bench", "pilot", "assistant"].contains(&bare.as_str())
+        || bare.contains("deskhawk");
     if crate::is_client_name(name) && !ours {
         name.to_string()
     } else {
@@ -2079,13 +2080,18 @@ mod tests {
             (json!("b.ench"), "mcp"),
             (json!("pilot"), "mcp"),
             (json!("PILOT"), "mcp"),
+            (json!("assistant"), "mcp"),
+            (json!("Assistant"), "mcp"),
+            (json!("as.sis-tant"), "mcp"),
+            (json!("_ASSISTANT."), "mcp"),
             (json!("deskhawk"), "mcp"),
             (json!("Desk Hawk"), "mcp"),
             // Anywhere in the name.
             (json!("deskhawk-pilot"), "mcp"),
             (json!("DeskHawk.Agent"), "mcp"),
             (json!("my_deskhawk"), "mcp"),
-            // The other three only as the whole name.
+            // The other four only as the whole name.
+            (json!("my-assistant"), "my-assistant"),
             (json!("autopilot"), "autopilot"),
             (json!("bench-tool"), "bench-tool"),
             (json!("cline"), "cline"),
