@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: zakky8.deskhawk
+PackageVersion: 0.2.1
+Platform:
+- Windows.Desktop
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: deskhawk-0.2.1-windows-x64\deskhawk.exe
+  PortableCommandAlias: deskhawk
+- RelativeFilePath: deskhawk-0.2.1-windows-x64\deskhawk-pilot.exe
+  PortableCommandAlias: deskhawk-pilot
+ReleaseDate: 2026-12-24
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/zakky8/deskhawk/releases/download/v0.2.1/deskhawk-0.2.1-windows-x64.zip
+  InstallerSha256: 3033CCD02F33514FDFA2CC376E58B980E54F4A5E9771D925A93AC9FC1F940F1F
+ManifestType: installer
+ManifestVersion: 1.28.0
