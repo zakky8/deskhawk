@@ -1090,6 +1090,23 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Without a name to ask for, a stop needs the list of what is in a
+    /// folder. When it cannot have that, it says so and is not at an end.
+    #[test]
+    fn a_folder_whose_sockets_cannot_be_listed_is_told() {
+        if user_id() == 0 {
+            return; // No mode keeps root out.
+        }
+        let (dir, _) = test_name("unlisted");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).expect("new permissions");
+        let places = places_in(std::slice::from_ref(&dir), None, None, false, None);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("new permissions");
+        assert!(places.names.is_empty());
+        assert_eq!(places.failed.len(), 1);
+        assert_eq!(places.failed[0].0, dir);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// Whatever is wrong, the name is the one of before and the door's own
     /// connection reports it: finding the name has no failure of its own.
     #[test]
@@ -1137,6 +1154,17 @@ mod tests {
             assert_eq!(suffix_of(&name), Some(suffix));
         }
         assert_eq!(suffix_of("/tmp/deskhawk-1/main.sock.lock"), None);
+    }
+
+    /// A host that was killed leaves its socket file. Nobody is behind it, so
+    /// it is no failure: a door may start a host and a stop goes on record.
+    #[test]
+    fn the_socket_of_a_host_that_died_counts_as_nobody() {
+        let (dir, name) = test_name("died");
+        drop(UnixListener::bind(&name).expect("a socket"));
+        assert!(Path::new(&name).exists());
+        assert!(matches!(connect(&name), Err(ConnectError::Absent)));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

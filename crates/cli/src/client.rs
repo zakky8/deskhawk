@@ -636,6 +636,33 @@ mod refusal_tests {
 }
 
 #[cfg(all(test, unix))]
+mod elsewhere {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// What is not this user's is an error at the place that a command would
+    /// use, and nobody in the other folders that only a stop asks.
+    #[test]
+    fn what_is_not_this_users_counts_as_nobody_in_another_folder() {
+        let dir = std::env::temp_dir().join(format!("deskhawk-foreign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let socket = dir.join("main.sock");
+        let host = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        host.set_nonblocking(true).unwrap();
+        let place = socket.to_str().unwrap();
+        assert!(matches!(Door::existing_elsewhere("test", place), Ok(None)));
+        assert!(matches!(
+            Door::existing_at("test", place),
+            Err(Fail::Unreachable(_))
+        ));
+        assert!(host.accept().is_err(), "nothing was sent there");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
 mod host_name {
     use super::*;
 
@@ -667,6 +694,17 @@ mod host_name {
         }
         let told = take_host_name(true, Some("told")).ok().unwrap();
         assert!(told.ends_with("/told.sock"), "{told}");
+
+        // The variable takes the same names, for a host and for a door.
+        for bad in ["a/b", "../main", "a b", &"x".repeat(129)] {
+            std::env::set_var(PIPE_VAR, bad);
+            for refused in [take_host_name(true, None), pipe_name(true)] {
+                let Err(Fail::Usage(why)) = refused else {
+                    panic!("{bad:?} was taken");
+                };
+                assert!(why.starts_with("DESKHAWK_PIPE must be 1 to 128 "), "{why}");
+            }
+        }
 
         std::env::set_var(PIPE_VAR, "chosen");
         let chosen = take_host_name(true, None).ok().unwrap();
