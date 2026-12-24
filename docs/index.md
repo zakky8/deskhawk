@@ -84,4 +84,4 @@ It is not a website you sign in to and not a company. It has no account and no p
 
 Choose [another tool](alternatives.md) when you want a finished voice assistant today, a signed installer, an npm install, or documented macOS and Linux support. What reading costs, with the case where a screenshot is cheaper: [benchmarks](benchmarks.md#what-a-whole-task-costs-to-read).
 
-[Commands](commands.md) · [What you see](presence.md) · [Architecture](architecture.md) · [Platforms](platforms.md) · [Questions](faq.md) · [Source](https://github.com/zakky8/deskhawk) · MIT OR Apache-2.0
+[Commands](commands.md) · [What you see](presence.md) · [Architecture](architecture.md) · [Platforms](platforms.md) · [Questions](faq.md) · [Roadmap](roadmap.md) · [Source](https://github.com/zakky8/deskhawk) · MIT OR Apache-2.0

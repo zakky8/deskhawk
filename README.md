@@ -167,6 +167,8 @@ Read [`llms.txt`](docs/llms.txt), then the [skill](skills/deskhawk/SKILL.md), wh
 
 ## Help wanted and licence
 
+What is being worked on, what is planned and what is not: [Roadmap](docs/roadmap.md).
+
 - Run a real task with [your agent or MCP app](https://github.com/zakky8/deskhawk/issues/new?template=tested_on_my_system.yml) and tell us how it went.
 - Try it on a real [Mac](crates/mac/TESTING.md) or [Linux](crates/linux/TESTING.md) desktop.
 - Test the [voice pilot](crates/pilot/TESTING.md) with your own key.
