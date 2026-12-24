@@ -49,7 +49,7 @@ For an app without a shell, `deskhawk mcp` is an MCP server on standard input an
 
 ## What has been tested
 
-It is tested on Windows 11. macOS and Linux run in CI only, and no person has reported using them on their own desktop. What was tried, where and when: [Test status](https://zakky8.github.io/deskhawk/status.html).
+It is tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays, and no person has reported using them on their own desktop. What was tried, where and when: [Test status](https://zakky8.github.io/deskhawk/status.html).
 
 An agent that can also run shell commands can do whatever your account can. DeskHawk is not a sandbox. Read the [safety model](https://zakky8.github.io/deskhawk/safety.html) first.
 

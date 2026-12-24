@@ -19,6 +19,7 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/zakky8/deskhawk"
+homepage = "https://zakky8.github.io/deskhawk/"
 rust-version = "1.95"
 # The crates that `cargo install deskhawk` needs say otherwise themselves.
 publish = false
