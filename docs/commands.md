@@ -27,7 +27,7 @@ last_modified_at: 2026-12-24
 | `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. |
 | `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. |
 | `deskhawk limit` | Lets agents see and use only the apps named. The engine refuses everything else. An agent can narrow the limit; a wider one needs your Yes. |
-| `deskhawk confirm [on \| off]` | Shows or sets whether you are asked before a press that by its name sends, deletes, pays or publishes. Off by default; turning it off again needs your Yes. |
+| <code>deskhawk confirm [on &#124; off]</code> | Shows or sets whether you are asked before a press that by its name sends, deletes, pays or publishes. Off by default; turning it off again needs your Yes. |
 
 ## Reading the screen
 
@@ -58,7 +58,7 @@ A control line holds, in order: the ref, the role, the name, `= "value"` when th
 | `--offscreen` | Include elements scrolled out of view |
 | `--colors` | Add each line's fill colour and, when a second colour was found, its text colour, read from the live picture |
 
-With `--colors` each element line ends in ` fill #RRGGBB name ink #RRGGBB name`; the `ink` part appears only when a second colour was found. With `--json` the reply has a `colors` array with one `{ref, fill, ink}` object per listed element. A backend that cannot read colours prints one `no colours:` line with the reason instead.
+With `--colors` each element line ends in `fill #RRGGBB name ink #RRGGBB name`; the `ink` part appears only when a second colour was found. With `--json` the reply has a `colors` array with one `{ref, fill, ink}` object per listed element. A backend that cannot read colours prints one `no colours:` line with the reason instead.
 
 #### Picture items
 
@@ -121,16 +121,16 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 |---|---|
 | `invoke <ref>` | Press a control through its own action. The pointer does not move |
 | `set <ref> <text>` | Replace the text of an edit field. `confirmed` when the field then holds that text, also when the field tidied it: case and spaces, and in a text of one line a slash at the end, the format of a number, or the digits a float adds to it (`0.3` read back as `0.30000001192092896`). The reply then shows the value it holds. Line breaks inside the text must be kept. Anything else is not `confirmed`, and the reply shows the value when it can be read |
-| `toggle <ref> [on\|off]` | Set a checkbox or switch |
+| <code>toggle &lt;ref&gt; [on&#124;off]</code> | Set a checkbox or switch |
 | `select <ref>` | Select a list item, tab or radio button |
 | `expand <ref>`, `collapse <ref>` | Open or close a menu, tree node or combo box |
-| `click <ref \| X,Y> [--right\|--middle] [--double\|--triple] [--with KEYS]` | Real mouse click. `--with ctrl+shift` holds these keys down during it: `ctrl`, `shift`, `alt`, `win` (`cmd` on macOS), joined with `+` |
-| `hover <ref \| X,Y>` | Rest the pointer on a control or a point and leave it there. The changes list what that brought up |
-| `drag <ref \| X,Y> to <ref \| X,Y> [via X,Y]... [--right]` | Press at the start, move to the end in small steps, let go there. At most 8 `via` points |
+| <code>click &lt;ref &#124; X,Y&gt; [--right&#124;--middle] [--double&#124;--triple] [--with KEYS]</code> | Real mouse click. `--with ctrl+shift` holds these keys down during it: `ctrl`, `shift`, `alt`, `win` (`cmd` on macOS), joined with `+` |
+| <code>hover &lt;ref &#124; X,Y&gt;</code> | Rest the pointer on a control or a point and leave it there. The changes list what that brought up |
+| <code>drag &lt;ref &#124; X,Y&gt; to &lt;ref &#124; X,Y&gt; [via X,Y]... [--right]</code> | Press at the start, move to the end in small steps, let go there. At most 8 `via` points |
 | `type <text> [--into <ref>]` | Real keystrokes, where the app has its caret, which can be before the text that is there. To add at the end press `end` first; to replace the text use `set`. At most 10,000 characters per step |
 | `key <chord>` | A key or chord: `enter`, `tab`, `ctrl+s`, `alt+f4` |
 | `hold <chord> <ms>` | Keep a key or chord down for 10 to 10,000 ms, then let go |
-| `scroll <ref \| X,Y> <dy> [<dx>]` | Wheel notches. Positive `dy` scrolls down |
+| <code>scroll &lt;ref &#124; X,Y&gt; &lt;dy&gt; [&lt;dx&gt;]</code> | Wheel notches. Positive `dy` scrolls down |
 | `focus <window>` | Bring a window to the front |
 | `move <window> X,Y` | Put the top left corner of the window, as `windows` lists it, at this point. The step does not change its size; the program may, on a monitor with another scale. See [placing a window](#placing-a-window) |
 | `resize <window> WxH` | Give the window this width and height. The step does not move it; the reply shows where it is afterwards |
@@ -439,9 +439,9 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk stop [reason]` | Stop the engine at once: no step sends input after it. With no host running, the stop is written to disk and the next host starts stopped |
 | `deskhawk resume` | Ask the person at the PC, in a native Yes/No box, whether agents may act again. Only a Yes lifts the stop. When the box may not open yet ([why](safety.md#the-question-box)) or cannot be shown, it prints `still stopped:` and the reason |
 | `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
-| `deskhawk confirm [on \| off]` | New in 0.2.1. Show or change whether the person is asked before a press that by its name sends, deletes, pays or publishes; see [confirm](#confirm) |
-| `deskhawk serve [--idle-exit-s N] [--presence on\|off\|record] [--pace fast\|follow\|slow] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run when it was elevated through User Account Control or runs as root; see [safety](safety.md#what-the-engine-never-does). On Windows it works from the system folder, wherever it was started. `--presence` and `--pace` set what the person sees of each step, on Windows; see [presence](presence.md) |
-| `deskhawk skill [--install claude\|codex [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
+| <code>deskhawk confirm [on &#124; off]</code> | New in 0.2.1. Show or change whether the person is asked before a press that by its name sends, deletes, pays or publishes; see [confirm](#confirm) |
+| <code>deskhawk serve [--idle-exit-s N] [--presence on&#124;off&#124;record] [--pace fast&#124;follow&#124;slow] [--shutdown]</code> | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run when it was elevated through User Account Control or runs as root; see [safety](safety.md#what-the-engine-never-does). On Windows it works from the system folder, wherever it was started. `--presence` and `--pace` set what the person sees of each step, on Windows; see [presence](presence.md) |
+| <code>deskhawk skill [--install claude&#124;codex [--prefer &#124; --no-prefer]] [--dir PATH] [--force]</code> | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes] [--json]` | Measure calls on this PC. Prints numbers only, never text from the screen. For each row it prints the first call apart from the median, minimum and maximum of the calls after it. `see` on the focused window, by default and with every element, and on the test window is timed in two ways: in quick succession, where the engine can answer from what it read a moment ago, and after a pause of 150 ms before each call, where it reads the window again, as for an agent that calls seconds apart. The other windows are timed in quick succession only. A row after a pause ends after about 2 seconds, so it can have fewer calls than `--runs`. With `--json` it prints one JSON object at the end: `version`, `time`, `platform`, `runs`, `host_pid`, `first_connect_ms`, `rows`, `sizes` and `notes`. A row has `section`, `name`, `n` (all calls), `first_ms`, and `median_ms`, `min_ms` and `max_ms` of the calls after the first, which are `null` when there are none; a row that is a part of the one before it has its name in `part_of`, and a row of one window has `elements` and `minimized`, and an `error` with its code when a later call for that window failed. `notes` holds the other lines of the plain form. With `--sizes` there are only `version`, `time`, `sizes` and `notes`, and `rows` is empty. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
 
 ## mcp
