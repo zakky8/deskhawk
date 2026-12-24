@@ -445,7 +445,33 @@ fn status(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     if common.help {
         return help();
     }
-    call(&common, "status", json!({}))
+    let name = common.client_name()?;
+    let mut door = Door::open(common.fake, &name)?;
+    let mut result = door.call_showing("status", json!({}), common.changes.as_deref())?;
+    name_place(&mut result, &door.place);
+    Ok(show(&result, common.json))
+}
+
+/// Add to the reply of `status` where the engine host listens: the socket's
+/// path on macOS and Linux, the pipe's name on Windows. A person who lets a
+/// sandboxed program reach DeskHawk needs it for that program's settings.
+/// Only the command line says it; a model that calls the tool has no use
+/// for it.
+fn name_place(result: &mut Value, place: &str) {
+    if let Some(data) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        data.insert("host_listens_on".into(), json!(place));
+    }
+    let text = result
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+        .and_then(|blocks| blocks.iter_mut().find(|b| b["type"] == "text"));
+    if let Some(block) = text {
+        let said = block["text"].as_str().unwrap_or("").trim_end();
+        block["text"] = json!(format!("{said}\nengine host listens on: {place}"));
+    }
 }
 
 /// `deskhawk stop [reason]`. It never starts an engine: with no host
@@ -941,6 +967,27 @@ fn pilot(rest: &[String], common: &Common) -> Result<i32, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_names_the_place_in_its_text_and_in_its_data() {
+        let mut reply = json!({
+            "content": [{ "type": "text", "text": "deskhawk on fake: ready\nengine host: process 7\n" }],
+            "structuredContent": { "host_pid": 7 },
+        });
+        name_place(&mut reply, "/run/user/1000/deskhawk-1000/main.sock");
+        assert_eq!(
+            text_of(&reply),
+            "deskhawk on fake: ready\nengine host: process 7\nengine host listens on: /run/user/1000/deskhawk-1000/main.sock"
+        );
+        assert_eq!(
+            reply["structuredContent"],
+            json!({ "host_pid": 7, "host_listens_on": "/run/user/1000/deskhawk-1000/main.sock" })
+        );
+        // A reply with neither part is left as it is.
+        let mut bare = json!({ "isError": true });
+        name_place(&mut bare, "x");
+        assert_eq!(bare, json!({ "isError": true }));
+    }
 
     #[test]
     fn a_picture_is_saved_as_png_and_replaces_nothing_unless_forced() {

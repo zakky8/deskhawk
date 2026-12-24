@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `deskhawk skill --install gemini` and `--install copilot` write the skill where Gemini CLI and GitHub Copilot CLI read personal skills (`~/.gemini/skills/`, `~/.copilot/skills/`), and with `--prefer` add the one line to that program's own instructions file (`~/.gemini/GEMINI.md`, `~/.copilot/copilot-instructions.md`). `GEMINI_CLI_HOME` and `COPILOT_HOME` are followed as the two programs follow them.
 - `deskhawk skill --install agents` writes the skill to `~/.agents/skills/`, the folder that several agent programs share. It has no instructions file, so `--prefer` is refused with it before anything is written.
 - Documentation: a page for each of fourteen agent programs with the lines to add, one request to try and what was tested, and an index of them ([agent programs](https://zakky8.github.io/deskhawk/agents.html)).
+- `deskhawk status` ends with the line `engine host listens on:`, and with `--json` has the field `host_listens_on`: the path of the engine host's socket on macOS and Linux, the name of its pipe on Windows. The settings of a sandbox that takes a path need it. The MCP tool `status` is unchanged.
 
 ### Changed
 
@@ -18,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time, with and without `--json`. Before, it ended with 0, and a script that looked only at the exit code could not tell. **A script that relied on 0 must be changed:** let it take 1 from `wait` as "not met", or read the reply, which is the same as before. A condition that was met still gives 0. The MCP tool `wait` is unchanged: it gives a normal result, not an error, whose text says that the condition was not met.
 - `install.ps1` and `install.sh` end by naming a first step that shows DeskHawk at work: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop, because the real demo runs on Windows only. Before, it was `deskhawk status`. The line about the skill comes after it. For a 0.1 version, which has no demo, they print the old line.
 - The messages for a wrong `--install` word and for `--prefer` without a fitting `--install` list the new words.
+- macOS and Linux: the folder of the engine host's socket comes from the system and no longer follows `XDG_RUNTIME_DIR` and `TMPDIR`. It is `deskhawk-<user id>` in `/run/user/<user id>` on Linux, or in the user's temporary folder as the system names it on macOS, when that folder is private, and in `/tmp` otherwise. The check of the folder itself is unchanged: a real directory, owned by this user, closed to everyone else. Where the two variables had the system's own values the folder is the same as before. A host of 0.2.1 or older that runs in a folder which other values named is not found by the new commands; by default it ends by itself after ten minutes without a call. To keep a host apart, use `DESKHAWK_PIPE`, not these variables.
+- Linux: a process that was not told its login session (`XDG_SESSION_ID` is not set) uses the engine host of the one session of this user that has one, when no host listens on the name `main`. Before, it started a second host beside it. In every other case the name is the one of before, and finding it has no new way to fail, because `deskhawk stop` finds its host the same way.
+
+### Fixed
+
+- A program that starts DeskHawk with a temporary folder of its own, or without `XDG_RUNTIME_DIR`, no longer makes a door look for the engine host in another place than the host listens, which started a second host or, where none could start, ended with exit code 3. On 2026-12-24 the MCP server of GitHub Copilot CLI 1.0.129 connected with the plain entry in the case that had failed, and an MCP server that Codex 0.180.0 started reached the host of a terminal's session.
+- macOS and Linux: when the system does not permit the connection to the engine host, which is what a sandbox around the command does, the message says so and names the socket. It no longer tells you to run `deskhawk serve`, which cannot help there. The exit code is 3 as before.
 
 ### Fixed
 
@@ -29,7 +37,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Known
 
-- With Codex's default sandbox on Linux a `deskhawk` command cannot reach the engine host. Codex hands an MCP server neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`, and GitHub Copilot CLI gives one a temporary folder of its own when the terminal has no `TMPDIR`; in both cases the server can look for the engine host in another place than a terminal does. All three are described, with a way around each, on the pages of the two programs. None is changed in DeskHawk yet.
+- With Codex's default sandbox on Linux a `deskhawk` command cannot reach the engine host, and that includes `deskhawk stop`. The sandbox refuses every connection to a socket file, and DeskHawk does not go around a sandbox; only the message is new. What to do is on the Codex page.
+- A process that was told its login session still does not look for a host on the name `main`. When a program that leaves `XDG_SESSION_ID` out starts the host first and a terminal comes second, the terminal starts a second host, as before.
+- A host that an MCP server starts gets only the variables that the agent program handed to the server. Whether a host that Codex's server starts sees a Linux desktop is not tested.
+- The new place of the socket folder ran on Ubuntu 24.04 with the fake desktop. On macOS it compiles and has not run, and no real desktop has been behind it.
 
 ## [0.2.1] - 2026-12-24
 

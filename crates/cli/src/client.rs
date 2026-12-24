@@ -42,25 +42,62 @@ pub fn pipe_name(fake: bool) -> Result<String, Fail> {
             }
             v
         }
-        _ => {
-            let own = pipe::default_suffix().map_err(|e| {
-                Fail::Unreachable(format!("cannot work out the engine host's pipe name: {e}"))
-            })?;
-            if fake {
-                format!("fake-{own}")
-            } else {
-                own
-            }
-        }
+        _ => own_suffix(fake).map_err(|e| no_name(&e))?,
     };
-    pipe::name_for(&suffix)
-        .map_err(|e| Fail::Unreachable(format!("cannot work out the engine host's pipe name: {e}")))
+    pipe::name_for(&suffix).map_err(|e| no_name(&e))
+}
+
+/// The variable part of the default pipe name.
+#[cfg(unix)]
+fn own_suffix(fake: bool) -> std::io::Result<String> {
+    pipe::default_suffix(fake)
+}
+
+/// The variable part of the default pipe name.
+#[cfg(windows)]
+fn own_suffix(fake: bool) -> std::io::Result<String> {
+    let own = pipe::default_suffix()?;
+    Ok(if fake { format!("fake-{own}") } else { own })
+}
+
+/// The pipe's name could not be worked out.
+fn no_name(e: &std::io::Error) -> Fail {
+    if not_permitted(e) {
+        return blocked("it", e);
+    }
+    Fail::Unreachable(format!("cannot work out the engine host's pipe name: {e}"))
 }
 
 fn unreachable(why: &str) -> Fail {
     Fail::Unreachable(format!(
         "cannot reach the engine host ({why}). Run `deskhawk serve` in a normal terminal, leave it open, and try again."
     ))
+}
+
+/// Did the system itself refuse? On macOS and Linux the socket and its
+/// folder are this user's own, so no file permission stands in the way: a
+/// refusal comes from a layer around this program, such as the sandbox an
+/// agent program runs its commands in. An error that DeskHawk made itself
+/// has no code of the system and does not count.
+fn not_permitted(e: &std::io::Error) -> bool {
+    cfg!(unix) && e.kind() == std::io::ErrorKind::PermissionDenied && e.raw_os_error().is_some()
+}
+
+/// The failure for that: starting a host cannot help, and DeskHawk offers no
+/// other way in.
+fn blocked(what: &str, e: &std::io::Error) -> Fail {
+    Fail::Unreachable(format!(
+        "cannot reach the engine host: the system does not permit {what} ({e}). A sandbox around this command does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it."
+    ))
+}
+
+/// A connection to the pipe `name` failed in the system.
+fn cannot_connect(name: &str, e: &std::io::Error) -> Fail {
+    if not_permitted(e) {
+        blocked(&format!("a connection to {name}"), e)
+    } else {
+        unreachable(&e.to_string())
+    }
 }
 
 /// Start `deskhawk serve` as a process of its own, with no share in this
@@ -113,16 +150,21 @@ fn detach(command: &mut Command) {
 
 /// Connect to the host; when none is running, start one and wait for it.
 pub fn connect_or_start(fake: bool) -> Result<Stream, Fail> {
+    reach(fake).map(|(stream, _)| stream)
+}
+
+/// The same, with the name of the pipe that the host was reached on.
+fn reach(fake: bool) -> Result<(Stream, String), Fail> {
     let name = pipe_name(fake)?;
     match pipe::connect(&name) {
-        Ok(stream) => return Ok(stream),
+        Ok(stream) => return Ok((stream, name)),
         Err(ConnectError::Absent) => {}
         Err(ConnectError::NotOurs) => {
             return Err(unreachable(
                 "a pipe with the host's name exists and belongs to another user",
             ))
         }
-        Err(ConnectError::Os(e)) => return Err(unreachable(&e.to_string())),
+        Err(ConnectError::Os(e)) => return Err(cannot_connect(&name, &e)),
     }
     // A named host program brings its own engine; this build only needs
     // one when it is the host itself.
@@ -142,7 +184,7 @@ pub fn connect_or_start(fake: bool) -> Result<Stream, Fail> {
     let begun = Instant::now();
     loop {
         match pipe::connect(&name) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, name)),
             Err(ConnectError::Absent) if begun.elapsed() < START_WAIT => {
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -154,7 +196,7 @@ pub fn connect_or_start(fake: bool) -> Result<Stream, Fail> {
                     "a pipe with the host's name exists and belongs to another user",
                 ))
             }
-            Err(ConnectError::Os(e)) => return Err(unreachable(&e.to_string())),
+            Err(ConnectError::Os(e)) => return Err(cannot_connect(&name, &e)),
         }
     }
 }
@@ -171,23 +213,34 @@ pub struct Door {
     next_id: u64,
     /// What the host said about itself in answer to `deskhawk/hello`.
     pub host: Value,
+    /// The name of the pipe that the host was reached on; empty for a
+    /// connection that was made elsewhere.
+    pub place: String,
 }
 
 impl Door {
     /// Connect (starting the host when needed) and say who is calling.
     pub fn open(fake: bool, client: &str) -> Result<Self, Fail> {
-        Self::over(connect_or_start(fake)?, client)
+        let (stream, place) = reach(fake)?;
+        let mut door = Self::over(stream, client)?;
+        door.place = place;
+        Ok(door)
     }
 
     /// Connect to a host that is already running, or `None`.
     pub fn existing(fake: bool, client: &str) -> Result<Option<Self>, Fail> {
-        match pipe::connect(&pipe_name(fake)?) {
-            Ok(stream) => Self::over(stream, client).map(Some),
+        let place = pipe_name(fake)?;
+        match pipe::connect(&place) {
+            Ok(stream) => {
+                let mut door = Self::over(stream, client)?;
+                door.place = place;
+                Ok(Some(door))
+            }
             Err(ConnectError::Absent) => Ok(None),
             Err(ConnectError::NotOurs) => Err(unreachable(
                 "a pipe with the host's name exists and belongs to another user",
             )),
-            Err(ConnectError::Os(e)) => Err(unreachable(&e.to_string())),
+            Err(ConnectError::Os(e)) => Err(cannot_connect(&place, &e)),
         }
     }
 
@@ -198,6 +251,7 @@ impl Door {
             writer,
             next_id: 0,
             host: Value::Null,
+            place: String::new(),
         };
         door.host = door
             // The command line prints either the text or the JSON, so it
@@ -416,6 +470,69 @@ pub fn proxy(fake: bool) -> Result<i32, Fail> {
         Err(Fail::Unreachable(
             "the engine host closed the connection".into(),
         ))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod refusal_tests {
+    use super::*;
+
+    fn text_of(fail: Fail) -> String {
+        match fail {
+            Fail::Unreachable(text) => text,
+            _ => panic!("not the failure of a host that cannot be reached"),
+        }
+    }
+
+    #[test]
+    fn a_connection_that_the_system_refuses_is_not_answered_with_serve() {
+        let name = "/run/user/1000/deskhawk-1000/session-7.sock";
+        for code in [libc::EPERM, libc::EACCES] {
+            let e = std::io::Error::from_raw_os_error(code);
+            let text = text_of(cannot_connect(name, &e));
+            assert!(
+                text.starts_with(&format!(
+                    "cannot reach the engine host: the system does not permit a connection to {name} ("
+                )),
+                "{text}"
+            );
+            assert!(text.contains("A sandbox around this command does that"));
+            assert!(text.contains("`deskhawk serve` does not help"));
+            assert!(text.ends_with("Do not try another way around it."));
+            assert!(!text.contains("Run `deskhawk serve`"), "{text}");
+
+            // The same when the name could not even be worked out.
+            let text = text_of(no_name(&e));
+            assert!(
+                text.starts_with("cannot reach the engine host: the system does not permit it ("),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_other_failure_keeps_its_own_advice() {
+        let reset = std::io::Error::from_raw_os_error(libc::ECONNRESET);
+        let text = text_of(cannot_connect("/tmp/deskhawk-1/main.sock", &reset));
+        assert!(text.starts_with("cannot reach the engine host ("), "{text}");
+        assert!(text.contains("Run `deskhawk serve` in a normal terminal"));
+        assert!(!text.contains("sandbox"));
+
+        // A refusal that DeskHawk made itself is not the system's: a socket
+        // folder that is open to others is no sandbox.
+        let own = std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "/tmp/deskhawk-1 is not a private folder of this user",
+        );
+        assert!(!not_permitted(&own));
+        assert_eq!(
+            text_of(no_name(&own)),
+            "cannot work out the engine host's pipe name: /tmp/deskhawk-1 is not a private folder of this user"
+        );
+        let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+        assert!(
+            text_of(no_name(&full)).starts_with("cannot work out the engine host's pipe name: ")
+        );
     }
 }
 
