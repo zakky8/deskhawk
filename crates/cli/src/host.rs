@@ -563,8 +563,8 @@ pub fn run(
     let (report, presence);
     let _input_ends = InputEnds(desktop.clone());
     let first = desktop.status();
-    if format::stop_key_inactive(&first) {
-        crate::warn(format::STOP_KEY_INACTIVE);
+    if let Some(note) = format::stop_key_note(&first, crate::on_wayland()) {
+        crate::warn(note);
     }
     // Only a real engine shares the person's stop through the default folder.
     let real = first.platform != "fake";
