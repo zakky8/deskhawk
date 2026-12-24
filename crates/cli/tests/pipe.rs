@@ -780,6 +780,113 @@ fn skill_prints_the_file_and_installs_it_only_where_told() {
     );
 }
 
+/// The programs whose folder a person can move with a variable are asked for
+/// it, each for its own, and an empty one counts as none.
+#[test]
+fn skill_goes_where_each_programs_own_variable_says() {
+    let bed = Bed::new("skill-vars");
+    let shared = ".agents/skills/deskhawk/SKILL.md";
+    let variables = ["CODEX_HOME", "GEMINI_CLI_HOME", "COPILOT_HOME"];
+    // The skill and the instructions, in the home folder and in the folder
+    // that the variable names.
+    for (word, own, at_home, moved) in [
+        (
+            "claude",
+            None,
+            [".claude/skills/deskhawk/SKILL.md", ".claude/CLAUDE.md"],
+            ["", ""],
+        ),
+        (
+            "codex",
+            Some(0),
+            [shared, ".codex/AGENTS.md"],
+            ["", "AGENTS.md"],
+        ),
+        (
+            "gemini",
+            Some(1),
+            [".gemini/skills/deskhawk/SKILL.md", ".gemini/GEMINI.md"],
+            [".gemini/skills/deskhawk/SKILL.md", ".gemini/GEMINI.md"],
+        ),
+        (
+            "copilot",
+            Some(2),
+            [
+                ".copilot/skills/deskhawk/SKILL.md",
+                ".copilot/copilot-instructions.md",
+            ],
+            ["skills/deskhawk/SKILL.md", "copilot-instructions.md"],
+        ),
+    ] {
+        for (n, set) in ["own", "empty", "others"].into_iter().enumerate() {
+            let home = bed.dir.join(format!("{word}-{n}"));
+            let folder = |of: usize| home.join(format!("moved-{of}"));
+            let mut command = bed.command(&["skill", "--install", word, "--prefer"]);
+            command.env("HOME", &home).env("USERPROFILE", &home);
+            for (of, variable) in variables.into_iter().enumerate() {
+                match (set, own == Some(of)) {
+                    ("own", true) | ("others", false) => command.env(variable, folder(of)),
+                    ("empty", true) => command.env(variable, ""),
+                    _ => command.env_remove(variable),
+                };
+            }
+            let (code, out, err) = finish(command.output().expect("the program runs"));
+            assert_eq!((code, err.as_str()), (0, ""), "{word}, {set}");
+            for (home_file, moved_file) in at_home.into_iter().zip(moved) {
+                let file = match (set, own) {
+                    ("own", Some(of)) if !moved_file.is_empty() => folder(of).join(moved_file),
+                    _ => home.join(home_file),
+                };
+                assert!(file.is_file(), "{word}, {set}: no {file:?}\n{out}");
+            }
+        }
+    }
+}
+
+/// Codex reads another file in place of the one with the line. That is said
+/// when the line goes in, and only for Codex.
+#[test]
+fn prefer_names_the_file_that_codex_reads_in_place_of_its_own() {
+    let bed = Bed::new("skill-override");
+    let codex = bed.dir.join(".codex");
+    std::fs::create_dir(&codex).expect("a folder");
+    let other = codex.join("AGENTS.override.md");
+    std::fs::write(&other, "the person's own text").expect("a file");
+    let run = |word: &str, option: &str| {
+        let mut command = bed.command(&["skill", "--install", word, option]);
+        command.env("HOME", &bed.dir).env("USERPROFILE", &bed.dir);
+        for variable in ["CODEX_HOME", "GEMINI_CLI_HOME", "COPILOT_HOME"] {
+            command.env_remove(variable);
+        }
+        // The same file beside the instructions of the others means nothing.
+        for folder in [".claude", ".gemini", ".copilot"] {
+            let folder = bed.dir.join(folder);
+            std::fs::create_dir_all(&folder).expect("a folder");
+            std::fs::write(folder.join("AGENTS.override.md"), "text").expect("a file");
+        }
+        let (code, out, err) = finish(command.output().expect("the program runs"));
+        assert_eq!((code, err.as_str()), (0, ""), "{word} {option}");
+        out
+    };
+    let note = format!(
+        "note: Codex reads {} in place of that file while it is there\n",
+        other.display()
+    );
+    let out = run("codex", "--prefer");
+    assert!(out.ends_with(&note), "{out}");
+    let text = std::fs::read_to_string(&other).expect("the file");
+    assert_eq!(text, "the person's own text");
+    for (word, option) in [
+        ("codex", "--no-prefer"),
+        ("claude", "--prefer"),
+        ("gemini", "--prefer"),
+        ("copilot", "--prefer"),
+    ] {
+        let out = run(word, option);
+        assert!(!out.contains("note:"), "{word} {option}: {out}");
+    }
+}
+
 /// With no host and no record the stop is nowhere, and that is no success.
 #[test]
 fn a_stop_that_nobody_hears_and_that_is_not_on_record_is_an_error() {
@@ -1897,6 +2004,23 @@ fn a_started_host_is_told_the_name_its_door_waits_on() {
     remove_socket(std::path::Path::new(place));
 }
 
+/// `--pipe-name` says which host to be. With `--shutdown` it would look like
+/// the one to end, and the host of the default name would end instead.
+#[test]
+fn a_pipe_name_does_not_go_with_shutdown() {
+    let mut bed = Bed::new("name-shutdown");
+    let pid = bed.start_host(&[]);
+    for name in ["another", &bed.pipe] {
+        let (code, out, err) = bed.run(&["--fake", "serve", "--shutdown", "--pipe-name", name]);
+        assert_eq!((code, out.as_str()), (2, ""), "{err}");
+        let says = "deskhawk: --pipe-name does not go with --shutdown\n";
+        assert!(err.starts_with(says), "{err}");
+    }
+    let (code, out, err) = bed.run(&["--fake", "status", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(json_of(&out)["host_pid"], pid);
+}
+
 /// A stand-in for a host of 0.2.0 or 0.2.1 on this socket, which no new host
 /// would take. It answers one client and returns what that one asked for,
 /// or nothing when nobody came.
@@ -2045,6 +2169,27 @@ fn a_stop_that_is_not_on_record_is_no_success_when_another_host_answers() {
     let says = "deskhawk: another engine host was stopped, but the stop is not on record: ";
     assert!(err.starts_with(says), "{err}");
     assert_eq!(host.join().expect("the stand-in").len(), 2);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The command prints one answer, the one of its own host, and an older host
+/// elsewhere is stopped all the same.
+#[cfg(unix)]
+#[test]
+fn a_stop_prints_what_its_own_host_says_and_reaches_the_other() {
+    let mut bed = Bed::new("both");
+    bed.pipe = format!("b{}", std::process::id());
+    bed.start_host(&[]);
+    let (base, socket) = older_folder(&bed, "both");
+    let (listener, serve) = stand_in(&socket);
+    let other = serve(listener);
+    let (code, out, err, _) = stop_with(&bed, &base);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.contains("stopped"), "{out}");
+    assert!(!out.contains("the older host"), "{out}");
+    let asked = other.join().expect("the stand-in");
+    assert_eq!(asked[1]["params"]["arguments"]["stop"], true);
+    assert_eq!(state_of(&bed, &bed.pipe).expect("a host").1, "stopped");
     let _ = std::fs::remove_dir_all(&base);
 }
 

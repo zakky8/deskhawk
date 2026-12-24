@@ -1214,6 +1214,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Later failures are often the same one again. The first is the one of
+    /// the command's own place when that failed.
+    #[test]
+    fn a_stop_ends_with_its_first_failure() {
+        let mut stopping = Stopping {
+            reason: "the test",
+            dir: None,
+            answer: None,
+            trouble: None,
+        };
+        for why in ["the first", "the second"] {
+            let said = Err(Fail::Unreachable(why.into()));
+            assert!(stopping.hear(said).is_ok());
+        }
+        assert!(matches!(stopping.trouble, Some(Fail::Unreachable(why)) if why == "the first"));
+    }
+
     #[test]
     fn a_picture_is_saved_as_png_and_replaces_nothing_unless_forced() {
         let dir = std::env::temp_dir().join(format!("deskhawk-look-{}", std::process::id()));
