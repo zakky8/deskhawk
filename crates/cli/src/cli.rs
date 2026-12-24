@@ -511,16 +511,18 @@ fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// Wait until no host listens on the pipe any more.
-fn host_gone(fake: bool) -> Result<bool, Fail> {
+/// Wait until no host listens on the pipe `place` any more. The name is not
+/// worked out again: once a host has gone, the rule for the default name can
+/// lead to another one that runs on.
+fn host_gone(place: &str) -> bool {
     let begun = Instant::now();
-    while client::host_is_up(fake)? {
+    while pipe::exists(place) {
         if begun.elapsed() > HOST_EXIT_WAIT {
-            return Ok(false);
+            return false;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    Ok(true)
+    true
 }
 
 /// Why nobody is asked on the fake desktop.
@@ -622,17 +624,24 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     state::clear_stops(own.iter().chain(&default), old.as_ref())
         .map_err(|why| Fail::Runtime(format!("still stopped: {why}")))?;
     // The stopped engine cannot be started again: end its host and let a
-    // fresh one take its place.
+    // fresh one take its place, on the same pipe.
+    let mut place = None;
     if let Some(mut door) = door {
         let _ = door.request("deskhawk/shutdown", json!({}));
+        let old = std::mem::take(&mut door.place);
         drop(door);
-        if !host_gone(common.fake)? {
+        if !host_gone(&old) {
             return Err(Fail::Runtime(
                 "the stop record is removed, but the old engine host has not exited; run `deskhawk serve --shutdown`".into(),
             ));
         }
+        place = Some(old);
     }
-    match Door::open(common.fake, &name) {
+    let fresh = match place {
+        Some(place) => Door::open_at(common.fake, &name, place),
+        None => Door::open(common.fake, &name),
+    };
+    match fresh {
         Ok(door) => print(&format!(
             "resumed: a fresh engine host is running (process {})\n",
             door.host["pid"].as_u64().unwrap_or(0)
@@ -837,8 +846,9 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         let pid = door.host["pid"].as_u64().unwrap_or(0);
         door.request("deskhawk/shutdown", json!({}))
             .map_err(Fail::Runtime)?;
+        let place = std::mem::take(&mut door.place);
         drop(door);
-        if !host_gone(common.fake)? {
+        if !host_gone(&place) {
             return Err(Fail::Runtime(format!(
                 "the engine host (process {pid}) has not exited in time"
             )));

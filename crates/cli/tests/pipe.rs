@@ -1569,26 +1569,17 @@ fn a_door_finds_the_host_whatever_folders_its_variables_name() {
 /// of this user that is running, when there is one, and does not look for
 /// one named `main` beside it.
 ///
-/// This is the one test that goes by the default pipe names, because the
-/// rule is about them. Its session has a name that no login service gives,
+/// This test goes by the default pipe names, because the rule is about them. Its session has a name that no login service gives,
 /// and with `--fake` no host reaches the desktop. It fails when a fake host
 /// with a default name is running on the machine for another reason.
 #[cfg(unix)]
 #[test]
 fn a_door_that_was_not_told_its_session_uses_the_host_that_runs() {
+    let _alone = default_names();
     let mut bed = Bed::new("session");
     let session = format!("t{}x{}", std::process::id(), NEXT.load(Ordering::SeqCst));
-    let told = |bed: &Bed, args: &[&str], session: Option<&str>| {
-        let mut command = bed.command(args);
-        command.env_remove("DESKHAWK_PIPE");
-        match session {
-            Some(id) => command.env("XDG_SESSION_ID", id),
-            None => command.env_remove("XDG_SESSION_ID"),
-        };
-        command
-    };
     let status = |bed: &Bed, session: Option<&str>| {
-        let mut command = told(bed, &["--fake", "status", "--json"], session);
+        let mut command = by_default_name(bed, &["--fake", "status", "--json"], session);
         finish(command.output().expect("the program runs"))
     };
 
@@ -1596,7 +1587,7 @@ fn a_door_that_was_not_told_its_session_uses_the_host_that_runs() {
     assert_eq!(status(&bed, Some(&session)).0, 3);
     assert_eq!(status(&bed, None).0, 3);
 
-    let mut serve = told(&bed, &["--fake", "serve"], Some(&session));
+    let mut serve = by_default_name(&bed, &["--fake", "serve"], Some(&session));
     let host = serve
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1640,6 +1631,128 @@ fn a_door_that_was_not_told_its_session_uses_the_host_that_runs() {
     // Under a default name it is not left behind.
     let _ = std::fs::remove_file(&place);
     let _ = std::fs::remove_file(format!("{place}.lock"));
+}
+
+/// The tests that go by the default pipe names run one after another: each
+/// of them changes which name a door without variables comes to.
+#[cfg(unix)]
+static DEFAULT_NAMES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+fn default_names() -> std::sync::MutexGuard<'static, ()> {
+    DEFAULT_NAMES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A command that goes by the default pipe name of `session`, or of a
+/// process that was not told one.
+#[cfg(unix)]
+fn by_default_name(bed: &Bed, args: &[&str], session: Option<&str>) -> Command {
+    let mut command = bed.command(args);
+    command.env_remove("DESKHAWK_PIPE");
+    match session {
+        Some(id) => command.env("XDG_SESSION_ID", id),
+        None => command.env_remove("XDG_SESSION_ID"),
+    };
+    command
+}
+
+/// Start a fake host on the pipe name `suffix` and wait until it answers.
+/// Returns its process id and the path of its socket.
+#[cfg(unix)]
+fn named_host(bed: &mut Bed, suffix: &str) -> (u32, PathBuf) {
+    let own = std::mem::replace(&mut bed.pipe, suffix.to_string());
+    let pid = bed.start_host(&[]);
+    let place = PathBuf::from(listens_on(bed));
+    bed.pipe = own;
+    (pid, place)
+}
+
+/// The state of the host on the pipe name `suffix`, with its process id.
+#[cfg(unix)]
+fn state_of(bed: &Bed, suffix: &str) -> Option<(u64, String)> {
+    let mut command = bed.command(&["--fake", "status", "--json"]);
+    command.env("DESKHAWK_PIPE", suffix);
+    let (code, out, _) = finish(command.output().expect("the program runs"));
+    (code == 0).then(|| {
+        let data = json_of(&out);
+        let state = data["state"].as_str().expect("a state").to_string();
+        (data["host_pid"].as_u64().expect("a process id"), state)
+    })
+}
+
+/// A host that is killed leaves its socket. Under a default name it is not
+/// left behind.
+#[cfg(unix)]
+fn remove_socket(place: &std::path::Path) {
+    let _ = std::fs::remove_file(place);
+    let _ = std::fs::remove_file(format!("{}.lock", place.display()));
+}
+
+/// `serve --shutdown` waits for the host that it asked to end. Without the
+/// variables the default name leads to another host as soon as that one has
+/// gone, and it used to wait 65 seconds for that one.
+#[cfg(unix)]
+#[test]
+fn ending_a_host_does_not_wait_for_the_one_of_a_session() {
+    let _alone = default_names();
+    let mut bed = Bed::new("shutdown-wait");
+    let session = format!("fake-session-s{}", std::process::id());
+    let (kept, kept_place) = named_host(&mut bed, &session);
+    let (ended, ended_place) = named_host(&mut bed, "fake-main");
+
+    let begun = Instant::now();
+    let mut command = by_default_name(&bed, &["--fake", "serve", "--shutdown"], None);
+    let (code, out, err) = finish(command.output().expect("the program runs"));
+    let took = begun.elapsed();
+    assert_eq!((code, err.as_str()), (0, ""), "after {took:?}");
+    assert_eq!(
+        out,
+        format!("the engine host (process {ended}) has exited\n")
+    );
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert_eq!(
+        state_of(&bed, &session),
+        Some((u64::from(kept), "ready".into()))
+    );
+    bed.kill_host();
+    bed.kill_host();
+    remove_socket(&kept_place);
+    remove_socket(&ended_place);
+}
+
+/// A host that a door starts is told which name the door waits on, when
+/// neither variable names one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_started_host_is_told_the_name_its_door_waits_on() {
+    let _alone = default_names();
+    let mut bed = Bed::new("told-name");
+    let mut command = by_default_name(&bed, &["--fake", "status", "--json"], None);
+    command
+        .env_remove("DESKHAWK_NO_AUTOSTART")
+        .env("DESKHAWK_IDLE_EXIT_S", "30");
+    let (code, out, err) = finish(command.output().expect("the program runs"));
+    assert_eq!(code, 0, "{err}");
+    let data = json_of(&out);
+    let pid = data["host_pid"].as_u64().expect("a process id");
+    // From here the test's own end takes the host with it.
+    bed.pipe = "fake-main".into();
+    bed.autostarted = Some(pid as u32);
+    let place = data["host_listens_on"].as_str().expect("a place");
+    assert!(place.ends_with("/fake-main.sock"), "{place}");
+    let given = std::fs::read(format!("/proc/{pid}/environ")).expect("its variables");
+    let given: Vec<_> = given
+        .split(|b| *b == 0)
+        .map(String::from_utf8_lossy)
+        .filter(|v| v.starts_with("DESKHAWK_PIPE="))
+        .collect();
+    assert_eq!(given, ["DESKHAWK_PIPE=fake-main"]);
+    let (code, _, err) = bed.run(&["--fake", "serve", "--shutdown"]);
+    assert_eq!(code, 0, "{err}");
+    bed.autostarted = None;
+    remove_socket(std::path::Path::new(place));
 }
 
 /// The MCP door, in a build that has it.
