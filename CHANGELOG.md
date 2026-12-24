@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `deskhawk --fake pilot` no longer starts the voice pilot on the real desktop. `--fake`, the switch for the built-in pretend desktop, was dropped without a word when it stood before `pilot`. Now the command starts nothing, says so in one line and exits with code 2. For the pilot's own pretend desktop, put `--desktop fake` after the word, with the pilot's other options, for example `deskhawk pilot --backend mock --text --desktop fake`.
+- `--fake` right after an option that takes a value, as in `deskhawk --client --fake status` with the name forgotten, is a mistake with exit code 2. Before, options such as `--client`, `--changes` and `--window` took it as their value, and the command went to the real desktop. This holds for every option of every command. A text or a window that a step or a condition takes is still taken as written, so `deskhawk act type --fake` types that word on the real desktop: put `--fake` first. The words after `pilot` are the pilot's own and are not looked at.
+
 ## [0.2.1] - 2026-12-24
 
 You can have DeskHawk ask you before a press that by its name sends, deletes, pays or publishes something. This is off until you turn it on. Five faults of the MCP server are fixed.

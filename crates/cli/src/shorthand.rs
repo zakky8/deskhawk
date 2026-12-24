@@ -86,9 +86,8 @@ impl<'a> Cursor<'a> {
     /// The value of an option of a verb, such as the ref after `--into`.
     fn value(&mut self, option: &str, example: &str) -> Result<&'a str, String> {
         self.at += 1;
-        let token = self
-            .peek()
-            .ok_or_else(|| format!("{option} needs a value, for example: {example}"))?;
+        let token = crate::value_after(option, self.peek())
+            .map_err(|why| format!("{why}, for example: {example}"))?;
         self.at += 1;
         Ok(token)
     }
@@ -107,10 +106,7 @@ impl<'a> Cursor<'a> {
             let value = match inline {
                 Some(v) => v.to_string(),
                 None => {
-                    let v = self
-                        .peek()
-                        .ok_or_else(|| format!("{name} needs a value"))?
-                        .to_string();
+                    let v = crate::value_after(name, self.peek())?.to_string();
                     self.at += 1;
                     v
                 }
