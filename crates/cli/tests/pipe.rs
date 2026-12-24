@@ -477,6 +477,117 @@ fn with_no_host_and_starting_turned_off_the_exit_code_is_3() {
     );
 }
 
+/// `--fake` before the word `pilot` must never be dropped: the pilot would
+/// act on the real desktop. The real pilot is not run here. A second copy of
+/// the program under test stands in for it: it prints its version, names the
+/// word that it does not know, or writes the skill file, which shows that it
+/// ran.
+#[test]
+fn a_fake_before_the_word_pilot_starts_no_pilot() {
+    let bed = Bed::new("fake-pilot");
+    let copy = |name: &str| {
+        let path = bed
+            .dir
+            .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        // A file that was just written can be busy on Unix; a link is not.
+        if cfg!(windows) {
+            std::fs::copy(EXE, &path).expect("a copy of the program");
+        } else {
+            std::fs::hard_link(EXE, &path).expect("a link to the program");
+        }
+        path
+    };
+    let program = copy("deskhawk");
+    copy("deskhawk-pilot");
+    let run = |args: &[&str]| {
+        let mut command = Command::new(&program);
+        command
+            .args(args)
+            .env("DESKHAWK_PIPE", &bed.pipe)
+            .env("DESKHAWK_STATE_DIR", bed.state())
+            .env("DESKHAWK_AUDIT_DIR", bed.audit())
+            .env("DESKHAWK_NO_AUTOSTART", "1")
+            .env_remove("DESKHAWK_CLIENT")
+            .stdin(Stdio::null());
+        finish(command.output().expect("the program runs"))
+    };
+
+    // Without the switch before the word, the stand-in runs with every word.
+    let version = (0, format!("deskhawk {VERSION}\n"), String::new());
+    assert_eq!(run(&["pilot", "--version"]), version);
+    assert_eq!(run(&["pilot", "--fake", "--version"]), version);
+    let (code, out, err) = run(&["pilot", "--fake", "fly"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("deskhawk: unknown command: fly\n"), "{err}");
+    let dir = |name: &str| bed.dir.join(name).to_str().unwrap().to_string();
+    let (ran, never) = (dir("ran"), dir("never"));
+    assert_eq!(run(&["pilot", "skill", "--dir", &ran]).0, 0);
+    assert!(PathBuf::from(&ran).exists(), "the stand-in leaves its mark");
+
+    for args in [
+        &["--fake", "pilot", "--version"][..],
+        &["--client", "x", "--fake", "pilot", "--version"],
+        &["--fake", "pilot", "--desktop", "real"],
+        &["--fake", "pilot"],
+        &["--fake", "pilot", "skill", "--dir", &never],
+    ] {
+        let (code, out, err) = run(args);
+        assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
+        assert_eq!(err.lines().count(), 1, "one line: {err}");
+        assert!(
+            err.starts_with("deskhawk: the pilot was not started: "),
+            "{args:?}: {err}"
+        );
+        assert!(err.contains("`--desktop fake`"), "{args:?}: {err}");
+    }
+    // The value of the option before it was forgotten: no name and no window.
+    for option in ["--client", "--changes"] {
+        let (code, out, err) = run(&[option, "--fake", "pilot", "skill", "--dir", &never]);
+        assert_eq!((code, out.as_str()), (2, ""), "{option}: {err}");
+        assert!(
+            err.starts_with(&format!(
+                "deskhawk: {option} needs a value, not the switch --fake\n"
+            )),
+            "{err}"
+        );
+    }
+    assert!(!PathBuf::from(&never).exists(), "the stand-in ran");
+}
+
+/// `--fake` right after an option that takes a value is not that value: the
+/// command would go to the real desktop. Were it taken, these would look for
+/// a host on this test's own pipe, find none and end with code 3.
+#[test]
+fn a_fake_in_the_place_of_a_value_is_a_mistake() {
+    let bed = Bed::new("fake-value");
+    let mut taken = Vec::new();
+    for args in [
+        &["--client", "--fake", "status"][..],
+        &["--changes", "--fake", "status"],
+        &["status", "--client", "--fake"],
+        &["status", "--changes", "--fake"],
+        &["see", "--window", "--fake"],
+        &["find", "Save", "--window", "--fake"],
+        &["look", "--window", "--fake"],
+        &["act", "invoke", "e1", "--client", "--fake"],
+        &["act", "invoke", "e1", "--changes", "--fake"],
+        &["wait", "change", "--client", "--fake"],
+        &["wait", "text", "Saved", "--window", "--fake"],
+        &["limit", "--client", "--fake"],
+        &["limit", "--app", "--fake"],
+    ] {
+        let (code, out, err) = bed.run(args);
+        if (code, out.as_str()) != (2, "") || !err.contains(" needs a value, not the switch --fake")
+        {
+            taken.push(format!("{args:?}: {code}: {err}"));
+        }
+    }
+    assert!(taken.is_empty(), "{}", taken.join("\n"));
+    // Written as one word it is what the caller chose.
+    let (code, _, err) = bed.run(&["--fake", "status", "--client=--fake"]);
+    assert_eq!(code, 3, "{err}");
+}
+
 /// Without the real engine in the build, only `--fake` works, and the
 /// program says so.
 #[cfg(not(all(

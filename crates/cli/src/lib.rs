@@ -428,6 +428,17 @@ impl Common {
     }
 }
 
+/// The word after the option `name`, as its value. When that word is `--fake`
+/// the value was forgotten: taken as the value, the switch would be lost and
+/// the command would go to the real desktop.
+pub(crate) fn value_after<'a>(name: &str, next: Option<&'a str>) -> Result<&'a str, String> {
+    match next {
+        None => Err(format!("{name} needs a value")),
+        Some("--fake") => Err(format!("{name} needs a value, not the switch --fake")),
+        Some(value) => Ok(value),
+    }
+}
+
 /// Options and positional arguments of one command.
 pub(crate) struct Parsed {
     pub options: HashMap<&'static str, String>,
@@ -492,10 +503,9 @@ pub(crate) fn parse(
         if let Some(known) = valued.iter().copied().find(|k| *k == name) {
             let value = match inline {
                 Some(v) => v.to_string(),
-                None => it
-                    .next()
-                    .cloned()
-                    .ok_or_else(|| usage(format!("{known} needs a value")))?,
+                None => value_after(known, it.next().map(String::as_str))
+                    .map_err(usage)?
+                    .to_string(),
             };
             if p.options.insert(known, value).is_some() {
                 return Err(usage(format!("{known} is given twice")));
@@ -508,10 +518,9 @@ pub(crate) fn parse(
         } else if name == "--client" || name == "--changes" {
             let value = match inline {
                 Some(v) => v.to_string(),
-                None => it
-                    .next()
-                    .cloned()
-                    .ok_or_else(|| usage(format!("{name} needs a value")))?,
+                None => value_after(name, it.next().map(String::as_str))
+                    .map_err(usage)?
+                    .to_string(),
             };
             if name == "--changes" {
                 common.take_changes(&value)?;
@@ -754,18 +763,14 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
             return Ok(0);
         }
         if word == "--client" {
-            let value = words
-                .get(at + 1)
-                .ok_or_else(|| usage("--client needs a value"))?;
-            common.client = Some(value.clone());
+            let value = value_after(word, words.get(at + 1).map(String::as_str)).map_err(usage)?;
+            common.client = Some(value.to_string());
             at += 2;
         } else if let Some(value) = word.strip_prefix("--client=") {
             common.client = Some(value.to_string());
             at += 1;
         } else if word == "--changes" {
-            let value = words
-                .get(at + 1)
-                .ok_or_else(|| usage("--changes needs a value"))?;
+            let value = value_after(word, words.get(at + 1).map(String::as_str)).map_err(usage)?;
             common.take_changes(value)?;
             at += 2;
         } else if let Some(value) = word.strip_prefix("--changes=") {

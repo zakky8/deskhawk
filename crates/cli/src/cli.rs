@@ -45,7 +45,7 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "demo" => demo::command(rest, common),
         "bench" => bench_command(rest, common),
         // Every word after `pilot` belongs to the pilot, `--help` included.
-        "pilot" => pilot(rest),
+        "pilot" => pilot(rest, &common),
         // Only reached without `--fake`: a proxy to the host.
         #[cfg(feature = "mcp")]
         "mcp" => client::proxy(common.fake),
@@ -660,10 +660,9 @@ fn limit_args(rest: &[String], common: &mut Common) -> Result<LimitArgs, Fail> {
             "--app" | "--client" | "--changes" => {
                 let value = match inline {
                     Some(v) => v.to_string(),
-                    None => it
-                        .next()
-                        .cloned()
-                        .ok_or_else(|| usage(format!("{name} needs a value")))?,
+                    None => crate::value_after(name, it.next().map(String::as_str))
+                        .map_err(usage)?
+                        .to_string(),
                 };
                 match name {
                     "--app" => args.apps.push(
@@ -904,11 +903,30 @@ fn run_pilot(program: &Path, args: &[String]) -> i32 {
     }
 }
 
+/// The words that the pilot is started with: every one after `pilot`, as
+/// given. `--fake` before the word is an error and not dropped, because the
+/// pilot acts on the real desktop unless told otherwise. It cannot be handed
+/// on: the pilot has `--desktop fake` for its own pretend desktop, and no
+/// `--fake`.
+fn pilot_args<'a>(rest: &'a [String], common: &Common) -> Result<&'a [String], &'static str> {
+    if common.fake {
+        return Err("the pilot was not started: it does not take --fake; for its pretend desktop put `--desktop fake` after the word pilot, with its other options");
+    }
+    Ok(rest)
+}
+
 /// `deskhawk pilot [options...]`: the pilot program next to this one.
-fn pilot(rest: &[String]) -> Result<i32, Fail> {
+fn pilot(rest: &[String], common: &Common) -> Result<i32, Fail> {
+    let args = match pilot_args(rest, common) {
+        Ok(args) => args,
+        Err(why) => {
+            crate::warn(why);
+            return Ok(2);
+        }
+    };
     let this = std::env::current_exe()
         .map_err(|e| Fail::Runtime(format!("cannot find this program's own file: {e}")))?;
-    Ok(run_pilot(&pilot_program(&this), rest))
+    Ok(run_pilot(&pilot_program(&this), args))
 }
 
 #[cfg(test)]
@@ -1035,6 +1053,29 @@ mod tests {
         #[cfg(unix)]
         let (shell, args) = (PathBuf::from("/bin/sh"), words(&["-c", "exit 7"]));
         assert_eq!(run_pilot(&shell, &args), 7);
+    }
+
+    #[test]
+    fn a_fake_before_the_word_pilot_is_refused_and_every_other_word_goes_through() {
+        let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let fake = Common {
+            fake: true,
+            ..Common::default()
+        };
+        for rest in [
+            &[][..],
+            &["--help"],
+            &["--fake"],
+            &["--backend", "mock", "--text"],
+            &["--backend", "mock", "--desktop", "fake"],
+            &["--backend", "mock", "--desktop", "real"],
+        ] {
+            let rest = words(rest);
+            assert_eq!(pilot_args(&rest, &Common::default()), Ok(&rest[..]));
+            let why = pilot_args(&rest, &fake).unwrap_err();
+            assert!(why.contains("`--desktop fake`"), "{rest:?}: {why}");
+            assert_eq!(why.lines().count(), 1);
+        }
     }
 
     #[test]
