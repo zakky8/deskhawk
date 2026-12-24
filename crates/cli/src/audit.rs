@@ -21,7 +21,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskhawk_core::{Step, StepResult, WaitUntil, WindowSel};
+use deskhawk_core::{Step, StepResult, Target, WaitUntil, WindowSel};
 use serde_json::{json, Value};
 
 use crate::format::{code_word, effect_word, hex_id, plain};
@@ -152,6 +152,22 @@ fn logged(steps: &[Step], r: &StepResult) -> String {
     }
 }
 
+/// A text as the log has it when it is not to be read there.
+fn length(text: &str) -> String {
+    format!("<{} chars>", text.chars().count())
+}
+
+/// The ref of a control, `e12` or `p3`. Anything else in its place can be a
+/// text, so of that the log has the length: the engine's own door takes any
+/// string there, and the other doors take any letters with digits after them.
+fn known_ref(r: &str) -> String {
+    if crate::steps::is_ref(r) && crate::presence::is_ref(r) {
+        r.to_string()
+    } else {
+        length(r)
+    }
+}
+
 /// Most characters of a window's title in the log.
 const TITLE_MAX: usize = 60;
 
@@ -172,9 +188,25 @@ fn step_line(step: &Step) -> String {
         WindowSel::Title(title) => WindowSel::Title(plain(title, TITLE_MAX)),
         WindowSel::Focused | WindowSel::Id(_) | WindowSel::All => window.clone(),
     };
+    let control = |r: &String| known_ref(r);
+    let place = |target: &Target| match target {
+        Target::Ref(r) => Target::Ref(known_ref(r)),
+        Target::Point { .. } => target.clone(),
+    };
     match step {
         // These have the length of their text in this echo, never the text.
-        Step::Type { .. } | Step::Set { .. } | Step::Paste { .. } => echo(step),
+        Step::Type { text, into } => echo(&Step::Type {
+            text: text.clone(),
+            into: into.as_ref().map(control),
+        }),
+        Step::Set { target, text } => echo(&Step::Set {
+            target: control(target),
+            text: text.clone(),
+        }),
+        Step::Paste { text, into } => echo(&Step::Paste {
+            text: text.clone(),
+            into: into.as_ref().map(control),
+        }),
         Step::WaitFor { until, timeout_ms } => {
             format!("wait_for {} {timeout_ms}ms", condition(until))
         }
@@ -189,7 +221,7 @@ fn step_line(step: &Step) -> String {
             count,
             with,
         } => echo(&Step::Click {
-            target: target.clone(),
+            target: place(target),
             button: *button,
             count: *count,
             with: if with.is_empty() {
@@ -216,14 +248,40 @@ fn step_line(step: &Step) -> String {
         }),
         Step::Open { .. } => echo(step),
         // Refs, places, numbers and states.
-        Step::Hover { .. }
-        | Step::Drag { .. }
-        | Step::Invoke { .. }
-        | Step::Scroll { .. }
-        | Step::Toggle { .. }
-        | Step::Select { .. }
-        | Step::Expand { .. }
-        | Step::Wait { .. } => echo(step),
+        Step::Hover { target } => echo(&Step::Hover {
+            target: place(target),
+        }),
+        Step::Drag {
+            from,
+            to,
+            via,
+            button,
+        } => echo(&Step::Drag {
+            from: place(from),
+            to: place(to),
+            via: via.clone(),
+            button: *button,
+        }),
+        Step::Scroll { target, dx, dy } => echo(&Step::Scroll {
+            target: place(target),
+            dx: *dx,
+            dy: *dy,
+        }),
+        Step::Invoke { target } => echo(&Step::Invoke {
+            target: control(target),
+        }),
+        Step::Toggle { target, to } => echo(&Step::Toggle {
+            target: control(target),
+            to: *to,
+        }),
+        Step::Select { target } => echo(&Step::Select {
+            target: control(target),
+        }),
+        Step::Expand { target, open } => echo(&Step::Expand {
+            target: control(target),
+            open: *open,
+        }),
+        Step::Wait { .. } => echo(step),
     }
 }
 
@@ -232,13 +290,19 @@ fn step_line(step: &Step) -> String {
 /// has just typed, and then a control's name or a window's title can be that
 /// text too.
 fn condition(until: &WaitUntil) -> String {
-    let length = |text: &str| format!("<{} chars>", text.chars().count());
     let there = |present: &bool| if *present { "present" } else { "gone" };
     match until {
         WaitUntil::AnyChange => "change".to_string(),
         WaitUntil::Quiet { ms } => format!("quiet {ms}ms"),
         WaitUntil::Element { query, present } => {
-            let role = query.role.as_deref().map(|role| plain(role, 60) + " ");
+            let known = |role: &str| crate::steps::ROLES.contains(&role);
+            let role = query.role.as_deref().map(|role| {
+                if known(role) {
+                    format!("{role} ")
+                } else {
+                    length(role) + " "
+                }
+            });
             format!(
                 "element {}{} {}",
                 role.unwrap_or_default(),
@@ -727,7 +791,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_waited_for_text_is_counted_in_characters_and_a_role_is_cut() {
+    fn a_waited_for_text_is_counted_in_characters_and_so_is_an_unknown_role() {
         let two = "\u{65e5}\u{672c}";
         let element = |text: &str, role: &str| WaitUntil::Element {
             query: Query {
@@ -752,9 +816,12 @@ pub(crate) mod tests {
             "element edit <2 chars> present"
         );
         // The engine's own door does not check a role.
-        let long = condition(&element("x", &"r\n".repeat(50)));
-        let cut = format!("{}\u{2026}", "r ".repeat(30));
-        assert_eq!(long, format!("element {cut} <1 chars> present"));
+        for role in [TYPED, "Edit ", ""] {
+            assert_eq!(
+                condition(&element("x", role)),
+                format!("element <{} chars> <1 chars> present", role.len())
+            );
+        }
     }
 
     /// Option types characters on a Mac. That the log follows the rule for a
@@ -839,6 +906,96 @@ pub(crate) mod tests {
         }
         let known: std::collections::BTreeSet<&str> = crate::steps::VERBS.iter().copied().collect();
         assert_eq!(seen, known, "a kind of step that this test does not have");
+    }
+
+    /// The engine's own door takes any string for a ref. The parser takes any
+    /// letters with digits after them, and `hunter2` is such a word too.
+    #[test]
+    fn what_stands_in_the_place_of_a_ref_and_is_none_has_its_length_only() {
+        let at = |r: &str| Target::Ref(r.into());
+        let button = deskhawk_core::MouseButton::Left;
+        let steps = |r: &str| {
+            let click = Step::Click {
+                target: at(r),
+                button,
+                count: 1,
+                with: String::new(),
+            };
+            let drag = Step::Drag {
+                from: at(r),
+                to: at(r),
+                via: vec![],
+                button,
+            };
+            [
+                (click, "click REF"),
+                (Step::Hover { target: at(r) }, "hover REF"),
+                (drag, "drag REF to REF"),
+                (invoke(r), "invoke REF"),
+                (
+                    Step::Set {
+                        target: r.into(),
+                        text: "x".into(),
+                    },
+                    "set REF <1 chars>",
+                ),
+                (
+                    Step::Type {
+                        text: "x".into(),
+                        into: Some(r.into()),
+                    },
+                    "type <1 chars> into REF",
+                ),
+                (
+                    Step::Paste {
+                        text: "x".into(),
+                        into: Some(r.into()),
+                    },
+                    "paste <1 chars> into REF",
+                ),
+                (
+                    Step::Scroll {
+                        target: at(r),
+                        dx: 0,
+                        dy: 1,
+                    },
+                    "scroll REF dy=1",
+                ),
+                (
+                    Step::Toggle {
+                        target: r.into(),
+                        to: None,
+                    },
+                    "toggle REF",
+                ),
+                (Step::Select { target: r.into() }, "select REF"),
+                (
+                    Step::Expand {
+                        target: r.into(),
+                        open: true,
+                    },
+                    "expand REF",
+                ),
+            ]
+        };
+        for (r, shown) in [
+            ("e12", "e12"),
+            ("p3", "p3"),
+            (TYPED, "<23 chars>"),
+            ("hunter2", "<7 chars>"),
+            ("e12x", "<4 chars>"),
+            ("e", "<1 chars>"),
+            ("", "<0 chars>"),
+            ("e1234567890123456789012345", "<26 chars>"),
+        ] {
+            for (step, expected) in steps(r) {
+                let line = logged(&[step], &result(0, "", Effect::Failed, None));
+                assert_eq!(line, expected.replace("REF", shown));
+            }
+        }
+        let parsed = crate::steps::steps(Some(&json!([{ "invoke": "hunter2" }]))).unwrap();
+        let line = logged(&parsed, &result(0, "", Effect::Failed, None));
+        assert_eq!(line, "invoke <7 chars>");
     }
 
     /// Also for a step that did not run, whose echo in the reply has 80.

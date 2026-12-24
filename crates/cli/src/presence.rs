@@ -1262,7 +1262,7 @@ fn aim_of(echo: &str) -> Aim {
 }
 
 /// `e12` or `p3`, as `see` and `look` give them.
-fn is_ref(word: &str) -> bool {
+pub(crate) fn is_ref(word: &str) -> bool {
     word.strip_prefix(['e', 'p'])
         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
