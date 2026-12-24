@@ -186,6 +186,12 @@ fn asks_version(args: &[String]) -> bool {
     false
 }
 
+/// Is the first word `assistant`? Then every word after it belongs to the
+/// assistant.
+fn asks_assistant(args: &[String]) -> bool {
+    args.first().is_some_and(|word| word == "assistant")
+}
+
 /// What `--version` prints, as `deskhawk --version` does.
 fn version_line() -> String {
     format!("deskhawk-pilot {}", env!("CARGO_PKG_VERSION"))
@@ -368,6 +374,10 @@ fn desktop_line(desktop: &PointerDesktop, fake: Option<&FakeDesktop>) -> String 
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if asks_assistant(&raw) {
+        err("the assistant is not in this version");
+        return ExitCode::from(2);
+    }
     if asks_version(&raw) {
         out(&version_line());
         return ExitCode::SUCCESS;
@@ -605,6 +615,22 @@ mod tests {
 
     fn args(list: &[&str]) -> Result<Args, String> {
         parse_args(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_the_first_word_asks_for_the_assistant() {
+        let asks =
+            |list: &[&str]| asks_assistant(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(asks(&["assistant"]));
+        assert!(asks(&["assistant", "--help"]));
+        for other in [
+            &[][..],
+            &["--goal", "assistant"],
+            &["Assistant"],
+            &["--help"],
+        ] {
+            assert!(!asks(other), "{other:?}");
+        }
     }
 
     #[test]
