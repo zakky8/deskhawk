@@ -195,13 +195,23 @@ fn usable_session(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// The part of a full name that [`name_for`] was given.
+pub fn suffix_of(name: &str) -> Option<&str> {
+    Path::new(name).file_name()?.to_str()?.strip_suffix(".sock")
+}
+
+/// The login session that this process was told it is in.
+pub fn told_session() -> Option<String> {
+    std::env::var("XDG_SESSION_ID")
+        .ok()
+        .filter(|id| usable_session(id))
+}
+
 /// The default name: one host per login session where the system numbers
 /// them, otherwise one per user. The fake desktop gets names of its own, so
 /// a fake host can never be mistaken for the real one.
 pub fn default_suffix(fake: bool) -> io::Result<String> {
-    let session = std::env::var("XDG_SESSION_ID").unwrap_or_default();
-    let session = usable_session(&session).then_some(session.as_str());
-    Ok(suffix_in(&socket_dir()?, session, fake))
+    Ok(suffix_in(&socket_dir()?, told_session().as_deref(), fake))
 }
 
 /// The default name among the sockets in `dir`.
@@ -233,7 +243,7 @@ fn suffix_in(dir: &Path, session: Option<&str>, fake: bool) -> String {
     let mut answering = Vec::new();
     for entry in entries.flatten() {
         let file = entry.file_name();
-        let Some(suffix) = file.to_str().and_then(|name| name.strip_suffix(".sock")) else {
+        let Some(suffix) = file.to_str().and_then(suffix_of) else {
             continue;
         };
         let of_a_session = suffix
@@ -855,6 +865,15 @@ mod tests {
         for id in ["", "a b", "7/..", "a.b", "a-b", "\u{e9}", &"9".repeat(33)] {
             assert!(!usable_session(id), "{id:?}");
         }
+    }
+
+    #[test]
+    fn the_part_of_a_name_that_was_chosen_comes_back_from_it() {
+        for suffix in ["main", "fake-session-7", "a.b", "a.sock"] {
+            let name = name_for(suffix).expect("a name");
+            assert_eq!(suffix_of(&name), Some(suffix));
+        }
+        assert_eq!(suffix_of("/tmp/deskhawk-1/main.sock.lock"), None);
     }
 
     #[test]
