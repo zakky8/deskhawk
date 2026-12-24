@@ -5,7 +5,8 @@ usage: check_meta.py DOCS SITE CARGO_TOML
 
 DOCS is the source folder, SITE the built one. Every page must have a title
 and a description that no other page has, a canonical link, and structured
-data that parses. The version in the structured data of the home page must be
+data that parses, with no type name that begins with a small letter (ImageObject,
+not imageObject). The version in the structured data of the home page must be
 the one in CARGO_TOML. Every page in DOCS must have a last_modified_at, and it
 must be the day of its "Last updated" line where it has one.
 
@@ -21,6 +22,17 @@ from pathlib import Path
 def first(pattern, text):
     hit = re.search(pattern, text, re.S | re.M)
     return hit.group(1).strip() if hit else ""
+
+
+def types(data):
+    """Every "@type" in structured data, however deep it lies."""
+    if isinstance(data, dict):
+        name = data.get("@type", [])
+        yield from name if isinstance(name, list) else [name]
+        data = list(data.values())
+    if isinstance(data, list):
+        for item in data:
+            yield from types(item)
 
 
 def problems(docs, site, cargo):
@@ -50,6 +62,9 @@ def problems(docs, site, cargo):
             except ValueError as e:
                 found.append("%s: structured data does not parse: %s" % (page.name, e))
                 continue
+            for name in types(data):
+                if re.match("[a-z]", re.split("[/#:]", str(name))[-1]):
+                    found.append("%s: structured data has the type %s, which begins with a small letter" % (page.name, name))
             if page.name == "index.html":
                 for item in data.get("@graph", [data]):
                     if "softwareVersion" in item:
