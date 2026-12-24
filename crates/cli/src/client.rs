@@ -53,6 +53,30 @@ pub fn pipe_name(fake: bool) -> Result<String, Fail> {
     pipe::name_for(&suffix).map_err(|e| no_name(&e))
 }
 
+/// The pipes other than `own` where a host of this user can listen, for
+/// `deskhawk stop`, and a failure for each folder that could not be looked
+/// at. Only a host that an older version or another state of the system put
+/// elsewhere is found here; no other command looks for one.
+#[cfg(unix)]
+pub fn other_places(fake: bool, own: Option<&str>) -> Result<(Vec<String>, Vec<Fail>), Fail> {
+    let places = pipe::other_places(chosen_suffix()?.as_deref(), fake, own);
+    let failed = places.failed.iter().map(|(folder, e)| {
+        if not_permitted(e) {
+            blocked(&format!("a look into {}", folder.display()), e)
+        } else {
+            unreachable(&format!("{}: {e}", folder.display()))
+        }
+    });
+    Ok((places.names, failed.collect()))
+}
+
+/// On Windows the pipe's name comes from nothing that differs between two
+/// programs of a session, so there is no other place.
+#[cfg(windows)]
+pub fn other_places(_fake: bool, _own: Option<&str>) -> Result<(Vec<String>, Vec<Fail>), Fail> {
+    Ok((Vec::new(), Vec::new()))
+}
+
 /// The variable part of the default pipe name.
 #[cfg(unix)]
 fn own_suffix(fake: bool) -> std::io::Result<String> {
@@ -253,18 +277,39 @@ impl Door {
 
     /// Connect to a host that is already running, or `None`.
     pub fn existing(fake: bool, client: &str) -> Result<Option<Self>, Fail> {
-        let place = pipe_name(fake)?;
-        match pipe::connect(&place) {
+        Self::existing_at(client, &pipe_name(fake)?)
+    }
+
+    /// The same for the host on the pipe `place`.
+    pub fn existing_at(client: &str, place: &str) -> Result<Option<Self>, Fail> {
+        Self::met(pipe::connect(place), client, place)
+    }
+
+    /// The same for one of [`other_places`]. What is not this user's there
+    /// is nothing that a command would use, so it counts as nobody.
+    pub fn existing_elsewhere(client: &str, place: &str) -> Result<Option<Self>, Fail> {
+        match pipe::connect(place) {
+            Err(ConnectError::NotOurs) => Ok(None),
+            met => Self::met(met, client, place),
+        }
+    }
+
+    fn met(
+        met: Result<Stream, ConnectError>,
+        client: &str,
+        place: &str,
+    ) -> Result<Option<Self>, Fail> {
+        match met {
             Ok(stream) => {
                 let mut door = Self::over(stream, client)?;
-                door.place = place;
+                door.place = place.to_string();
                 Ok(Some(door))
             }
             Err(ConnectError::Absent) => Ok(None),
             Err(ConnectError::NotOurs) => Err(unreachable(
                 "a pipe with the host's name exists and belongs to another user",
             )),
-            Err(ConnectError::Os(e)) => Err(cannot_connect(&place, &e)),
+            Err(ConnectError::Os(e)) => Err(cannot_connect(place, &e)),
         }
     }
 

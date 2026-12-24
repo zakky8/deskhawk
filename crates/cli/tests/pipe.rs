@@ -1755,6 +1755,165 @@ fn a_started_host_is_told_the_name_its_door_waits_on() {
     remove_socket(std::path::Path::new(place));
 }
 
+/// A stand-in for a host of 0.2.0 or 0.2.1 on this socket, which no new host
+/// would take. It answers one client and returns what that one asked for,
+/// or nothing when nobody came.
+#[cfg(unix)]
+fn stand_in(
+    socket: &std::path::Path,
+) -> (
+    std::os::unix::net::UnixListener,
+    impl FnOnce(std::os::unix::net::UnixListener) -> std::thread::JoinHandle<Vec<Value>>,
+) {
+    use std::io::{BufRead, BufReader};
+
+    let listener = std::os::unix::net::UnixListener::bind(socket).expect("a socket");
+    let serve = |listener: std::os::unix::net::UnixListener| {
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("a client");
+            let mut out = stream.try_clone().expect("two halves");
+            let mut asked = Vec::new();
+            for line in BufReader::new(stream).lines() {
+                let ask = json_of(&line.expect("a line"));
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": ask["id"],
+                    "result": { "content": [{ "type": "text", "text": "the older host is stopped" }] },
+                });
+                out.write_all(format!("{reply}\n").as_bytes())
+                    .expect("a reply");
+                asked.push(ask);
+            }
+            asked
+        })
+    };
+    (listener, serve)
+}
+
+/// A host of 0.2.0 or 0.2.1 took its folder from the variables. `stop` with
+/// the same ones reaches it there.
+#[cfg(unix)]
+#[test]
+fn a_stop_reaches_an_older_host_in_the_folder_that_the_variables_name() {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut bed = Bed::new("old");
+    // A socket's path has a limit of about a hundred bytes.
+    bed.pipe = format!("o{}", std::process::id());
+    let user = std::fs::metadata(&bed.dir).expect("the folder").uid();
+    for (n, variable) in ["TMPDIR", "XDG_RUNTIME_DIR"].into_iter().enumerate() {
+        let base = std::env::temp_dir().join(format!("dh-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        private_folder(&base);
+        let folder = base.join(format!("deskhawk-{user}"));
+        private_folder(&folder);
+        let (listener, serve) = stand_in(&folder.join(format!("{}.sock", bed.pipe)));
+        let host = serve(listener);
+        let mut stop = bed.command(&["--fake", "stop", "the", "test"]);
+        stop.env_remove("XDG_RUNTIME_DIR").env(variable, &base);
+        let (code, out, err) = finish(stop.output().expect("the program runs"));
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (0, "the older host is stopped\n", ""),
+            "{variable}"
+        );
+        let asked = host.join().expect("the stand-in");
+        let call = asked.last().expect("a request");
+        assert_eq!(call["params"]["name"], "status");
+        assert_eq!(call["params"]["arguments"]["stop"], true);
+        assert_eq!(call["params"]["arguments"]["reason"], "the test");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_does_not_connect_in_a_folder_that_is_open_to_others() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let mut bed = Bed::new("open");
+    bed.pipe = format!("p{}", std::process::id());
+    let user = std::fs::metadata(&bed.dir).expect("the folder").uid();
+    let base = std::env::temp_dir().join(format!("dh-{}-open", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    private_folder(&base);
+    let folder = base.join(format!("deskhawk-{user}"));
+    private_folder(&folder);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))
+        .expect("new permissions");
+    let (listener, _) = stand_in(&folder.join(format!("{}.sock", bed.pipe)));
+    listener.set_nonblocking(true).expect("a socket");
+    let mut stop = bed.command(&["--fake", "stop"]);
+    stop.env_remove("XDG_RUNTIME_DIR").env("TMPDIR", &base);
+    let (code, out, err) = finish(stop.output().expect("the program runs"));
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert!(out.starts_with("no engine host is running;"), "{out}");
+    let came = listener.accept();
+    assert!(
+        came.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
+        "it was connected to"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Without `XDG_SESSION_ID` and with hosts in two sessions no default name
+/// is right. A stop is for both.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_was_not_told_its_session_stops_the_hosts_of_all() {
+    let _alone = default_names();
+    let mut bed = Bed::new("stop-all");
+    let names = ["a", "b"].map(|which| format!("fake-session-{which}{}", std::process::id()));
+    let places = [
+        named_host(&mut bed, &names[0]).1,
+        named_host(&mut bed, &names[1]).1,
+    ];
+    let mut stop = by_default_name(&bed, &["--fake", "stop", "the", "test", "--json"], None);
+    let (code, out, err) = finish(stop.output().expect("the program runs"));
+    let states = names
+        .each_ref()
+        .map(|name| state_of(&bed, name).map(|(_, state)| state));
+    bed.kill_host();
+    bed.kill_host();
+    places.iter().for_each(|place| remove_socket(place));
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(states, [(); 2].map(|()| Some("stopped".to_string())));
+    // One answer, from one of the two.
+    assert_eq!(json_of(&out)["state"], "stopped");
+}
+
+/// A host that goes away in the middle of the call may not have heard it.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_does_not_get_through_goes_on_record_and_ends_with_code_3() {
+    let mut bed = Bed::new("stop-cut");
+    bed.start_host(&[]);
+    let place = listens_on(&bed);
+    bed.kill_host();
+    std::fs::remove_file(&place).expect("the old socket");
+    let listener = std::os::unix::net::UnixListener::bind(&place).expect("a socket");
+    let host = std::thread::spawn(move || drop(listener.accept()));
+    let (code, out, err) = bed.run(&["--fake", "stop", "the", "test"]);
+    host.join().expect("the stand-in");
+    remove_socket(std::path::Path::new(&place));
+    assert_eq!((code, out.as_str()), (3, ""), "{err}");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert_eq!(
+        lines[0],
+        format!(
+            "deskhawk: the stop is on record in {}; the next engine host starts stopped",
+            bed.state().display()
+        )
+    );
+    assert!(
+        lines[1].starts_with("deskhawk: cannot reach the engine host ("),
+        "{err}"
+    );
+    let record = std::fs::read_to_string(bed.state().join("stopped")).expect("the record");
+    assert_eq!(json_of(&record)["reason"], "the test");
+}
+
 /// The MCP door, in a build that has it.
 #[cfg(feature = "mcp")]
 mod mcp_door {
