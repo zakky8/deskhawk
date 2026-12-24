@@ -1,5 +1,7 @@
 # Record: DeskHawk and agent programs, without a model
 
+Note added by hand on 2026-12-25: the line "Not as expected | nothing" under Counts was written by an earlier version of the script, which counted the comparisons of `deskhawk skill --install` and did not check them for that line. 23 of the 24 comparisons with a documented place match. The one that does not is `deskhawk skill --install claude --prefer` with `CLAUDE_CONFIG_DIR` set: the line goes to `~/.claude/CLAUDE.md`, and the documentation names `CLAUDE.md` in the folder of that variable. Nothing below this note was changed.
+
 Made by `.github/scripts/agent_records.py` from a clean checkout of the commit below. The last two parts, "Agent programs and their own lists" and "More checks by hand", were run by hand and added; the counts below are those of the script.
 
 |  |  |
