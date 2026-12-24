@@ -807,7 +807,17 @@ mod tests {
         let first = Listener::bind(&name).expect("the first host");
         assert!(matches!(Listener::bind(&name), Err(BindError::Taken)));
         drop(first);
-        let again = Listener::bind(&name).expect("a host after the first ended");
+        // A program that another test starts at this moment has a copy of the
+        // lock until it runs, which is a few milliseconds.
+        let begun = Instant::now();
+        let again = loop {
+            match Listener::bind(&name) {
+                Err(BindError::Taken) if begun.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                end => break end.expect("a host after the first ended"),
+            }
+        };
         drop(again);
         let _ = fs::remove_dir_all(dir);
     }
