@@ -202,6 +202,23 @@ where the wrong thing happened, with `see --text` output for it. Also
 report any action that worked on screen but printed `Refused` with "the app
 answered that it did not do the action".
 
+Seen on 2026-12-24 on Ubuntu 24.04, on a virtual X11 display (Xvfb with
+openbox) and in a headless Wayland session (weston 13):
+
+- A row of a GTK 4 list (zenity 4.0.1 with GTK 4.14.5) does not say that it
+  can be chosen until the choice in its list has changed once, though its list
+  chooses it when asked. Such a row is offered `select` all the same.
+- The Save button of the GTK 3 file chooser (Mousepad 0.6.1) is disabled until
+  a fraction of a second after the file name was set, and a GTK 3 button that
+  is pressed while it is disabled answers yes and does nothing. `invoke`
+  therefore gives a disabled control up to one second to be enabled. A control
+  that stays disabled is pressed afterwards as before, and the answer of the
+  program is taken as it comes.
+- The Open button of the same file chooser comes on as late after a path was
+  typed. `type <path> --into <field> then key enter` in one `act` can press
+  Enter before that, and Enter then does nothing. Nothing waits for the button
+  in that case: a key press names no control.
+
 A name with a dot in it, such as "window.close" or "clipboard.copy", is a
 command of GTK 4. The engine takes none of those but the two that open and close
 a row of a list.
@@ -457,6 +474,12 @@ Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
 
 ## What is known to be missing
 
+- The rows of a GTK 3 list or tree (`GtkTreeView`) are not read, so `see` and
+  `find` show none of them: the list view and the side pane of Thunar 4.18.8,
+  the file list of the GTK 3 file chooser, a list of yad. Such a list says that
+  it manages its cells itself, and the reading leaves the cells of those out on
+  purpose, because there can be a million of them. The icon view of Thunar tells
+  of no items at all. Seen on 2026-12-24.
 - Wayland: real input, bringing a window to the front, the guard, the stop
   key and `look` (the portal routes are not built).
 - Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,

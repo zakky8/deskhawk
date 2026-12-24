@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux: `select` chooses a row of a list in a program made with GTK 4. Before, the step was refused with `has no select action`, because such a row says that it can be chosen only once the choice in its list has changed. Seen with the list of zenity 4.0.1 (GTK 4.14.5), on X11 and in a Wayland session.
+- Linux: `invoke` on a control that is disabled waits up to one second for the program to enable it. A program often enables a button a moment after the field it depends on was filled in, as the file chooser of GTK 3 does with its Save button, so `set <name field> <path> then invoke <Save>` in one `act` pressed the button too early: a GTK 3 program answers such a press with yes and does nothing. A stop ends the wait, and the step's looks at the stop and at the app limit come after it. A control that is still disabled after the wait is pressed as before.
+
 ## [0.2.1] - 2026-12-24
 
 You can have DeskHawk ask you before a press that by its name sends, deletes, pays or publishes something. This is off until you turn it on. Five faults of the MCP server are fixed.
