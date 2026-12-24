@@ -26,6 +26,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{
     Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
 };
@@ -63,7 +64,7 @@ const RELOAD: Duration = Duration::from_millis(250);
 const FOCUS_BACK: Duration = Duration::from_millis(1000);
 /// Why a press is not made that the person said Yes to.
 const CHANGED: &str =
-    "not pressed: the control or its window changed while the person was asked; look again before another try";
+    "not pressed: the control or its window changed while the person was asked or the step waited; look again before another try";
 /// Why a step does not run whose control could be in the part of a window that
 /// was not read.
 const CUT: &str =
@@ -1939,8 +1940,9 @@ impl Limited {
     }
 
     /// A step that could press a control, while the person wants to be asked
-    /// before a risky press. It is looked at right before it runs, and once
-    /// more after a Yes: that was for the control the question showed. `running`
+    /// before a risky press. It is looked at before it runs, once more after a
+    /// Yes, which was for the control the question showed, and by [`Pass`]
+    /// right before the engine acts, which can have waited until then. `running`
     /// is the gate the step holds. It is given back while the person is asked,
     /// so that the box can open.
     ///
@@ -1969,8 +1971,10 @@ impl Limited {
                 _ => {
                     let bounds = Pass {
                         limited: self,
+                        step: &checked,
                         agreed: agreed.as_ref(),
                         asks: Mutex::new(None),
+                        dragging: AtomicBool::new(false),
                     };
                     let result = self.run_within(&checked, &bounds);
                     let asks = locked(&bounds.asks).take();
@@ -2086,10 +2090,14 @@ impl Limited {
                 // One that holds both ends is clicked. In an open menu the item
                 // under the pointer is pressed when the button is let go,
                 // wherever it went down.
+                let mut at_start: Vec<Element> = Vec::new();
                 let began: BTreeSet<String> = match self.hit(from)? {
                     Some((snap, began)) => {
                         cut |= snap.truncated;
-                        controls_of(&snap.elements, &began)
+                        let began = controls_of(&snap.elements, &began);
+                        let under = innermost(&snap.elements, &began);
+                        at_start = under.into_iter().cloned().collect();
+                        began
                             .into_iter()
                             .map(|at| snap.elements[at].r.clone())
                             .collect()
@@ -2105,7 +2113,13 @@ impl Limited {
                     .into_iter()
                     .filter(|e| e.role == "menuitem");
                 let clicked = innermost(&snap.elements, &both).into_iter().chain(item);
-                unless_cut(Pressing::first(&snap.window, clicked), cut)
+                let mut risky = Pressing::first(&snap.window, clicked);
+                if let Some(risky) = &mut risky {
+                    // What is at one end only can get the drag or the drop.
+                    let at_end = innermost(&snap.elements, &ends);
+                    risky.also(at_end.into_iter().chain(&at_start));
+                }
+                unless_cut(risky, cut)
             }
             Step::Key { .. } | Step::Hold { .. } => match self.in_front()? {
                 Some(snap) => by_keyboard(&snap),
@@ -2640,29 +2654,82 @@ fn unread(e: &Error) -> Error {
 }
 
 /// The bounds of a step while the person wants to be asked before a risky
-/// press: the app limit, and for an item of a menu the Yes.
+/// press: the app limit, and the Yes. The engine asks right before it acts,
+/// and the step is looked at once more then: while the engine waited, another
+/// control can have got the keyboard or have come to the place.
 struct Pass<'a> {
     limited: &'a Limited,
+    step: &'a Step,
     /// What the person said Yes to.
     agreed: Option<&'a Pressing>,
-    /// Set once the engine has come to an item that is not to be pressed:
-    /// before a Yes the one that needs it. After a Yes that is any item but
-    /// the one it was for, also a harmless one, and only that there is
+    /// Set once the engine has come to something that is not to be pressed:
+    /// before a Yes what needs it. After a Yes that is anything but what it
+    /// was for, also something harmless or nothing, and only that there is
     /// something here counts.
     asks: Mutex<Option<Pressing>>,
+    /// Is this a drag whose last look was made?
+    dragging: AtomicBool,
+}
+
+impl Pass<'_> {
+    /// May the step press this, as things are now?
+    fn judge(&self, now: Option<Pressing>) -> Result<()> {
+        if now.as_ref() == self.agreed {
+            return Ok(());
+        }
+        *locked(&self.asks) = now.or_else(|| self.agreed.cloned());
+        Err(Error::refused(ASKS_FIRST))
+    }
+
+    /// The app limit, and when `looks` the step itself. That can take a while,
+    /// so the limit is asked again after it.
+    fn last_look(&self, looks: bool, limit: impl Fn() -> Result<()>) -> Result<()> {
+        limit()?;
+        if !looks {
+            return Ok(());
+        }
+        self.judge(self.limited.pressed_by(self.step)?)?;
+        limit()
+    }
 }
 
 impl Bounds for Pass<'_> {
+    /// A drag asks about its whole way first. It asks about its beginning alone
+    /// when the pointer is there, right before the button goes down, and after
+    /// that about each place it moves to.
     fn points(&self, points: &[(i32, i32)]) -> Result<()> {
-        self.limited.points(points)
+        let looks = match self.step {
+            Step::Click { .. } => true,
+            Step::Drag { .. } => points.len() == 1 && !self.dragging.swap(true, Ordering::SeqCst),
+            _ => false,
+        };
+        self.last_look(looks, || self.limited.points(points))
     }
 
     fn keyboard(&self) -> Result<()> {
-        self.limited.keyboard()
+        let looks = matches!(
+            self.step,
+            Step::Key { .. } | Step::Hold { .. } | Step::Type { .. }
+        );
+        self.last_look(looks, || self.limited.keyboard())
     }
 
+    /// The press is out by now, and a look would keep the keys down longer.
+    fn keys_held(&self) -> Result<()> {
+        self.limited.keys_held()
+    }
+
+    /// What counts is the step that the engine asks about. On Linux without a
+    /// mouse a click is done with the control's own action, and it asks about
+    /// that one. When it asks about a click itself, as on Windows while it is
+    /// in doubt about the place, nothing is looked at: it can go on after a no,
+    /// and it asks [`Bounds::points`] before the click goes out.
     fn step(&self, step: &Step) -> Result<()> {
-        self.limited.step(step)
+        let looks = matches!(
+            step,
+            Step::Invoke { .. } | Step::Toggle { .. } | Step::Select { .. } | Step::Expand { .. }
+        );
+        self.last_look(looks, || self.limited.step(step))
     }
 
     fn program(&self, app: &str) -> Result<()> {
@@ -2679,12 +2746,7 @@ impl Bounds for Pass<'_> {
             return Err(Error::not_found("the window closed"));
         };
         // Whatever the engine calls it, in a menu a press is on an item.
-        let risky = Pressing::of(window, None, "menuitem", &item.name);
-        if risky.as_ref() == self.agreed {
-            return Ok(());
-        }
-        *locked(&self.asks) = risky.or_else(|| self.agreed.cloned());
-        Err(Error::refused(ASKS_FIRST))
+        self.judge(Pressing::of(window, None, "menuitem", &item.name))
     }
 }
 

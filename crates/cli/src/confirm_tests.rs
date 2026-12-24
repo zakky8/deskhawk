@@ -787,6 +787,344 @@ fn a_text_waits_until_the_control_has_the_keyboard_back() {
     assert_eq!(trial.desktop.front(), Some(NOTES_ID), "it did not wait");
 }
 
+// ------------------------------------------------ what changes in the wait
+
+/// A button "Delete" over the button "Send" of the trial, not inside it.
+fn delete_over_send() -> Element {
+    control("e50", "button", "Delete", 1, Rect::new(960, 550, 80, 30))
+}
+
+/// The step was looked at, and then the engine waited: for the person to
+/// pause, for its turn, for the watcher.
+#[test]
+fn a_risky_control_that_comes_while_a_step_waits_is_asked_about_first() {
+    type Change = fn(&FakeDesktop);
+    // Each step begins where nothing is risky.
+    let keyboard: Change = |d| d.give_keyboard("e12");
+    let name: Change = |d| d.alter("e12", |e| e.name = "Send".into());
+    let over: Change = |d| d.add(NOTES_ID, delete_over_send());
+    let on = || Target::Ref("e12".into());
+    let hold = Step::Hold {
+        chord: "enter".into(),
+        ms: 60,
+    };
+    let toggle = Step::Toggle {
+        target: "e12".into(),
+        to: None,
+    };
+    let select = Step::Select {
+        target: "e12".into(),
+    };
+    let expand = |open| Step::Expand {
+        target: "e12".into(),
+        open,
+    };
+    let with_ctrl = Step::Click {
+        target: SEND,
+        button: MouseButton::Left,
+        count: 1,
+        with: "ctrl".into(),
+    };
+    for (what, step, change) in [
+        ("key", key("enter"), keyboard),
+        ("hold", hold, keyboard),
+        ("text", typed("\n"), keyboard),
+        ("text into", typed_into("e12", "\n"), name),
+        ("click on a point", click(SEND), over),
+        ("click with ctrl", with_ctrl, over),
+        ("click on a ref", click(on()), name),
+        ("drag between points", drag(SEND, SEND), over),
+        ("drag between refs", drag(on(), on()), name),
+        ("invoke", invoke("e12"), name),
+        ("toggle", toggle, name),
+        ("select", select, name),
+        ("expand", expand(true), name),
+        ("collapse", expand(false), name),
+    ] {
+        for says_yes in [false, true] {
+            let trial = Trial::new("waits", move |_| Ok(says_yes));
+            // For a key the risky control is there before, without the keyboard.
+            if !["key", "hold", "text"].contains(&what) {
+                trial.desktop.alter("e12", |e| e.name = "Save".into());
+            }
+            trial.desktop.give_keyboard("e11");
+            trial.desktop.while_it_waits(change);
+            let result = trial.act(step.clone());
+            assert_eq!(trial.asked().len(), 1, "{what}: {result:?}");
+            let done = trial.desktop.take_done();
+            if says_yes {
+                assert!(result.error.is_none(), "{what}: {result:?}");
+                assert_eq!(done, [result.step], "{what}: pressed once");
+            } else {
+                assert_eq!(done, [""; 0], "{what}");
+                assert_eq!(result.error, Some(ErrorCode::Refused), "{what}");
+                assert!(result.detail.contains("did not say Yes"), "{result:?}");
+            }
+        }
+    }
+}
+
+/// A Yes is for the control that the box named, also when the step has to wait
+/// after it.
+#[test]
+fn after_a_yes_another_control_that_comes_while_the_step_waits_is_not_pressed() {
+    type Change = fn(&FakeDesktop);
+    let second: Change = |d| {
+        d.add(NOTES_ID, control("e50", "button", "Delete", 1, FREE));
+        d.give_keyboard("e50");
+    };
+    let harmless: Change = |d| d.give_keyboard("e11");
+    let over: Change = |d| d.add(NOTES_ID, delete_over_send());
+    let instead: Change = |d| {
+        d.remove("e12");
+        d.add(NOTES_ID, delete_over_send());
+    };
+    let gone: Change = |d| d.remove("e12");
+    for (what, step, change) in [
+        ("key, a risky one", key("enter"), second),
+        ("key, a harmless one", key("enter"), harmless),
+        ("text", typed("\n"), second),
+        ("click, over it", click(SEND), over),
+        ("click, instead", click(SEND), instead),
+        ("click, gone", click(SEND), gone),
+        ("drag, over it", drag(SEND, SEND), over),
+        ("drag, instead", drag(SEND, SEND), instead),
+        ("drag, gone", drag(SEND, SEND), gone),
+    ] {
+        let trial = Trial::new("waits-after", move |desktop| {
+            desktop.while_it_waits(change);
+            Ok(true)
+        });
+        let result = trial.act(step);
+        assert_changed(&trial, &result, what);
+    }
+}
+
+/// Another control at the place, while the box is open. The one that the box
+/// named is still there.
+#[test]
+fn a_second_control_that_came_while_the_box_was_open_gets_no_press() {
+    let row = Rect::new(1000, 200, 300, 60);
+    let middle = Rect::new(1120, 215, 60, 30);
+    let point = || Target::Point { x: 1150, y: 230 };
+    let on = || Target::Ref("e50".into());
+    for (what, step, role, depth) in [
+        ("over it, a click", click(point()), "button", 1),
+        ("in it, a click on the ref", click(on()), "button", 2),
+        ("over it, a drag", drag(point(), point()), "button", 1),
+        ("an item, a drag", drag(point(), point()), "menuitem", 1),
+    ] {
+        for name in ["Like", "Delete"] {
+            let second = control("e51", role, name, depth, middle);
+            let trial = Trial::new("second", move |desktop| {
+                desktop.add(NOTES_ID, second.clone());
+                Ok(true)
+            });
+            let link = control("e50", "link", "Send to Ada", 1, row);
+            trial.desktop.add(NOTES_ID, link);
+            let _ = trial.limited.see(&WindowSel::Id(NOTES_ID), &whole());
+            let result = trial.act(step.clone());
+            assert_changed(&trial, &result, what);
+        }
+    }
+}
+
+/// A drag goes down at one end and lets go at the other, so what comes over one
+/// of them alone counts too.
+#[test]
+fn a_control_that_comes_over_one_end_of_a_drag_after_a_yes_stops_it() {
+    let row = Rect::new(1000, 200, 300, 60);
+    let from = Rect::new(1005, 215, 40, 30);
+    let to = Rect::new(1130, 215, 40, 30);
+    let link = || control("e50", "link", "Send to Ada", 1, row);
+    let way = |x: i32| {
+        drag(
+            Target::Point { x, y: 230 },
+            Target::Point { x: 1150, y: 230 },
+        )
+    };
+    for over in [from, to] {
+        for name in ["Like", "Delete"] {
+            let second = control("e51", "button", name, 1, over);
+            for waits in [false, true] {
+                let what = format!("{name} at {}, in the wait: {waits}", over.x);
+                let comes = second.clone();
+                let trial = Trial::new("one-end", move |desktop| {
+                    let comes = comes.clone();
+                    let add = move |d: &FakeDesktop| d.add(NOTES_ID, comes.clone());
+                    if waits {
+                        desktop.while_it_waits(add);
+                    } else {
+                        add(desktop);
+                    }
+                    Ok(true)
+                });
+                trial.desktop.add(NOTES_ID, link());
+                let result = trial.act(way(1020));
+                assert_changed(&trial, &result, &what);
+            }
+            // One that was there all the time stops nothing.
+            let trial = Trial::new("one-end-same", yes);
+            trial.desktop.add(NOTES_ID, link());
+            trial.desktop.add(NOTES_ID, second);
+            let result = trial.act(way(1020));
+            assert!(result.error.is_none(), "{result:?}");
+            assert_eq!(trial.asked().len(), 1);
+            assert_eq!(trial.desktop.take_done(), [result.step]);
+        }
+    }
+}
+
+/// Without a mouse the engine of Linux does a click on a ref with the
+/// control's own action, and asks about that action right before it.
+#[test]
+fn a_click_done_with_the_controls_own_action_is_looked_at_once_more() {
+    let on = || click(Target::Ref("e12".into()));
+    let own: Way = |desktop, step, bounds| {
+        let Step::Click {
+            target: Target::Ref(r),
+            ..
+        } = step
+        else {
+            panic!("only a click on a ref: {step:?}")
+        };
+        desktop.act_within(&invoke(r), bounds)
+    };
+    let limited = |trial: &Trial| {
+        let odd = Odd {
+            inner: trial.desktop.clone(),
+            unread: AtomicBool::new(false),
+            unplaced: AtomicBool::new(false),
+            cut: Mutex::new(None),
+            way: own,
+        };
+        let limited = Limited::new(Arc::new(odd), trial.store.clone(), false);
+        limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
+        limited
+    };
+    // It gets the risky name while the step is on its way.
+    for says_yes in [false, true] {
+        let trial = Trial::new("own-action", move |_| Ok(says_yes));
+        trial.desktop.alter("e12", |e| e.name = "Save".into());
+        let limited = limited(&trial);
+        trial
+            .desktop
+            .while_it_waits(|d| d.alter("e12", |e| e.name = "Send".into()));
+        let result = limited.act_raw(&[on()], true).remove(0);
+        assert_eq!(trial.asked().len(), 1, "{result:?}");
+        assert_eq!(result.error.is_none(), says_yes, "{result:?}");
+        assert_eq!(trial.desktop.take_done().len(), usize::from(says_yes));
+    }
+    // It gets another name after the Yes.
+    let trial = Trial::new("own-action-after", |desktop| {
+        desktop.while_it_waits(|d| d.alter("e12", |e| e.name = "Delete".into()));
+        Ok(true)
+    });
+    let result = limited(&trial).act_raw(&[on()], true).remove(0);
+    assert_changed(&trial, &result, "own action");
+    // Nothing changes: one question and one press.
+    let trial = Trial::new("own-action-same", yes);
+    let result = limited(&trial).act_raw(&[on()], true).remove(0);
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.asked().len(), 1);
+    assert_eq!(trial.desktop.take_done().len(), 1);
+}
+
+/// On Windows the engine asks about a click itself while it is in doubt where
+/// the control is, and goes on to the click when the answer is no. So nothing
+/// is looked at then: a refusal there would run the step a second time.
+#[test]
+fn a_click_that_goes_on_after_a_no_on_the_way_runs_once() {
+    let trial = Trial::new("goes-on", never);
+    trial.desktop.alter("e12", |e| e.name = "Save".into());
+    let odd = Odd {
+        inner: trial.desktop.clone(),
+        unread: AtomicBool::new(false),
+        unplaced: AtomicBool::new(false),
+        cut: Mutex::new(None),
+        way: |desktop, step, bounds| {
+            desktop.alter("e12", |e| e.name = "Send".into());
+            let _ = bounds.step(step);
+            desktop.alter("e12", |e| e.name = "Save".into());
+            desktop.act_within(step, bounds)
+        },
+    };
+    let limited = Limited::new(Arc::new(odd), trial.store.clone(), false);
+    limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
+    let on = click(Target::Ref("e12".into()));
+    let result = limited.act_raw(&[on], true).remove(0);
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [result.step]);
+}
+
+/// A place in the Notes window with nothing on it.
+const FREE: Rect = Rect {
+    x: 1000,
+    y: 200,
+    w: 90,
+    h: 30,
+};
+
+/// One question, a Yes, and then nothing was pressed because of a change.
+fn assert_changed(trial: &Trial, result: &StepResult, what: &str) {
+    assert_eq!(trial.desktop.take_done(), [""; 0], "{what}");
+    assert_eq!(result.effect, Effect::Refused, "{what}: {result:?}");
+    assert_eq!(result.error, Some(ErrorCode::StaleRef), "{what}");
+    assert!(result.detail.contains("changed while"), "{result:?}");
+    assert_eq!(trial.asked().len(), 1, "{what}: and not asked again");
+}
+
+/// While the keys or the button are down nothing is looked at: the press is
+/// out by then, and a second question could only lead to a second press.
+#[test]
+fn what_comes_while_keys_or_button_are_down_leads_to_no_second_press() {
+    let hold = Step::Hold {
+        chord: "enter".into(),
+        ms: 60,
+    };
+    for step in [hold, drag(SEND, SEND)] {
+        let trial = Trial::new("down", never);
+        trial.desktop.alter("e12", |e| e.name = "Save".into());
+        trial.desktop.midway(|desktop| {
+            desktop.add(NOTES_ID, delete_over_send());
+            desktop.give_keyboard("e50");
+        });
+        let result = trial.act(step);
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), [result.step]);
+    }
+}
+
+/// While nothing changes there is one question and one press, and a harmless
+/// step has none. With the option off no window is read for it.
+#[test]
+fn the_look_before_the_press_asks_nothing_new_and_is_not_there_while_it_is_off() {
+    let steps = || {
+        let menus = |step: &Step| matches!(step, Step::Menu { .. });
+        sends().into_iter().filter(move |step| !menus(step))
+    };
+    let on = Trial::new("same", yes);
+    let off = Trial::off("no-look", never);
+    for (trial, asks) in [(&on, true), (&off, false)] {
+        for step in steps() {
+            trial.store.pace.forget();
+            trial.desktop.take_reads();
+            let result = trial.act(step);
+            assert!(result.error.is_none(), "{result:?}");
+            assert_eq!(trial.desktop.take_done().len(), 1, "{result:?}");
+            assert_eq!(trial.asked().len(), usize::from(asks), "{result:?}");
+            assert_eq!(trial.desktop.take_reads() > 0, asks, "{result:?}");
+        }
+    }
+    let calm = Trial::new("calm", never);
+    calm.desktop.alter("e12", |e| e.name = "Save".into());
+    for step in steps() {
+        let result = calm.act(step);
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(calm.desktop.take_done(), [result.step]);
+    }
+}
+
 // ------------------------------------------------------- what is asked about
 
 #[test]
@@ -1183,8 +1521,11 @@ struct Odd {
     /// It stops a read before the button "Send", or before all of a window,
     /// and says that it did.
     cut: Mutex<Option<Cut>>,
-    alone: bool,
+    /// How it runs a step and what it asks on the way.
+    way: Way,
 }
+
+type Way = fn(&FakeDesktop, &Step, &dyn Bounds) -> Result<StepResult>;
 
 impl Desktop for Odd {
     fn status(&self) -> Status {
@@ -1220,10 +1561,7 @@ impl Desktop for Odd {
         self.inner.act(steps, stop_on_error)
     }
     fn act_within(&self, step: &Step, bounds: &dyn Bounds) -> Result<StepResult> {
-        if self.alone {
-            return Err(Error::unsupported("it cannot ask on the way"));
-        }
-        self.inner.act_within(step, bounds)
+        (self.way)(&self.inner, step, bounds)
     }
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
         self.inner.changes_since(since)
@@ -1250,7 +1588,7 @@ fn what_cannot_be_read_is_not_pressed() {
         unread: AtomicBool::new(false),
         unplaced: AtomicBool::new(false),
         cut: Mutex::new(None),
-        alone: false,
+        way: FakeDesktop::act_within,
     });
     let limited = Limited::new(odd.clone(), trial.store.clone(), false);
     limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
@@ -1292,7 +1630,7 @@ fn what_can_be_in_the_part_that_was_not_read_is_not_pressed() {
         unread: AtomicBool::new(false),
         unplaced: AtomicBool::new(false),
         cut: Mutex::new(None),
-        alone: false,
+        way: FakeDesktop::act_within,
     });
     let limited = Limited::new(odd.clone(), trial.store.clone(), false);
     limited.see(&WindowSel::Id(NOTES_ID), &whole()).unwrap();
@@ -1376,7 +1714,7 @@ fn an_engine_that_cannot_ask_on_the_way_presses_no_item_of_a_menu() {
             unread: AtomicBool::new(false),
             unplaced: AtomicBool::new(false),
             cut: Mutex::new(None),
-            alone: true,
+            way: |_, _, _| Err(Error::unsupported("it cannot ask on the way")),
         };
         Limited::new(Arc::new(odd), store.clone(), false)
     };

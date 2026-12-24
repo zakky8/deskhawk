@@ -44,6 +44,12 @@ pub struct FakeDesktop {
     /// Happens once, see `after_a_look`. With it: has the first look been?
     #[cfg(test)]
     after_a_look: Mutex<Option<(bool, Midway)>>,
+    /// Happens once, see `while_it_waits`.
+    #[cfg(test)]
+    waiting: Mutex<Option<Midway>>,
+    /// How often a window was read.
+    #[cfg(test)]
+    reads: AtomicUsize,
     /// How many drags and holds got here.
     #[cfg(test)]
     long_steps: AtomicUsize,
@@ -588,6 +594,12 @@ impl Inner {
                 .locate(r)
                 .map(|(wi, ei)| self.windows[wi].elements[ei].rect.center()),
         }
+    }
+
+    /// Does the window of this control have the keyboard?
+    fn in_front(&self, r: &str) -> bool {
+        self.locate(r)
+            .is_some_and(|(wi, _)| self.windows[wi].info.focused)
     }
 
     /// Unknown counts as yes.
@@ -1232,6 +1244,10 @@ impl FakeDesktop {
             #[cfg(test)]
             after_a_look: Mutex::new(None),
             #[cfg(test)]
+            waiting: Mutex::new(None),
+            #[cfg(test)]
+            reads: AtomicUsize::new(0),
+            #[cfg(test)]
             long_steps: AtomicUsize::new(0),
             #[cfg(test)]
             got: Mutex::new(Vec::new()),
@@ -1291,11 +1307,23 @@ impl FakeDesktop {
         self.tell(named);
         // A real engine can wait for seconds before it asks again.
         #[cfg(test)]
+        if let Some(what) = self.take_waiting() {
+            what(self);
+        }
+        #[cfg(test)]
         if !matches!(step, Step::Drag { .. } | Step::Hold { .. }) {
             self.happen();
         }
         if let Some(outcome) = self.refusal(step, bounds) {
             return (outcome, self.lock().echo(named));
+        }
+        // With the pointer where the drag begins, before the button goes down.
+        if let Step::Drag { from, .. } = step {
+            let start = self.lock().spot(from);
+            if let Err(e) = start.map_or(Ok(()), |start| bounds.points(&[start])) {
+                let outcome = Outcome::refused(e.code, e.message);
+                return (outcome, self.lock().echo(named));
+            }
         }
         let mut g = self.lock();
         if g.meant(step) != meant {
@@ -1361,12 +1389,13 @@ impl FakeDesktop {
             Step::Drag { from, to, .. } => (vec![from, to], false),
             // A real engine has brought the window of a ref to the front by
             // now. This one has not, so it asks about the keyboard only for
-            // a step without one.
+            // a step without one, and for a text when its window is there.
             Step::Click { target, with, .. } => {
                 let at_a_point = matches!(target, Target::Point { .. });
                 (vec![target], at_a_point && !with.is_empty())
             }
             Step::Hover { target } | Step::Scroll { target, .. } => (vec![target], false),
+            Step::Type { into: Some(r), .. } => (vec![], self.lock().in_front(r)),
             Step::Type { into, .. } | Step::Paste { into, .. } => (vec![], into.is_none()),
             Step::Key { .. } | Step::Hold { .. } => (vec![], true),
             _ => {
@@ -1453,7 +1482,7 @@ impl FakeDesktop {
     fn hold(&self, ms: u64, bounds: &dyn Bounds) -> Outcome {
         let until = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < until {
-            if let Err(e) = self.going_on().and_then(|()| bounds.keyboard()) {
+            if let Err(e) = self.going_on().and_then(|()| bounds.keys_held()) {
                 return Outcome::failed(e.code, format!("let go early: {}", e.message));
             }
             #[cfg(test)]
@@ -1496,6 +1525,25 @@ impl FakeDesktop {
     #[cfg(test)]
     pub(crate) fn after_a_look(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
         *self.after_a_look.lock().unwrap() = Some((false, Box::new(what)));
+    }
+
+    /// Let this happen while the next step that is not one for a whole window
+    /// waits: after the engine got it, and before the last questions it asks
+    /// ahead of its input. No clock and no other thread is needed for it.
+    #[cfg(test)]
+    pub(crate) fn while_it_waits(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
+        *self.waiting.lock().unwrap() = Some(Box::new(what));
+    }
+
+    #[cfg(test)]
+    fn take_waiting(&self) -> Option<Midway> {
+        self.waiting.lock().unwrap().take()
+    }
+
+    /// How often a window was read since the last call of this.
+    #[cfg(test)]
+    pub(crate) fn take_reads(&self) -> usize {
+        self.reads.swap(0, Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -1711,6 +1759,8 @@ impl Desktop for FakeDesktop {
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        #[cfg(test)]
+        self.reads.fetch_add(1, Ordering::SeqCst);
         #[cfg(test)]
         self.looks();
         let mut g = self.lock();

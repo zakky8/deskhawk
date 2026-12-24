@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use deskhawk_core::risk::{risk_of, Risk, RiskKind};
+use deskhawk_core::risk::{can_be_pressed, risk_of, Risk, RiskKind};
 use deskhawk_core::{Desktop, Element, Error, Result, Step, WindowInfo};
 use deskhawk_scene::keys::{parse_chord, VK_RETURN, VK_SPACE};
 use serde_json::{json, Map, Value};
@@ -43,9 +43,10 @@ pub const CONFIRM_FILE: &str = "confirm";
 pub const PRESS_TITLE: &str = "DeskHawk: let an agent press this?";
 /// The title of the box about turning it off.
 pub const OFF_TITLE: &str = "DeskHawk: stop asking before a risky press?";
-/// What an engine is told when a menu step has come to a risky item. The host
-/// asks the person then and runs the step again after a Yes.
-pub const ASKS_FIRST: &str = "the person at the PC is asked before this item is pressed";
+/// What an engine is told when a step has come to a risky control or item that
+/// nobody was asked about. The host asks the person then and runs the step
+/// again after a Yes.
+pub const ASKS_FIRST: &str = "the person at the PC is asked before this is pressed";
 /// Why a text is not typed that moves on with a Tab and presses then. Which
 /// control has the keyboard by that time cannot be looked at before.
 pub const AFTER_A_TAB: &str = "a Tab in this text can move to a control that needs the person's Yes, and a space or a line break after it can press that; type what follows the Tab in a step of its own";
@@ -292,6 +293,9 @@ pub struct Pressing {
     name: String,
     title: String,
     risk: Risk,
+    /// The ref, role and name of every control that the step could press, this
+    /// one too: nothing says which of those at one place is on top.
+    all: Vec<(String, String, String)>,
 }
 
 impl Pressing {
@@ -305,17 +309,34 @@ impl Pressing {
             name: name.to_string(),
             title: window.title.clone(),
             risk,
+            all: Vec::new(),
         })
     }
 
-    /// The first of these controls of a window that is risky.
+    /// The first of these controls of a window that is risky, and with it what
+    /// else the step could press.
     pub fn first<'a>(
         window: &WindowInfo,
         controls: impl IntoIterator<Item = &'a Element>,
     ) -> Option<Self> {
-        controls
-            .into_iter()
-            .find_map(|e| Self::of(window, Some(&e.r), &e.role, &e.name))
+        let controls: Vec<&Element> = controls.into_iter().collect();
+        let mut risky = controls
+            .iter()
+            .find_map(|e| Self::of(window, Some(&e.r), &e.role, &e.name))?;
+        risky.all = controls
+            .iter()
+            .filter(|e| can_be_pressed(&e.role))
+            .map(|e| (e.r.clone(), e.role.clone(), e.name.clone()))
+            .collect();
+        Some(risky)
+    }
+
+    /// What else could get the press, besides what [`Pressing::first`] was
+    /// given.
+    pub fn also<'a>(&mut self, controls: impl IntoIterator<Item = &'a Element>) {
+        let more = controls.into_iter();
+        self.all
+            .extend(more.map(|e| (e.r.clone(), e.role.clone(), e.name.clone())));
     }
 
     /// Why it was not pressed. It names nothing that an app wrote.

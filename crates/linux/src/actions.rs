@@ -1410,7 +1410,7 @@ impl Engine {
             ),
 
             Step::Click {
-                target: Target::Ref(_),
+                target: Target::Ref(r),
                 button,
                 count,
                 with,
@@ -1425,10 +1425,10 @@ impl Engine {
                     // No mouse to use (Wayland), so the own action stands in
                     // for one click. Select comes before invoke, which is
                     // what a double click does: it would open a file in a
-                    // file list.
+                    // file list. The bounds are asked about what is done.
                     if has_action(&target, "select") {
                         return self.pattern_step(
-                            step,
+                            &Step::Select { target: r.clone() },
                             target,
                             "select",
                             ElementOp::Select,
@@ -1438,7 +1438,7 @@ impl Engine {
                     }
                     if has_action(&target, "invoke") {
                         return self.pattern_step(
-                            step,
+                            &Step::Invoke { target: r.clone() },
                             target,
                             "invoke",
                             ElementOp::Invoke,

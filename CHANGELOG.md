@@ -34,6 +34,8 @@ You can have DeskHawk ask you before a press that by its name sends, deletes, pa
 ### For programs that use the crates
 
 - `Bounds` has the new method `item`, for the item that a `menu` step presses. Bounds that do not implement it allow no such press.
+- `Bounds` has the new method `keys_held`, asked while a `hold` keeps its keys down. Bounds that do not implement it are asked `keyboard` then, as before.
+- On Linux without a mouse to use, a `click` on a ref is done with the control's own action. `Bounds::step` is now asked about that `select` or `invoke`, not about the click.
 - `menu::Menus` has the new method `may_press`, which every implementation must have.
 - `deskhawk-core` has the module `risk`: `risk_of` tells from the role and the name of a control and the title of its window whether a press on it sends, deletes, pays or publishes something.
 - `deskhawk-core` has the module `marks`: `is_mark` and `unseen` tell characters that are drawn on another one, and those that draw nothing.

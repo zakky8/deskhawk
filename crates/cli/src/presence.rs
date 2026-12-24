@@ -662,8 +662,8 @@ impl Held {
 }
 
 /// The `open` that has just ended on this thread is not over: the host opens
-/// the program with that name now, or has another reason to give. So is a menu
-/// step that has come to an item the person is asked about first. Its first
+/// the program with that name now, or has another reason to give. So is a
+/// step that has come to something the person is asked about first. Its first
 /// end is dropped, so the caller has to see to it that the watcher is told of
 /// another one.
 pub(crate) fn open_goes_on() {

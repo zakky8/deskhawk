@@ -658,7 +658,7 @@ fn wait_held(
         }
         clear()?;
         if now.saturating_sub(focus_asked) >= FOCUS_CHECK {
-            bounds.keyboard()?;
+            bounds.keys_held()?;
             focus_asked = now;
         }
         clock.sleep(left.min(TICK));
@@ -1652,6 +1652,30 @@ pub(crate) mod tests {
         assert_eq!(board.did(), "+a-a");
         let after = cut.after.unwrap();
         assert!((ms(300)..ms(400)).contains(&after), "{after:?}");
+    }
+
+    /// Bounds that look at what a key would press tell the two apart.
+    #[test]
+    fn a_hold_asks_about_the_keyboard_once_before_the_press_and_then_as_held() {
+        #[derive(Default)]
+        struct Asked(Mutex<Vec<&'static str>>);
+        impl Bounds for Asked {
+            fn points(&self, _points: &[Point]) -> Result<()> {
+                Ok(())
+            }
+            fn keyboard(&self) -> Result<()> {
+                self.0.lock().unwrap().push("before");
+                Ok(())
+            }
+            fn keys_held(&self) -> Result<()> {
+                self.0.lock().unwrap().push("held");
+                Ok(())
+            }
+        }
+        let _alone = alone();
+        let (board, time, asked) = (Board::default(), Time::default(), Asked::default());
+        hold(&board, &['a'], ms(250), &time, &fine, &asked).unwrap();
+        assert_eq!(*asked.0.lock().unwrap(), ["before", "held", "held"]);
     }
 
     #[test]

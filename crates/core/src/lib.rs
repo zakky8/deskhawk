@@ -972,9 +972,16 @@ pub trait Bounds: Sync {
     fn points(&self, points: &[(i32, i32)]) -> Result<()>;
     /// The window that has the keyboard must be one that may be used.
     fn keyboard(&self) -> Result<()>;
+    /// The same, asked again and again while a `hold` keeps its keys down. By
+    /// then [`Bounds::keyboard`] was asked, right before they went down.
+    fn keys_held(&self) -> Result<()> {
+        self.keyboard()
+    }
     /// May this step, which sends no real input, still run? Asked right before
-    /// it acts by a backend that lets a watcher hold steps up. Bounds that do
-    /// not answer allow none.
+    /// it acts by a backend that lets a watcher hold steps up. On Linux without
+    /// a mouse to use, a click is done with the control's own action, and this
+    /// is asked about that `select` or `invoke`. Bounds that do not answer
+    /// allow none.
     fn step(&self, _step: &Step) -> Result<()> {
         Err(Error::new(
             ErrorCode::OutOfScope,

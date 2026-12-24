@@ -1363,6 +1363,71 @@ fn a_controls_own_action_asks_the_limit_and_for_a_stop_right_before_it_acts() {
     }
 }
 
+/// Keeps every step it is asked about, and says no to it when told to.
+struct Asked {
+    steps: Mutex<Vec<Step>>,
+    says_no: bool,
+}
+
+impl Bounds for Asked {
+    fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+        panic!("there is no mouse to use")
+    }
+
+    fn keyboard(&self) -> Result<()> {
+        panic!("a click presses no key")
+    }
+
+    fn step(&self, step: &Step) -> Result<()> {
+        self.steps.lock().unwrap().push(step.clone());
+        if self.says_no {
+            return Err(Error::refused("not that one"));
+        }
+        Ok(())
+    }
+}
+
+/// Where there is no mouse to use, the control's own action stands in for a
+/// click. The bounds are asked one time, about that action and not about the
+/// click, and after a no nothing is done.
+#[test]
+fn a_click_without_a_mouse_asks_about_the_action_that_it_does() {
+    let no_xtest = Caps {
+        input: false,
+        ..full()
+    };
+    for caps in [wayland(), no_xtest] {
+        for (can_select, says_no) in [(false, false), (false, true), (true, false), (true, true)] {
+            let fake = Fake::quiet(caps);
+            let save = RawNode {
+                can_invoke: true,
+                can_select,
+                ..node(CT_BUTTON, "Save", 1)
+            };
+            fake.add(window(1, "Notes", true), vec![save]);
+            let d = fake.desktop();
+            let target = ref_of(&d, "Save");
+            let asked = Asked {
+                steps: Mutex::new(Vec::new()),
+                says_no,
+            };
+            let click = click_with(on(&target), "");
+            let r = d.act_within(&click, &asked).unwrap();
+            let (own, op) = if can_select {
+                (Step::Select { target }, ElementOp::Select)
+            } else {
+                (Step::Invoke { target }, ElementOp::Invoke)
+            };
+            assert_eq!(*asked.steps.lock().unwrap(), [own], "{r:?}");
+            assert_eq!(r.error, says_no.then_some(ErrorCode::Refused), "{r:?}");
+            assert!(r.step.starts_with("click "), "{r:?}");
+            let done = fake.state().ops.iter().filter(|(_, o)| *o == op).count();
+            assert_eq!(done, usize::from(!says_no), "{r:?}");
+            assert!(fake.state().inputs.is_empty());
+        }
+    }
+}
+
 #[test]
 fn after_a_failed_step_the_rest_are_skipped_when_asked() {
     let fake = editor();
