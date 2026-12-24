@@ -31,6 +31,8 @@ mod checks;
 mod events;
 mod gtk4;
 mod menus;
+#[cfg(test)]
+mod pretend;
 mod programs;
 mod reader;
 mod selection;
@@ -417,27 +419,19 @@ impl LinuxSystem {
         }
     }
 
-    /// Run one of the element's named actions. `now` is asked right before
-    /// the request goes out, once the app has told what it offers.
-    fn do_action(
-        &self,
-        object: &Handle,
-        want: ActionWant,
-        now: &dyn Fn() -> Result<()>,
-    ) -> Result<()> {
-        let none = || Error::refused("the element offers no action");
-        let reply = self
-            .a11y
-            .call(Speed::Fast, &Call::get(object, bus::ACTION, "NActions"))
-            .map_err(|e| match e.code {
-                ErrorCode::Refused => none(),
-                _ => e,
-            })?;
+    /// Which of the element's named actions this is, by its number. `None`
+    /// when it offers none that is.
+    fn action_for(&self, object: &Handle, want: ActionWant) -> Result<Option<i32>> {
+        let call = Call::get(object, bus::ACTION, "NActions");
+        let reply = match self.a11y.call(Speed::Fast, &call) {
+            Err(e) if e.code == ErrorCode::Refused => return Ok(None),
+            reply => reply?,
+        };
         let count = bus::property::<i32>(&Some(reply))
             .unwrap_or(0)
             .clamp(0, MAX_ACTIONS);
         if count == 0 {
-            return Err(none());
+            return Ok(None);
         }
         // The names are the toolkit's own words ("click", "press",
         // "toggle", "expand or contract"), not the translated ones.
@@ -453,10 +447,23 @@ impl LinuxSystem {
             return Err(self.a11y.busy());
         }
         let names: Vec<Option<String>> = replies.iter().map(bus::body).collect();
-        let index = roles::pick_told(&names, want).ok_or_else(none)?;
+        Ok(roles::pick_told(&names, want).map(|index| index as i32))
+    }
+
+    /// Run one of the element's named actions. `now` is asked right before
+    /// the request goes out, once the app has told what it offers.
+    fn do_action(
+        &self,
+        object: &Handle,
+        want: ActionWant,
+        now: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        let index = self
+            .action_for(object, want)?
+            .ok_or_else(|| Error::refused("the element offers no action"))?;
         now()?;
         self.ask(
-            &Call::method(object, bus::ACTION, "DoAction", Args::I32(index as i32)),
+            &Call::method(object, bus::ACTION, "DoAction", Args::I32(index)),
             "the app answered that it did not do the action",
         )
     }
@@ -499,23 +506,23 @@ impl LinuxSystem {
         Ok(parent.filter(|p| p.path != NULL_PATH))
     }
 
+    pub(super) fn index_in_parent(&self, object: &Handle) -> Result<i32> {
+        let call = Call::method(object, bus::ACCESSIBLE, "GetIndexInParent", Args::None);
+        let index = self.a11y.call(Speed::Fast, &call)?;
+        bus::body::<i32>(&Some(index))
+            .filter(|i| *i >= 0)
+            .ok_or_else(|| Error::os("the element did not tell its place in its parent"))
+    }
+
     /// Select an element: its parent is asked to select it; a radio button,
     /// whose parent has no selection, is pressed instead.
     fn select(&self, object: &Handle) -> Result<()> {
         if let Some(parent) = self.parent_of(object)? {
             if self.ifaces(&parent)?.has(Ifaces::SELECTION) {
-                let index = self.a11y.call(
-                    Speed::Fast,
-                    &Call::method(object, bus::ACCESSIBLE, "GetIndexInParent", Args::None),
-                )?;
-                let index = bus::body::<i32>(&Some(index))
-                    .filter(|i| *i >= 0)
-                    .ok_or_else(|| Error::os("the element did not tell its place in its parent"))?;
-                if self.is_gtk4(&object.bus)? && !self.tells_its_place(object, &parent)? {
-                    return Err(Error::refused(
-                        "the list holds rows that it does not show, and a GTK 4 program does not tell which of all its rows this one is; choose it with the keyboard, or with a click at its place",
-                    ));
+                if self.is_gtk4(&object.bus)? {
+                    return self.select_gtk4(object, &parent);
                 }
+                let index = self.index_in_parent(object)?;
                 return self.ask(
                     &Call::method(&parent, bus::SELECTION, "SelectChild", Args::I32(index)),
                     "the app did not select the element",
@@ -1138,6 +1145,7 @@ impl System for LinuxSystem {
 
 #[cfg(test)]
 mod tests {
+    use super::pretend::{Kind, Pretend};
     use super::*;
 
     #[test]
@@ -1157,5 +1165,130 @@ mod tests {
         };
         assert_eq!(asked(Some(&unsure)), Err(ErrorCode::Refused));
         assert_eq!(asked(None), Err(ErrorCode::NotFound));
+    }
+
+    /// Select one of these, and tell how that ended, what is selected then
+    /// and what the program was asked to do.
+    fn select(
+        kind: Kind,
+        items: &[(&'static str, bool)],
+        selected: Option<usize>,
+        name: &str,
+    ) -> (Result<()>, Option<&'static str>, Vec<String>) {
+        let p = Pretend::new(kind, items, selected);
+        let done = p.sys.element_op(&p.item(name), &ElementOp::Select);
+        let program = lock(&p.program);
+        (done, program.picked(), program.asked.clone())
+    }
+
+    const ALL: [(&str, bool); 4] = [("A", true), ("B", true), ("C", true), ("D", true)];
+
+    #[test]
+    fn a_gtk_4_list_tells_its_places_only_while_it_shows_every_row() {
+        let tells = |items: &[(&'static str, bool)]| {
+            let p = Pretend::new(Kind::List, items, None);
+            p.sys.tells_its_place(&p.list()).unwrap()
+        };
+        assert!(tells(&ALL));
+        for hidden in 0..ALL.len() {
+            let mut items = ALL;
+            items[hidden].1 = false;
+            assert!(!tells(&items), "row {hidden} is hidden");
+        }
+    }
+
+    #[test]
+    fn a_row_of_a_gtk_4_list_with_hidden_rows_is_not_selected() {
+        let (done, picked, _) = select(Kind::List, &ALL, None, "C");
+        assert_eq!((done, picked), (Ok(()), Some("C")));
+
+        let filtered = [("A", false), ("B", true), ("C", true)];
+        let (done, picked, asked) = select(Kind::List, &filtered, None, "C");
+        let refused = done.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Refused);
+        assert!(refused.message.contains("rows that it does not show"));
+        assert_eq!((picked, asked.len()), (None, 0));
+    }
+
+    #[test]
+    fn a_tab_of_a_gtk_4_notebook_is_selected_or_the_page_stays() {
+        for (at, (name, _)) in ALL.iter().enumerate() {
+            for front in 0..ALL.len() {
+                let (done, picked, _) = select(Kind::Notebook, &ALL, Some(front), name);
+                assert_eq!((done, picked), (Ok(()), Some(*name)), "{at} from {front}");
+            }
+        }
+        // Whichever page is hidden and whichever is in front, the tab that
+        // was asked for is in front afterwards, or the page from before is.
+        let mut refused = 0;
+        for hidden in 0..ALL.len() {
+            let mut items = ALL;
+            items[hidden].1 = false;
+            for front in (0..ALL.len()).filter(|i| *i != hidden) {
+                for name in ["A", "B", "C", "D"].iter().filter(|n| **n != ALL[hidden].0) {
+                    let (done, picked, _) = select(Kind::Notebook, &items, Some(front), name);
+                    let case = format!("{name} with {hidden} hidden from {front}");
+                    match done {
+                        Ok(()) => assert_eq!(picked, Some(*name), "{case}"),
+                        Err(e) => {
+                            assert_eq!(e.code, ErrorCode::Refused, "{case}");
+                            assert_eq!(picked, Some(ALL[front].0), "{case}");
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(refused > 0);
+    }
+
+    #[test]
+    fn a_hidden_page_in_front_of_the_notebook_leaves_every_tab_alone() {
+        let first_hidden = [("A", false), ("B", true), ("C", true)];
+        let (done, picked, asked) = select(Kind::Notebook, &first_hidden, Some(1), "C");
+        assert_eq!(done.unwrap_err().code, ErrorCode::Refused);
+        assert_eq!((picked, asked.len()), (Some("B"), 0));
+        // The one in front is selected already.
+        let (done, _, asked) = select(Kind::Notebook, &first_hidden, Some(1), "B");
+        assert_eq!((done, asked.len()), (Ok(()), 0));
+    }
+
+    #[test]
+    fn after_a_stop_no_page_is_brought_back() {
+        let hidden = [("A", true), ("B", false), ("C", true), ("D", true)];
+        for stops in [false, true] {
+            let p = Pretend::new(Kind::Notebook, &hidden, Some(0));
+            if stops {
+                let hub = Arc::clone(&p.sys.hub);
+                let stop = move || hub.guard.stop("the person said stop");
+                lock(&p.program).meanwhile = Some(Box::new(stop));
+            }
+            let done = p.sys.element_op(&p.item("D"), &ElementOp::Select);
+            let (code, asked) = match stops {
+                true => (ErrorCode::Stopped, vec!["select 2"]),
+                false => (ErrorCode::Refused, vec!["select 2", "select 0"]),
+            };
+            assert_eq!(done.unwrap_err().code, code);
+            assert_eq!(lock(&p.program).asked, asked);
+        }
+    }
+
+    #[test]
+    fn a_tab_that_is_a_button_is_pressed_whatever_pages_are_hidden() {
+        let hidden = [("A", false), ("B", true), ("C", true)];
+        for front in 0..hidden.len() {
+            let (done, picked, asked) = select(Kind::Switcher, &hidden, Some(front), "C");
+            assert_eq!((done, picked), (Ok(()), Some("C")));
+            assert!(asked.iter().all(|a| a == "press C"), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_offers_select_on_the_rows_of_a_gtk_4_list() {
+        let p = Pretend::new(Kind::List, &ALL, None);
+        let read = p.sys.read_window(p.window, Duration::from_secs(5)).unwrap();
+        let rows = read.nodes.iter().filter(|n| !n.name.is_empty());
+        let offered: Vec<bool> = rows.map(|n| n.can_select).collect();
+        assert_eq!(offered, [true; 4]);
     }
 }

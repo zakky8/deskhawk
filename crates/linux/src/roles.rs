@@ -782,15 +782,6 @@ pub fn made_with_gtk4(toolkit: &str, version: &str) -> bool {
     toolkit.eq_ignore_ascii_case("gtk") && major(version).is_some_and(|major| major >= 4)
 }
 
-/// Can the parent of an element of this role hold others like it that it does
-/// not show? In a program made with GTK 4 a list, a grid and a flow box can,
-/// and [`all_rows_show`] tells whether one does. The tabs of a notebook and of
-/// a stack switcher are left out: those two answer for any number, also one
-/// that no tab has (seen on 2026-12-24 with GTK 4.14.5).
-pub fn can_have_hidden_rows(role: u32) -> bool {
-    role != ROLE_PAGE_TAB
-}
-
 /// Does a list show every row that it holds? `next` is its answer to whether
 /// the child after the last one it shows is selected. An answer means that
 /// there is such a child, and an error that there is none. A list that did not
@@ -1073,14 +1064,6 @@ mod tests {
             facts(ROLE_RADIO_BUTTON, LIVE, Ifaces(Ifaces::ACTION), false).selected,
             Some(false)
         );
-    }
-
-    #[test]
-    fn a_list_a_grid_and_a_flow_box_are_asked_for_hidden_rows_and_tabs_are_not() {
-        for role in [ROLE_LIST_ITEM, ROLE_TABLE_ROW, ROLE_TABLE_CELL] {
-            assert!(can_have_hidden_rows(role), "{role}");
-        }
-        assert!(!can_have_hidden_rows(ROLE_PAGE_TAB));
     }
 
     #[test]

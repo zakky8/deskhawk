@@ -24,3 +24,7 @@ atspi = { version = "0.30", default-features = false }
 zbus = "5"
 # Pure Rust X11 client: no libxcb, no C compiler.
 x11rb = { version = "0.14", features = ["randr", "res", "xtest", "xinput"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A pretend program that the tests talk to over a connection of their own.
+zbus = { version = "5", features = ["p2p"] }

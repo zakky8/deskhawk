@@ -243,6 +243,20 @@ impl A11y {
         })
     }
 
+    /// The same over a connection that a test made, for all of them.
+    #[cfg(test)]
+    pub fn over(conn: Connection) -> A11y {
+        A11y {
+            session: conn.clone(),
+            fast: conn.clone(),
+            slow: conn,
+            address: String::new(),
+            slow_timeout: Duration::from_secs(5),
+            penalty: Mutex::new(HashMap::new()),
+            pids: Mutex::new(HashMap::new()),
+        }
+    }
+
     /// The address of the accessibility bus, for one more connection.
     pub fn address(&self) -> &str {
         &self.address

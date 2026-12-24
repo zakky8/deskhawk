@@ -18,13 +18,17 @@ use super::reader::{self, COORD_WINDOW};
 use super::{LinuxSystem, LIST_DEADLINE};
 use crate::engine::lock;
 use crate::places::{self, Counts, Inside, LAYER_POPUP};
-use crate::roles;
+use crate::roles::{self, ActionWant, ROLE_PAGE_TAB, STATE_SELECTED};
 use crate::system::Handle;
 use crate::tree::{MAX_DEPTH, NULL_PATH};
 
 /// A window that changes its size has a new one for the X server first and
 /// for its program a little later. It is asked again after this long.
 pub(super) const RESIZED: Duration = Duration::from_millis(60);
+/// The longest that a press on a tab which is a button is waited for. The page
+/// was not there yet when the step looked at once, and came within this time
+/// in every try (2026-12-24, GTK 4.14.5).
+const PRESSED: Duration = Duration::from_millis(600);
 /// How often a place is asked for before nothing is made of it.
 const TRIES: usize = 3;
 
@@ -60,20 +64,37 @@ impl LinuxSystem {
         Ok(roles::made_with_gtk4(&name, &version))
     }
 
-    /// Is the place that this row of a GTK 4 program tells the one that the
-    /// `SelectChild` of its list takes? It is while the list shows every row
-    /// that it holds. A long list keeps rows that are scrolled out of sight,
-    /// and a list with a filter those that it leaves out. In both another row
-    /// was selected than the one that was meant (seen 2026-12-24 with GTK
-    /// 4.14.5).
-    pub(super) fn tells_its_place(&self, row: &Handle, list: &Handle) -> Result<bool> {
-        let ask = |call: Call| self.a11y.call(Speed::Fast, &call);
-        let role = ask(Call::method(row, bus::ACCESSIBLE, "GetRole", Args::None))?;
-        let role = bus::body::<u32>(&Some(role))
+    /// Select a row or a tab of a GTK 4 program. Its list is asked to, by the
+    /// number that the row has among all that the list holds. What a row tells
+    /// is its number among those that the list shows.
+    pub(super) fn select_gtk4(&self, row: &Handle, list: &Handle) -> Result<()> {
+        let role = Call::method(row, bus::ACCESSIBLE, "GetRole", Args::None);
+        let role = bus::body::<u32>(&Some(self.a11y.call(Speed::Fast, &role)?))
             .ok_or_else(|| Error::os("the element did not tell what it is"))?;
-        if !roles::can_have_hidden_rows(role) {
-            return Ok(true);
+        if role == ROLE_PAGE_TAB {
+            return self.select_tab(row, list);
         }
+        let index = self.index_in_parent(row)?;
+        if !self.tells_its_place(list)? {
+            return Err(Error::refused(
+                "the list holds rows that it does not show, and a GTK 4 program does not tell which of all its rows this one is; choose it with the keyboard, or with a click at its place",
+            ));
+        }
+        self.select_child(list, index)
+    }
+
+    fn select_child(&self, list: &Handle, index: i32) -> Result<()> {
+        let call = Call::method(list, bus::SELECTION, "SelectChild", Args::I32(index));
+        self.ask(&call, "the app did not select the element")
+    }
+
+    /// Does a row of this list tell the number that `SelectChild` takes? It
+    /// does while the list shows every row that it holds. A long list keeps
+    /// rows that are scrolled out of sight, and a list with a filter those
+    /// that it leaves out. In both another row was selected than the one that
+    /// was meant (seen 2026-12-24 with GTK 4.14.5).
+    pub(super) fn tells_its_place(&self, list: &Handle) -> Result<bool> {
+        let ask = |call: Call| self.a11y.call(Speed::Fast, &call);
         let shown = ask(Call::get(list, bus::ACCESSIBLE, "ChildCount"))?;
         let shown = bus::property::<i32>(&Some(shown))
             .ok_or_else(|| Error::os("the list did not tell how many rows it shows"))?;
@@ -84,6 +105,76 @@ impl LinuxSystem {
             "IsChildSelected",
             next,
         )))
+    }
+
+    /// Select a tab of a GTK 4 program. That of a stack switcher is a button
+    /// and is pressed, so its number does not matter. That of a notebook has
+    /// no action.
+    ///
+    /// A notebook counts its hidden pages too and shows no tab for them. It
+    /// answers for any number, also for one that no page has, and tells of the
+    /// page in front alone what number that has (seen on 2026-12-24 with GTK
+    /// 4.14.5). When that is the one its tab tells, no page up to it is hidden.
+    /// Whether one is hidden between that tab and the one that is meant shows
+    /// only after the notebook was asked, so the answer is checked, and when
+    /// the tab is not in front the page that was there is brought back.
+    fn select_tab(&self, tab: &Handle, tabs: &Handle) -> Result<()> {
+        if self.states(tab)? & STATE_SELECTED != 0 {
+            return Ok(());
+        }
+        if self.action_for(tab, ActionWant::Default)?.is_some() {
+            self.do_action(tab, ActionWant::Default, &|| Ok(()))?;
+            // The button looks pressed for a moment before its page comes. A
+            // tab that does not say so in time is left to the step's own look
+            // at what changed.
+            let until = Instant::now() + PRESSED;
+            while self.states(tab)? & STATE_SELECTED == 0 && Instant::now() < until {
+                std::thread::sleep(PRESSED / 20);
+            }
+            return Ok(());
+        }
+        let hidden = |then: &str| {
+            Error::refused(format!(
+                "the notebook has a page whose tab it does not show, and a GTK 4 program does not tell which of all its pages this tab is for; {then}choose it with the keyboard, or with a click at its place"
+            ))
+        };
+        let index = self.index_in_parent(tab)?;
+        let front = self.number_in_front(tabs)?.ok_or_else(|| hidden(""))?;
+        self.select_child(tabs, index)?;
+        if self.states(tab)? & STATE_SELECTED != 0 {
+            return Ok(());
+        }
+        if let Some(reason) = self.hub.guard.stop_reason() {
+            return Err(Error::new(
+                ErrorCode::Stopped,
+                format!("stopped: {reason}; another page of the notebook can be in front now"),
+            ));
+        }
+        self.select_child(tabs, front)?;
+        Err(hidden(
+            "another page can have shown for a moment, and the one from before was asked to come back; ",
+        ))
+    }
+
+    /// The number of the page in front of a notebook. `None` when its tab does
+    /// not show or tells another number.
+    fn number_in_front(&self, tabs: &Handle) -> Result<Option<i32>> {
+        let ask = |call: Call| self.a11y.call(Speed::Fast, &call).map(Some);
+        let first = Args::I32(0);
+        let front = ask(Call::method(
+            tabs,
+            bus::SELECTION,
+            "GetSelectedChild",
+            first,
+        ))?;
+        let front = bus::body::<ObjectRef>(&front).map(|tab| bus::handle_of(&tab));
+        let Some(front) = front.filter(|tab| !tab.path.is_empty() && tab.path != NULL_PATH) else {
+            return Ok(None);
+        };
+        let told = self.index_in_parent(&front)?;
+        let is_it = Args::I32(told);
+        let is_it = ask(Call::method(tabs, bus::SELECTION, "IsChildSelected", is_it))?;
+        Ok((bus::body::<bool>(&is_it) == Some(true)).then_some(told))
     }
 
     /// Does the app of this window tell places inside its windows only?
