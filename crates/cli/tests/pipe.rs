@@ -2322,6 +2322,10 @@ fn a_stop_that_did_not_arrive_names_no_stop_key_on_wayland() {
 fn a_stop_that_can_start_no_thread_is_on_record_and_says_so() {
     use std::os::unix::process::CommandExt;
 
+    // SAFETY: no arguments, cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // The limit on processes does not hold for root.
+    }
     let mut bed = Bed::new("threads");
     bed.start_host(&[]);
     let mut stop = bed.command(&["--fake", "stop", "the", "test"]);
