@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in GitHub Copilot CLI
 description: How to add DeskHawk to GitHub Copilot CLI as a skill or as an MCP server, what its private temporary folder means, and what was tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in GitHub Copilot CLI

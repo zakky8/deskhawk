@@ -38,15 +38,15 @@ Sources and dates for each tool: [comparison](alternatives.md).
 
 ## How do I give Claude Code control of my Windows PC?
 
-Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line, between two marker comments, to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested. Step by step: [Claude Code on Windows](claude-code-windows.md).
+Install DeskHawk, then run `deskhawk skill --install claude`. That writes a skill file to `~/.claude/skills/deskhawk/SKILL.md`. In a new Claude Code session, ask for something in a desktop app; Claude Code loads the skill and runs `deskhawk` commands in its shell. In a test with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk. When the request did not name it, the agent chose Claude's built-in computer-use tool, so say "use deskhawk" there, or run `deskhawk skill --install claude --prefer`, which adds one standing line, between two marker comments, to your `~/.claude/CLAUDE.md` telling Claude to use the skill for desktop apps (`--no-prefer` takes it out). With that line given to the agent, a plain request worked in 1 of 1 run. Claude Code in a terminal has not been tested with a model. Step by step: [Claude Code on Windows](claude-code-windows.md).
 
 ## Can Codex control Windows desktop apps with DeskHawk, also from WSL, VS Code or a remote session?
 
-Not tested, neither with Codex nor from WSL, VS Code or a remote session. There is a skill for Codex: `deskhawk skill --install codex` writes it to `~/.agents/skills/deskhawk/SKILL.md`. DeskHawk has been tried with one agent, Claude in the Claude desktop app (Code tab), on Windows 11.
+Not tested on Windows, neither with Codex nor from WSL, VS Code or a remote session. There is a skill for Codex: `deskhawk skill --install codex` writes it to `~/.agents/skills/deskhawk/SKILL.md`. One agent has used DeskHawk so far, Claude in the Claude desktop app (Code tab), on Windows 11.
 
 | Where | State |
 |---|---|
-| Codex | Not tested. It runs shell commands in a sandbox, which may stop a command from reaching the engine host. If a command ends with exit code 3, run `deskhawk serve` in a normal terminal, leave it open, and try again |
+| Codex | Not tested on Windows. It runs shell commands in a sandbox, which may stop a command from reaching the engine host. If a command ends with exit code 3, read its message; where it says to run `deskhawk serve`, do that in a normal terminal, leave it open, and try again. On Linux its default sandbox blocks the commands, and that does not help: see [the Codex page](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands) |
 | WSL (Linux inside Windows) | Not tested |
 | VS Code | Not tested |
 | Remote session | Not tested. On Windows, input that a remote-control tool sends as software does not count as yours, so the agent does not wait for it. Use the stop key then |
@@ -55,7 +55,7 @@ More: [test status](status.md#codex) and [the pause while you work](safety.md#wh
 
 ## Does it work with Cursor, Grok or other agents?
 
-Any agent that can run a shell command and read its output can use DeskHawk. Print the skill with `deskhawk skill` and put the text where the agent reads its instructions. None of these has been tested.
+Any agent that can run a shell command and read its output can use DeskHawk. Print the skill with `deskhawk skill` and put the text where the agent reads its instructions. No model has used DeskHawk through any of these. Six agent programs were set up with it on Linux and checked without a model; each program has a page: [agent programs](agents.md).
 
 ## Does DeskHawk send screenshots to the AI?
 
@@ -116,10 +116,10 @@ Press `Ctrl+Alt+Shift+X`, or run `deskhawk stop`: no step sends input after it. 
 
 | Step | What to do on Windows |
 |---|---|
-| 1. Take out the standing line, if you used `--prefer` | `deskhawk skill --install claude --no-prefer --force` (or `codex`). `--force` replaces the installed skill file, also one that you have edited |
+| 1. Take out the standing line, if you used `--prefer` | `deskhawk skill --install claude --no-prefer --force` (or with `codex`, `gemini` or `copilot`). `--force` replaces the installed skill file, also one that you have edited |
 | 2. End the engine host | `deskhawk serve --shutdown` |
 | 3. Remove the program | With the install script: delete `%LOCALAPPDATA%\Programs\DeskHawk` and take it out of your user `PATH`. With Scoop: `scoop uninstall deskhawk` |
-| 4. Remove the skill | Delete `~/.claude/skills/deskhawk` (Claude Code) or `~/.agents/skills/deskhawk` (Codex) |
+| 4. Remove the skill | Delete `~/.claude/skills/deskhawk` (Claude Code), `~/.agents/skills/deskhawk` (Codex and `--install agents`), `~/.gemini/skills/deskhawk` (Gemini CLI) or `~/.copilot/skills/deskhawk` (GitHub Copilot CLI) |
 | 5. Delete the records | Delete `%USERPROFILE%\.deskhawk`. If you used 0.1.6 or older on Windows, delete [the old folder](privacy.md#what-it-keeps-on-your-pc) too. This also removes a stop or an app limit |
 
 If another program holds the stop key, `deskhawk status` says so. A program running as you can delete the record of a stop ([safety model](safety.md#what-deskhawk-does-not-protect-against)). More, also for other systems: [uninstall](install.md#uninstall).

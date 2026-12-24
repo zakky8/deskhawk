@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Cline
 description: How to add DeskHawk to Cline, in VS Code or on the command line, as an MCP server or through its rules and skills, and what is not tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Cline

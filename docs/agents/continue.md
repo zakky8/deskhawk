@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Continue
 description: How to add DeskHawk to Continue as an MCP server or through a rules file, and what is not tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Continue
