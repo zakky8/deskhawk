@@ -2645,7 +2645,10 @@ struct Pass<'a> {
     limited: &'a Limited,
     /// What the person said Yes to.
     agreed: Option<&'a Pressing>,
-    /// The item that needs a Yes, once the engine has come to one.
+    /// Set once the engine has come to an item that is not to be pressed:
+    /// before a Yes the one that needs it. After a Yes that is any item but
+    /// the one it was for, also a harmless one, and only that there is
+    /// something here counts.
     asks: Mutex<Option<Pressing>>,
 }
 
@@ -2676,13 +2679,12 @@ impl Bounds for Pass<'_> {
             return Err(Error::not_found("the window closed"));
         };
         // Whatever the engine calls it, in a menu a press is on an item.
-        match Pressing::of(window, None, "menuitem", &item.name) {
-            Some(risky) if self.agreed != Some(&risky) => {
-                *locked(&self.asks) = Some(risky);
-                Err(Error::refused(ASKS_FIRST))
-            }
-            _ => Ok(()),
+        let risky = Pressing::of(window, None, "menuitem", &item.name);
+        if risky.as_ref() == self.agreed {
+            return Ok(());
         }
+        *locked(&self.asks) = risky.or_else(|| self.agreed.cloned());
+        Err(Error::refused(ASKS_FIRST))
     }
 }
 

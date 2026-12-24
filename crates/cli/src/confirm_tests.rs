@@ -656,6 +656,62 @@ fn a_control_that_changed_while_the_box_was_open_is_not_pressed() {
     assert_eq!(result.error, Some(ErrorCode::StaleRef), "{result:?}");
 }
 
+/// After a Yes a menu step presses the item that the question named, or
+/// nothing: not one with a harmless name either.
+fn assert_that_item_or_none(name: &str, path: &[&str], change: fn(&FakeDesktop)) {
+    let trial = Trial::new(name, move |desktop| {
+        change(desktop);
+        Ok(true)
+    });
+    let result = trial.act(menu(path));
+    assert_eq!(trial.desktop.take_done(), [""; 0], "{result:?}");
+    assert_eq!(result.effect, Effect::Refused, "{result:?}");
+    assert_eq!(result.error, Some(ErrorCode::StaleRef), "{result:?}");
+    assert!(result.detail.starts_with("not pressed: "), "{result:?}");
+    assert!(result.detail.contains("changed while"), "{result:?}");
+    let asked = trial.asked();
+    assert_eq!(asked.len(), 1, "and not asked again");
+    assert!(asked[0].contains("Send Now"), "{asked:?}");
+}
+
+#[test]
+fn an_item_that_got_a_harmless_name_while_the_box_was_open_is_not_pressed() {
+    // The path still fits it: once by all of its name, once by a part of it.
+    assert_that_item_or_none("item-renamed", &["File", "Now"], |desktop| {
+        desktop.alter("e25", |e| e.name = "Now".into());
+    });
+    assert_that_item_or_none("item-renamed-longer", &["File", "Now"], |desktop| {
+        desktop.alter("e25", |e| e.name = "Not Now".into());
+    });
+}
+
+#[test]
+fn another_item_that_the_path_fits_after_the_yes_is_not_pressed() {
+    assert_that_item_or_none("item-other", &["File", "Now"], |desktop| {
+        desktop.alter("e25", |e| e.name = "Close Tab".into());
+        desktop.alter("e22", |e| e.name = "New Now".into());
+    });
+}
+
+/// The item is the last one of a path of three names. A Yes presses it once,
+/// and a harmless one is pressed without a question.
+#[test]
+fn a_yes_presses_an_item_deep_in_a_menu_one_time() {
+    let trial = Trial::new("item-deep", yes);
+    let path = ["File", "Open Recent", "letter"];
+    let result = trial.act(menu(&path));
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), ["e24"]);
+    assert_eq!(trial.asked().len(), 0);
+    trial
+        .desktop
+        .alter("e24", |e| e.name = "Send letter".into());
+    let result = trial.act(menu(&path));
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done(), ["e24"]);
+    assert_eq!(trial.asked().len(), 1);
+}
+
 /// The box had the keyboard. The window behind it can take a moment to have it
 /// back, and until then no key goes out.
 #[test]
