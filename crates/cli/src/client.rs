@@ -117,7 +117,7 @@ fn not_permitted(e: &std::io::Error) -> bool {
 /// other way in.
 fn blocked(what: &str, e: &std::io::Error) -> Fail {
     Fail::Unreachable(format!(
-        "cannot reach the engine host: the system does not permit {what} ({e}). A sandbox around this command does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it."
+        "cannot reach the engine host: the system does not permit {what} ({e}). A sandbox around this command usually does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it."
     ))
 }
 
@@ -565,7 +565,7 @@ mod refusal_tests {
                 )),
                 "{text}"
             );
-            assert!(text.contains("A sandbox around this command does that"));
+            assert!(text.contains("A sandbox around this command usually does that"));
             assert!(text.contains("`deskhawk serve` does not help"));
             assert!(text.ends_with("Do not try another way around it."));
             assert!(!text.contains("Run `deskhawk serve`"), "{text}");
