@@ -99,7 +99,7 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 | Step | What it does |
 |---|---|
-| `invoke <ref>` | Press a control through its own action. The pointer does not move |
+| `invoke <ref>` | Press a control through its own action. The pointer does not move. On Linux a control that is `disabled` is first given up to one second to be enabled by its program, and is then pressed as it is |
 | `set <ref> <text>` | Replace the text of an edit field. `confirmed` when the field then holds that text, also when the field tidied it: case and spaces, and in a text of one line a slash at the end, the format of a number, or the digits a float adds to it (`0.3` read back as `0.30000001192092896`). The reply then shows the value it holds. Line breaks inside the text must be kept. Anything else is not `confirmed`, and the reply shows the value when it can be read |
 | `toggle <ref> [on\|off]` | Set a checkbox or switch |
 | `select <ref>` | Select a list item, tab or radio button |

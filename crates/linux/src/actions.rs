@@ -40,6 +40,12 @@ mod programs;
 /// dialog may not return until the dialog closes, so a call that runs out
 /// of time is treated as done and left to the settle step.
 const PATTERN_DEADLINE: Duration = Duration::from_millis(1000);
+/// How long a press waits for a control that is disabled to be enabled. A
+/// program often enables a button a moment after what the button depends
+/// on was filled in: the Save button of a GTK 3 file chooser came on a
+/// fraction of a second after the file name was set (seen 2026-12-24 with
+/// Mousepad 0.6.1).
+pub(crate) const ENABLE_WAIT: Duration = Duration::from_millis(1000);
 /// How long a step waits for the person to stop using mouse and keyboard.
 const GUARD_WAIT_MS: u64 = 3000;
 /// `open` may need a while before a window shows.
@@ -1092,6 +1098,9 @@ impl Engine {
             ));
         }
         self.baseline(target.window);
+        if matches!(op, ElementOp::Invoke) {
+            self.wait_while_disabled(&target);
+        }
         let set = match &op {
             ElementOp::Set(text) => {
                 let before = self.value_of(&target.element.r);
@@ -1139,6 +1148,27 @@ impl Engine {
                 set,
             }),
             Err(e) => Err(Stop::from_error("pattern", e)),
+        }
+    }
+
+    /// Give a control that the last read found disabled up to
+    /// [`ENABLE_WAIT`] to be enabled, reading its window again and again.
+    /// A press that reaches a disabled button of a GTK 3 program is
+    /// answered with yes and does nothing. This comes before the step's
+    /// last looks at the app limit and at the stop, so nothing is pressed
+    /// later than those allow, and a stop ends the wait. A control that is
+    /// still disabled afterwards is pressed as before.
+    fn wait_while_disabled(&self, target: &RefTarget) {
+        const LOOK_EVERY: Duration = Duration::from_millis(50);
+        let disabled = || {
+            self.in_model(&target.element.r, |e| !e.enabled)
+                .unwrap_or(false)
+        };
+        let until = Instant::now() + ENABLE_WAIT;
+        while disabled() && Instant::now() < until && self.stopped().is_none() {
+            let seen = self.timeline.seq();
+            self.wait_for_news(seen, (Instant::now() + LOOK_EVERY).min(until));
+            let _ = self.force_read(target.window);
         }
     }
 
