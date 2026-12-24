@@ -3,6 +3,7 @@
 # Usage: macos-desktop.sh PATH_TO_DESKHAWK
 set -u
 D="$1"
+. "$(dirname "$0")/stop-proof.sh"
 fail=0
 step() { echo; echo "\$ deskhawk $*"; "$D" "$@"; code=$?; echo "[exit $code]"; return $code; }
 
@@ -222,6 +223,14 @@ mkdir -p codex-home && printf 'Use tabs.\n' > codex-home/AGENTS.override.md
 CODEX_HOME="$PWD/codex-home" "$D" skill --install codex --prefer | tee prefer3.txt
 grep -q 'use the deskhawk skill' codex-home/AGENTS.md || { echo "the line did not go into CODEX_HOME"; fail=1; }
 grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not pointed out"; fail=1; }
+
+# ---- typed text in the audit log, and `deskhawk stop` ----
+proof_app=Calculator; proof_seven='7|seven'
+proof_yes() { press_yes || { pkill -f 'display dialog'; return 1; }; }
+proof_log textedit
+proof_stop_running
+proof_stop_no_host
+proof_stop_frozen
 
 "$D" serve --shutdown
 exit $fail
