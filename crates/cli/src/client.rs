@@ -371,15 +371,27 @@ impl Door {
         Ok(door)
     }
 
-    /// Tell the host to stop, and return its result.
+    /// Tell the host to stop, and return its result when that says that the
+    /// engine is stopped. Every version gives its state there. Any other
+    /// answer is a failure, like none at all: whoever gave it, no engine is
+    /// known to have stopped.
     pub fn stop(&mut self, reason: &str) -> Result<Value, Fail> {
         let mut arguments = json!({ "stop": true });
         if !reason.is_empty() {
             arguments["reason"] = json!(reason);
         }
         let params = json!({ "name": "status", "arguments": arguments });
-        self.request_up_to(MAX_WORD, "tools/call", params)
-            .map_err(|e| unreachable(&e))
+        let result = self
+            .request_up_to(MAX_WORD, "tools/call", params)
+            .map_err(|e| unreachable(&e))?;
+        let no_error = matches!(result.get("isError"), None | Some(Value::Bool(false)));
+        if no_error && result["structuredContent"]["state"] == "stopped" {
+            return Ok(result);
+        }
+        Err(Fail::Unreachable(format!(
+            "the program on {} did not answer that its engine is stopped",
+            self.place
+        )))
     }
 
     /// Send one request and wait for its result. `Err` carries the message

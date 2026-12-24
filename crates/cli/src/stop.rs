@@ -176,11 +176,11 @@ impl Record {
 /// What a stop has heard so far.
 #[derive(Default)]
 struct Heard {
-    /// The first host that answered.
+    /// The first host that said it is stopped.
     answer: Option<Value>,
     /// That host is the command's own.
     from_own: bool,
-    /// The first place that could not be asked.
+    /// The first place that could not be asked, or gave no such answer.
     trouble: Option<Fail>,
 }
 
@@ -548,6 +548,76 @@ mod tests {
         assert!(why.starts_with(says), "{why}");
         assert_eq!(host.join().unwrap().len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only a host whose engine has stopped is a success. Anything can
+    /// listen at a place and answer.
+    #[test]
+    fn an_answer_that_does_not_say_stopped_is_no_success() {
+        let state = |state: &str| json!({ "structuredContent": { "state": state } });
+        let mut failed = stopped();
+        failed["isError"] = json!(true);
+        let mut odd = stopped();
+        odd["isError"] = json!("no");
+        let text = json!({ "content": [{ "type": "text", "text": "stopped" }] });
+        let wrong = [
+            json!({}),
+            Value::Null,
+            json!([]),
+            state("ready"),
+            failed,
+            odd,
+            text,
+        ];
+        for (n, result) in wrong.into_iter().enumerate() {
+            for elsewhere in [false, true] {
+                let tag = format!("wrong{n}{elsewhere}");
+                let (stop, dir) = asked(&tag, false);
+                let (place, listener) = listening(&tag);
+                let host = answering(listener, result.clone());
+                let nobody = pipe::name_for(&format!("test-stop-no-{}", std::process::id()));
+                let own = if elsewhere {
+                    nobody.unwrap()
+                } else {
+                    place.clone()
+                };
+                let others = if elsewhere {
+                    vec![place.clone()]
+                } else {
+                    Vec::new()
+                };
+                let end = stop.carry_out(
+                    Record::begin(Some(dir.clone()), "the test"),
+                    move || Ok(own.clone()),
+                    move |_| Ok((others, Vec::new())),
+                );
+                let why = unreachable(end);
+                let says =
+                    format!("the program on {place} did not answer that its engine is stopped");
+                assert!(why.starts_with(&says), "{result}: {why}");
+                assert!(state::read_stop(&dir).is_some(), "{result}");
+                assert_eq!(host.join().unwrap().len(), 2);
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+        for (n, right) in [stopped(), state("stopped")].into_iter().enumerate() {
+            let tag = format!("right{n}");
+            let (stop, dir) = asked(&tag, false);
+            let (place, listener) = listening(&tag);
+            let host = answering(listener, right);
+            let end = stop.carry_out(
+                Record::begin(Some(dir.clone()), "the test"),
+                move || Ok(place.clone()),
+                no_others,
+            );
+            assert!(matches!(end, Ok(0)));
+            let asked = host.join().unwrap();
+            assert_eq!(
+                asked[1].0["params"],
+                json!({ "name": "status", "arguments": { "stop": true, "reason": "the test" } })
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A disk that hangs, as one in a network can.
