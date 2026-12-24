@@ -33,6 +33,7 @@ The latest release is 0.2.1, from 2026-12-24. An agent uses it through the comma
 These changes are in the source on `main` and not in a release yet. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) has the details and one more fix of `--fake`.
 
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time. In 0.2.1 it ends with 0.
+- The install scripts end by naming a demo: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop. In the 0.2.1 source their last line names `deskhawk status`. The one-line install takes the scripts from `main`, so it has this already. `install.ps1` also leaves names such as `%USERPROFILE%` in your PATH as they are.
 - `deskhawk --fake pilot` starts nothing and says so. In 0.2.1 it drops `--fake`, the switch for the pretend desktop, and starts the voice pilot on the real one.
 
 ## Now
@@ -40,7 +41,6 @@ These changes are in the source on `main` and not in a release yet. The [changel
 This is the work that comes first. None of it is on `main` yet.
 
 - **Real agents on real apps.** The plan is to start with Claude Code in a terminal.
-- **An easier start.** Today the last line of the installer names `deskhawk status` and the skill. It should name a demo.
 - **Reading after a slow dialog.** On Windows the read right after a slow dialog opens [can answer `timeout`](platforms.md#windows) today. The aim is that it returns the controls of the dialog.
 
 ## Next: planned for 0.3.0
