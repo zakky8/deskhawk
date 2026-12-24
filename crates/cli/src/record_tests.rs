@@ -1,0 +1,287 @@
+//! What stands in the place of a file that DeskHawk reads need not be a file.
+//! Each read here is made in a thread with a time limit, so that one that
+//! waits fails its test and does not hold it.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+
+use crate::confirm::{Confirm, CONFIRM_FILE};
+use crate::limit::{read_limit, write_limit, Allowed, LIMIT_FILE};
+use crate::question::{Pace, FILE, OPEN_FILE};
+use crate::skill;
+use crate::state::{read_stop, write_stop, STOP_FILE};
+
+/// The reason of a stop whose record says nothing.
+const NO_REASON: &str = "stopped (no reason on record)";
+
+/// A new folder of this test.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("deskhawk-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// What `read` gives, which must come within a second.
+fn soon<T: Send + 'static>(what: &str, read: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || done.send(read()));
+    match wait.recv_timeout(Duration::from_secs(1)) {
+        Ok(got) => got,
+        Err(e) => panic!("{what}: no answer within a second ({e})"),
+    }
+}
+
+fn named_pipe(path: &Path) {
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `name` is a text that ends in a zero and lives long enough.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// Everything that is not a regular file, each in the place `name` of a new
+/// folder: what it is, and the folder.
+fn not_files(test: &str, name: &str) -> Vec<(&'static str, PathBuf)> {
+    type Put = fn(&Path, &Path);
+    let puts: [(&str, Put); 8] = [
+        ("a named pipe", |place, _| named_pipe(place)),
+        ("a link to a named pipe", |place, other| {
+            named_pipe(other);
+            symlink(other, place).unwrap();
+        }),
+        ("a folder", |place, _| fs::create_dir(place).unwrap()),
+        ("a link to a folder", |place, other| {
+            fs::create_dir(other).unwrap();
+            symlink(other, place).unwrap();
+        }),
+        ("a socket", |place, _| {
+            drop(UnixListener::bind(place).unwrap());
+        }),
+        ("a link to a device", |place, _| {
+            symlink("/dev/null", place).unwrap();
+        }),
+        ("a link to nothing", |place, other| {
+            symlink(other, place).unwrap();
+        }),
+        ("a link to itself", |place, _| {
+            symlink(place, place).unwrap();
+        }),
+    ];
+    puts.into_iter()
+        .enumerate()
+        .map(|(n, (what, put))| {
+            let dir = folder(&format!("{test}{n}"));
+            put(&dir.join(name), &dir.join("other"));
+            (what, dir)
+        })
+        .collect()
+}
+
+/// Look at all of them before any fails the test, so that it names each.
+fn all_hold(found: Vec<(&'static str, bool)>) {
+    let wrong: Vec<_> = found.iter().filter(|(_, ok)| !ok).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// [`soon`], and `None` when nothing came.
+fn maybe<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, wait) = mpsc::channel();
+    std::thread::spawn(move || done.send(read()));
+    wait.recv_timeout(Duration::from_secs(1)).ok()
+}
+
+#[test]
+fn whatever_is_in_the_place_of_the_stop_record_is_a_stop() {
+    let found = not_files("rec-stop", STOP_FILE)
+        .into_iter()
+        .map(|(what, dir)| {
+            let of = dir.clone();
+            let record = maybe(move || read_stop(&of)).flatten();
+            let _ = fs::remove_dir_all(&dir);
+            (what, record.is_some_and(|r| r.reason == NO_REASON))
+        });
+    all_hold(found.collect());
+}
+
+#[test]
+fn whatever_is_in_the_place_of_the_limit_allows_nothing() {
+    let found = not_files("rec-limit", LIMIT_FILE)
+        .into_iter()
+        .map(|(what, dir)| {
+            let of = dir.clone();
+            let limit = maybe(move || read_limit(&of));
+            let _ = fs::remove_dir_all(&dir);
+            (what, matches!(limit, Some(Allowed::Unreadable(_))))
+        });
+    all_hold(found.collect());
+}
+
+#[test]
+fn whatever_is_in_the_place_of_the_setting_turns_it_on() {
+    let found = not_files("rec-conf", CONFIRM_FILE)
+        .into_iter()
+        .map(|(what, dir)| {
+            let of = dir.clone();
+            let on = maybe(move || Confirm::new(vec![of]).on());
+            let _ = fs::remove_dir_all(&dir);
+            (what, on == Some(true))
+        });
+    all_hold(found.collect());
+}
+
+/// A file takes the place of all but a folder, so that the pause holds in
+/// every program. Beside a folder it holds in the program that asked.
+#[test]
+fn whatever_is_in_the_place_of_the_questions_holds_nobody() {
+    for name in [FILE, OPEN_FILE] {
+        let found = not_files("rec-ask", name).into_iter().map(|(what, dir)| {
+            let of = dir.clone();
+            let held = maybe(move || {
+                let this = Pace::new(Some(of.clone()));
+                let asked = this.ask("a title", || Ok(false)) == Ok(false);
+                let other = Pace::new(Some(of));
+                let paused = |pace: &Pace| pace.may_ask("a title").is_err();
+                (asked && paused(&this), paused(&other))
+            });
+            let is_file = fs::symlink_metadata(dir.join(name)).is_ok_and(|now| now.is_file());
+            let shared = what != "a folder";
+            let _ = fs::remove_dir_all(&dir);
+            // The other file says only that a box is open.
+            let other = shared || name == OPEN_FILE;
+            (what, held == Some((true, other)) && is_file == shared)
+        });
+        all_hold(found.collect());
+    }
+}
+
+/// `skill --install` and `--prefer` read files in folders that `HOME` and
+/// `CODEX_HOME` name. They change nothing that they cannot read.
+#[test]
+fn the_skill_commands_wait_for_no_named_pipe() {
+    let base = folder("rec-skill");
+    let (pipe, link) = (base.join("AGENTS.md"), base.join("link.md"));
+    named_pipe(&pipe);
+    symlink(&pipe, &link).unwrap();
+    named_pipe(&base.join("AGENTS.override.md"));
+    for path in [&pipe, &link] {
+        for force in [false, true] {
+            let of = path.clone();
+            let why = soon("install", move || skill::install(&of, force)).unwrap_err();
+            assert!(why.contains("not a regular file"), "{why}");
+        }
+        for on in [false, true] {
+            let of = path.clone();
+            let why = soon("prefer", move || skill::set_prefer(&of, on)).unwrap_err();
+            assert!(why.contains("not a regular file"), "{why}");
+            assert!(why.contains("nothing was changed"), "{why}");
+        }
+    }
+    assert_eq!(soon("override", move || skill::codex_override(&pipe)), None);
+    assert_eq!(fs::read_dir(&base).unwrap().count(), 3, "nothing was made");
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// A record is read to a bound only, and one that is longer counts as one
+/// that cannot be read. The longest that is taken is read whole.
+#[test]
+fn a_record_that_is_too_large_is_not_read() {
+    const MOST: usize = 64 * 1024;
+    let dir = folder("rec-large");
+    let padded = |text: &str, len: usize| format!("{text}{}", " ".repeat(len - text.len()));
+    let stop = r#"{"t":"now","reason":"why"}"#;
+    let limit = r#"{"t":"now","apps":["notes"]}"#;
+    let notes = Allowed::Apps(BTreeSet::from(["notes".to_string()]));
+    fs::write(dir.join(STOP_FILE), padded(stop, MOST)).unwrap();
+    fs::write(dir.join(LIMIT_FILE), padded(limit, MOST)).unwrap();
+    assert_eq!(read_stop(&dir).unwrap().reason, "why");
+    assert_eq!(read_limit(&dir), notes);
+    fs::write(dir.join(STOP_FILE), padded(stop, MOST + 1)).unwrap();
+    fs::write(dir.join(LIMIT_FILE), padded(limit, MOST + 1)).unwrap();
+    assert_eq!(read_stop(&dir).unwrap().reason, NO_REASON);
+    match read_limit(&dir) {
+        Allowed::Unreadable(why) => assert!(why.contains("larger than 64 KiB"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    // The list of questions, as for one that is broken: a new one is begun.
+    let pace = || Pace::new(Some(dir.clone()));
+    assert_eq!(pace().ask("a title", || Ok(false)), Ok(false));
+    let list = fs::read_to_string(dir.join(FILE)).unwrap();
+    fs::write(dir.join(FILE), padded(&list, MOST)).unwrap();
+    assert!(pace().may_ask("a title").is_err());
+    fs::write(dir.join(FILE), padded(&list, MOST + 1)).unwrap();
+    assert!(pace().may_ask("a title").is_ok());
+    assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), "[]\n");
+
+    // The files of an agent program are the person's own and may be longer.
+    let own = dir.join("CLAUDE.md");
+    fs::write(&own, padded("Be brief.", MOST + 1)).unwrap();
+    assert_eq!(skill::set_prefer(&own, true), Ok(skill::Preferred::Added));
+    let file = fs::File::create(&own).unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    let why = skill::set_prefer(&own, true).unwrap_err();
+    assert!(why.contains("larger than 16 MiB"), "{why}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A link to a regular file is still read: a person can keep the file in
+/// another place.
+#[test]
+fn a_record_behind_a_link_is_read() {
+    let base = folder("rec-link");
+    let (dir, real) = (base.join("dir"), base.join("real"));
+    fs::create_dir(&dir).unwrap();
+    let now = SystemTime::now();
+    let apps = BTreeSet::from(["notes".to_string()]);
+    write_stop(&real, "why", now).unwrap();
+    write_limit(&real, Some(&apps), now).unwrap();
+    for name in [STOP_FILE, LIMIT_FILE] {
+        symlink(real.join(name), dir.join(name)).unwrap();
+    }
+    assert_eq!(read_stop(&dir).unwrap().reason, "why");
+    assert_eq!(read_limit(&dir), Allowed::Apps(apps));
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// It is said once in each program, however often the record is read. The
+/// test runs again in a process of its own, whose stderr it reads.
+#[test]
+fn a_record_that_is_not_read_is_reported_once() {
+    const DIR: &str = "DESKHAWK_TEST_NOT_A_RECORD";
+    if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+        for _ in 0..3 {
+            assert!(read_stop(&dir).is_some());
+            assert!(read_limit(&dir).is_limited());
+            let _ = Pace::new(Some(dir.clone())).may_ask("a title");
+        }
+        return;
+    }
+    let dir = folder("rec-said");
+    for name in [STOP_FILE, LIMIT_FILE, FILE] {
+        fs::create_dir(dir.join(name)).unwrap();
+    }
+    let test = "record::tests::a_record_that_is_not_read_is_reported_once";
+    let done = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(DIR, &dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+    for (name, meaning) in [
+        (STOP_FILE, "counts as a stop"),
+        (LIMIT_FILE, "nothing is allowed"),
+        (FILE, "the pause after a question"),
+    ] {
+        let path = dir.join(name).display().to_string();
+        let lines: Vec<_> = said.lines().filter(|l| l.contains(&path)).collect();
+        assert_eq!(lines.len(), 1, "{name}: {said}");
+        assert!(lines[0].contains(meaning), "{said}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

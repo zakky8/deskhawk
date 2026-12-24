@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use crate::audit::Utc;
 use crate::format::{looks_like_a_quote, plain};
 use crate::private;
+use crate::record::read_record;
 
 pub const DIR_VAR: &str = "DESKHAWK_STATE_DIR";
 pub const STOP_FILE: &str = "stopped";
@@ -137,10 +138,11 @@ pub fn clear_stops<'a>(
 }
 
 /// The stop on record, if there is one. A file that cannot be read or
-/// understood still counts as a stop: the safe reading.
+/// understood still counts as a stop: the safe reading. So does whatever else
+/// is in its place.
 pub fn read_stop(dir: &Path) -> Option<StopRecord> {
     let path = dir.join(STOP_FILE);
-    let text = match fs::read_to_string(&path) {
+    let text = match read_record(&path, "it counts as a stop") {
         Ok(text) => text,
         // A link that leads to nothing is there and counts too.
         Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => {

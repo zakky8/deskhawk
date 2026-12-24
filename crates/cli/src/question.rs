@@ -19,7 +19,7 @@
 //! a Yes in the first second does not count.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Seek, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 
 use crate::format::plain;
 use crate::private;
+use crate::record;
 
 #[cfg(windows)]
 #[path = "question/window.rs"]
@@ -601,7 +602,10 @@ impl Pace {
         // only, and the pause would not hold in the others.
         #[cfg(unix)]
         private::clear_the_place(&path);
-        private::open_in_place(&mut options, &path)
+        private::open_in_place(&mut options, &path).inspect_err(|e| {
+            let meaning = "the pause after a question may not hold in other programs";
+            record::report_once(&path, e, meaning);
+        })
     }
 
     /// The file, locked until it is dropped.
@@ -639,9 +643,8 @@ impl Pace {
 
 /// The list in the file. `None` when there is none that can be read.
 fn read_all(file: &mut File) -> Option<Vec<Asked>> {
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    match serde_json::from_str(&text) {
+    let text = record::read_open(file, record::MOST).ok()?;
+    match serde_json::from_slice(&text) {
         Ok(Value::Array(list)) => Some(list.iter().filter_map(Asked::read).collect()),
         _ => None,
     }

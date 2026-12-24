@@ -4,6 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::record::read_file;
+
+/// Most bytes of a file of an agent program that is read to edit it.
+const MOST: u64 = 16 * 1024 * 1024;
+
 /// `skills/deskhawk/SKILL.md`, built into the program.
 pub const TEXT: &str = include_str!("../../../skills/deskhawk/SKILL.md");
 
@@ -139,7 +144,7 @@ pub enum Installed {
 /// Write the skill to `path`. A different file already there is kept unless
 /// `force` is set.
 pub fn install(path: &Path, force: bool) -> Result<Installed, String> {
-    let existing = match fs::read(path) {
+    let existing = match read_file(path, MOST) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
@@ -211,7 +216,7 @@ pub fn prefer_file(
 /// it is there and not empty. A line added to `AGENTS.md` is then unread.
 pub fn codex_override(agents_file: &Path) -> Option<PathBuf> {
     let file = agents_file.with_file_name("AGENTS.override.md");
-    let text = fs::read_to_string(&file).ok()?;
+    let text = String::from_utf8(read_file(&file, MOST).ok()?).ok()?;
     (!text.trim().is_empty()).then_some(file)
 }
 
@@ -350,7 +355,7 @@ pub fn without_prefer(text: &str) -> Result<Option<String>, String> {
 /// A link is followed: the file it points to is edited and the link stays.
 pub fn set_prefer(path: &Path, on: bool) -> Result<Preferred, String> {
     let shown = path.display();
-    let (text, existed) = match fs::read(path) {
+    let (text, existed) = match read_file(path, MOST) {
         Ok(bytes) => (
             String::from_utf8(bytes)
                 .map_err(|_| format!("{shown} is not UTF-8 text; nothing was changed"))?,

@@ -52,6 +52,7 @@ use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
 use crate::presence::open_goes_on;
 use crate::private;
 use crate::question::{person_is_free, Answer, NotAsked, Pace};
+use crate::record::read_record;
 use crate::server::Caller;
 use crate::tools::NOTICE;
 
@@ -284,10 +285,11 @@ fn single_quote(c: char) -> bool {
 }
 
 /// The limit on record in one folder. No file is no limit; a file that
-/// cannot be read or understood allows nothing.
+/// cannot be read or understood allows nothing. On macOS and Linux the same
+/// holds for whatever else is in its place, a link that leads to nothing too.
 pub fn read_limit(dir: &Path) -> Allowed {
     let path = dir.join(LIMIT_FILE);
-    let text = match fs::read_to_string(&path) {
+    let text = match read_record(&path, "nothing is allowed until the limit is set again") {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Allowed::Every,
         Err(e) => return Allowed::Unreadable(format!("{}: {e}", path.display())),

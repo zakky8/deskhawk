@@ -43,6 +43,7 @@ mod pipe;
 mod presence;
 mod private;
 mod question;
+mod record;
 pub mod remote;
 mod server;
 mod shorthand;
