@@ -297,15 +297,15 @@ impl Stop {
             show(answer, self.json);
         }
         if let Some(fail) = heard.trouble {
-            return Err(fail);
+            return Err(self.with_the_stop_key(fail));
         }
         match recorded {
             Ok(()) => {}
             Err(_) if none_needed => {}
             Err(Unrecorded::Unfinished(why)) => {
-                return Err(Fail::Unreachable(format!(
+                return Err(self.with_the_stop_key(Fail::Unreachable(format!(
                     "the stop is not on record: {why}"
-                )))
+                ))))
             }
             Err(Unrecorded::Failed(why)) => {
                 return Err(Fail::Runtime(match (&heard.answer, dir) {
@@ -353,10 +353,33 @@ impl Stop {
                     "the stop is on record in {}; the next engine host starts stopped",
                     dir.display()
                 ));
+                // A host reads its own folder only when it starts, and the
+                // default one all the time.
+                if !self.fake && state::default_dir().as_deref() != Some(dir) {
+                    notes.push(
+                        "an engine host that is running does not look for a stop in that folder, so one that did not answer may go on without it".to_string(),
+                    );
+                }
             }
             (Ok(()), None) => {}
         }
         notes
+    }
+
+    /// The person can still do what the command could not.
+    fn with_the_stop_key(&self, fail: Fail) -> Fail {
+        match fail {
+            Fail::Unreachable(why) if !self.fake => Fail::Unreachable(format!(
+                "{why}\nIf an agent still acts, the person at the PC can press the stop key: {}{}.",
+                crate::format::STOP_KEY,
+                if cfg!(target_os = "linux") {
+                    " (there is none on Wayland)"
+                } else {
+                    ""
+                }
+            )),
+            fail => fail,
+        }
     }
 }
 
@@ -407,7 +430,15 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::format::STOP_KEY;
     use crate::pipe;
+
+    const REAL: Stop = Stop {
+        client: String::new(),
+        reason: String::new(),
+        fake: false,
+        json: false,
+    };
 
     /// The stop of a test, with an empty folder for its record.
     fn asked(tag: &str, fake: bool) -> (Stop, PathBuf) {
@@ -502,7 +533,7 @@ mod tests {
         );
         let took = begun.elapsed();
         let why = unreachable(end);
-        let says = format!("the engine host on {own} did not answer within 5 s");
+        let says = format!("the engine host on {own} did not answer within 5 s\n");
         assert!(why.starts_with(&says), "{why}");
         assert!(took >= Duration::from_millis(9_900), "{took:?}");
         assert!(took < Duration::from_millis(11_500), "{took:?}");
@@ -527,7 +558,7 @@ mod tests {
                 Ok((vec![place], Vec::new()))
             },
         );
-        let says = "the look for the engine host's socket did not end within 5 s";
+        let says = "the look for the engine host's socket did not end within 5 s\n";
         let why = unreachable(end);
         assert!(why.starts_with(says), "{why}");
         assert_eq!(host.join().unwrap().len(), 2);
@@ -543,7 +574,7 @@ mod tests {
                 no_others(None)
             },
         );
-        let says = "the look for the sockets of other engine hosts did not end within 5 s";
+        let says = "the look for the sockets of other engine hosts did not end within 5 s\nIf ";
         let why = unreachable(end);
         assert!(why.starts_with(says), "{why}");
         assert_eq!(host.join().unwrap().len(), 2);
@@ -593,7 +624,7 @@ mod tests {
                 );
                 let why = unreachable(end);
                 let says =
-                    format!("the program on {place} did not answer that its engine is stopped");
+                    format!("the program on {place} did not answer that its engine is stopped\n");
                 assert!(why.starts_with(&says), "{result}: {why}");
                 assert!(state::read_stop(&dir).is_some(), "{result}");
                 assert_eq!(host.join().unwrap().len(), 2);
@@ -642,7 +673,7 @@ mod tests {
                     let took = begun.elapsed();
                     let why = unreachable(end);
                     let says = format!(
-                        "the stop is not on record: writing it in {} did not end within 5 s",
+                        "the stop is not on record: writing it in {} did not end within 5 s\n",
                         dir.display()
                     );
                     assert!(why.starts_with(&says), "{why}");
@@ -738,7 +769,7 @@ mod tests {
             move || Ok(place.clone()),
             |_| Ok((Vec::new(), vec![Fail::Unreachable("no look there".into())])),
         );
-        assert!(unreachable(end).starts_with("no look there"));
+        assert!(unreachable(end).starts_with("no look there\n"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -779,6 +810,49 @@ mod tests {
         assert!(record.settle(Instant::now()).is_ok());
         assert!(state::read_stop(&dir).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A host that runs reads the default folder all the time and its own
+    /// only when it starts. One that was silent must not be taken for one
+    /// that will find the stop.
+    #[test]
+    fn a_record_that_no_running_host_reads_is_told() {
+        let mut heard = Heard::default();
+        heard.take(Err(Fail::Unreachable("silent".into())));
+        let lines = |fake, dir: &Path| {
+            let stop = Stop { fake, ..REAL };
+            stop.notes(Some(dir), &Ok(()), &heard, false)
+        };
+        let elsewhere = std::env::temp_dir().join("deskhawk-elsewhere");
+        let first = format!(
+            "the stop is on record in {}; the next engine host starts stopped",
+            elsewhere.display()
+        );
+        assert_eq!(lines(true, &elsewhere), [first.as_str()]);
+        let told = lines(false, &elsewhere);
+        assert_eq!(told[0], first);
+        assert!(told[1].ends_with("may go on without it"), "{told:?}");
+        if let Some(default) = state::default_dir() {
+            assert_eq!(lines(false, &default).len(), 1);
+        }
+        let why = || "the disk is full".to_string();
+        for not_there in [Unrecorded::Failed(why()), Unrecorded::Unfinished(why())] {
+            let told = REAL.notes(Some(&elsewhere), &Err(not_there), &heard, false);
+            assert_eq!(told, ["the stop is not on record: the disk is full"]);
+        }
+    }
+
+    #[test]
+    fn a_stop_that_may_not_have_arrived_ends_with_the_stop_key() {
+        let fail = || Fail::Unreachable("silent".into());
+        let real = crate::fail_text(&REAL.with_the_stop_key(fail()));
+        let last = real.lines().last().unwrap();
+        let says = "If an agent still acts, the person at the PC can press the stop key: ";
+        assert!(last.starts_with(&format!("{says}{STOP_KEY}")), "{real}");
+        assert_eq!(real.lines().count(), 2);
+        // The fake desktop has no stop key.
+        let fake = Stop { fake: true, ..REAL };
+        assert_eq!(crate::fail_text(&fake.with_the_stop_key(fail())), "silent");
     }
 
     /// Later failures are often the same one again. The first is the one of
