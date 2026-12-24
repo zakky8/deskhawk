@@ -22,6 +22,7 @@ default = ["engine", "mcp"]
 # --no-default-features for the fake desktop only.
 engine = [
     "dep:deskhawk-win",
+    "dep:deskhawk-input",
     "dep:deskhawk-mac",
     "dep:deskhawk-linux",
     "dep:deskhawk-overlay",
@@ -30,6 +31,9 @@ engine = [
 # that speak MCP and cannot run commands. On by default. Build with
 # --no-default-features --features engine for a program without it.
 mcp = []
+# For test builds only, and never for a program that people get: a later
+# question box takes a Yes that a script sends. Nothing uses it yet.
+scripted-yes = []
 
 # The MCP door's own tests are not even built without it.
 [[test]]
@@ -59,6 +63,8 @@ deskhawk-linux = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 deskhawk-win = { workspace = true, optional = true }
+# Its input hooks, for the question box. Nothing here uses them yet.
+deskhawk-input = { workspace = true, optional = true }
 # The engine host's named pipe and working folder, the detached start and the
 # question box.
 windows = { workspace = true, features = [

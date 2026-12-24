@@ -20,24 +20,36 @@
 //! - [`pointer`]: a desktop wrapper that shows where each step acts.
 //! - [`redact`]: keys never reach a log or an error.
 //!
+//! The assistant that takes typed tasks is not built yet. Its modules are
+//! [`assistant`], [`brain`], [`face`], [`hosted`], [`keys`], [`platform`],
+//! [`setup`] and [`stream`]; its core is the crate `deskhawk-assist`.
+//!
 //! The library works against `Arc<dyn deskhawk_core::Desktop>` only and
 //! never touches a real window itself; the program `deskhawk-pilot` joins it
 //! to the engine. The library never writes to stdout; with
 //! `DESKHAWK_DEBUG` set it writes kinds, counts and timings to stderr.
 
+pub mod assistant;
 pub mod audio;
 pub mod backend;
+pub mod brain;
 pub mod consent;
+pub mod face;
 pub mod fake;
 pub mod frames;
 pub mod gemini_live;
+pub mod hosted;
+pub mod keys;
 pub mod mock;
 pub mod openai_realtime;
 pub mod planner;
+pub mod platform;
 pub mod pointer;
 pub mod redact;
 pub mod render;
 pub mod session;
+pub mod setup;
+pub mod stream;
 pub mod tls;
 pub mod tools;
 mod ws;

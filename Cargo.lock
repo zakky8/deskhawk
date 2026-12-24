@@ -398,6 +398,7 @@ version = "0.2.1"
 dependencies = [
  "base64",
  "deskhawk-core",
+ "deskhawk-input",
  "deskhawk-linux",
  "deskhawk-mac",
  "deskhawk-overlay",
@@ -407,6 +408,15 @@ dependencies = [
  "serde",
  "serde_json",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "deskhawk-assist"
+version = "0.2.1"
+dependencies = [
+ "deskhawk-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -489,10 +499,12 @@ dependencies = [
  "base64",
  "cpal",
  "deskhawk",
+ "deskhawk-assist",
  "deskhawk-core",
  "deskhawk-overlay",
  "futures-util",
  "jpeg-encoder",
+ "libc",
  "png",
  "rustls",
  "serde",
@@ -500,6 +512,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "ureq",
+ "windows 0.101.0",
 ]
 
 [[package]]

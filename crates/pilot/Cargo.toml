@@ -23,6 +23,8 @@ audio = ["dep:cpal"]
 
 [dependencies]
 deskhawk-core = { workspace = true }
+# What the voice pilot and the assistant share, and the assistant's core.
+deskhawk-assist = { workspace = true }
 # The engine, reached over the engine host's pipe. Without default features
 # the Windows engine itself is not built into this program.
 deskhawk = { path = "../cli", default-features = false }
@@ -43,3 +45,15 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 cpal = { version = "0.18", optional = true }
+
+# The assistant's terminal.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The system's key store and the assistant's terminal.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security_Credentials",
+    "Win32_System_Console",
+] }
