@@ -2246,7 +2246,8 @@ fn nothing_in_another_folder_holds_a_stop_up() {
 
 /// Without the variables a stop looks for the hosts of all sessions in the
 /// other folders. Neither several that are silent nor one that holds up the
-/// look itself makes it longer, or hides what its own host answered.
+/// look itself makes it longer, keeps it from the others or hides what its
+/// own host answered.
 #[cfg(unix)]
 #[test]
 fn many_silent_places_hold_a_stop_up_no_longer_than_one() {
@@ -2274,6 +2275,8 @@ fn many_silent_places_hold_a_stop_up_no_longer_than_one() {
             stop(&base, "the engine host on ");
             let _ = std::fs::remove_dir_all(&base);
         });
+        // One at `main` that does not even take the connection: the look at
+        // it does not end. The host of a session beside it is told.
         if cfg!(target_os = "linux") {
             scope.spawn(|| {
                 let (base, socket) = older_folder(&bed, "look");
@@ -2282,7 +2285,12 @@ fn many_silent_places_hold_a_stop_up_no_longer_than_one() {
                 // SAFETY: a plain call on a socket that is open for all of it.
                 assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
                 let _first = UnixStream::connect(&main).expect("the one that fits");
-                stop(&base, "an engine host ");
+                let (healthy, serve) = stand_in(&socket.with_file_name("fake-session-7.sock"));
+                let host = serve(healthy);
+                stop(&base, &format!("the engine host on {} ", main.display()));
+                let asked = host.join().expect("the stand-in");
+                assert_eq!(asked.len(), 2, "the healthy host was not told");
+                assert_eq!(asked[1]["params"]["arguments"]["stop"], true);
                 let _ = std::fs::remove_dir_all(&base);
             });
         }
