@@ -77,7 +77,7 @@ MIT OR Apache-2.0, at your option.
   "description": "Open-source computer use CLI for AI agents. It lets Claude Code and other coding agents see and control Windows desktop apps as text, not screenshots.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Windows 11",
-  "softwareVersion": "0.2.0",
+  "softwareVersion": "0.2.1",
   "url": "https://zakky8.github.io/deskhawk/",
   "downloadUrl": "https://github.com/zakky8/deskhawk/releases/latest",
   "license": "https://github.com/zakky8/deskhawk/blob/main/LICENSE-MIT",

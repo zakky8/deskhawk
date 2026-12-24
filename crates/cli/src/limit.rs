@@ -31,22 +31,24 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime};
 
+use deskhawk_core::marks::{is_mark, unseen};
 use deskhawk_core::menu;
 use deskhawk_core::place::{fits_in_call, Display};
+use deskhawk_core::risk::can_be_pressed;
 use deskhawk_core::{
     drag_echo, listed_owners, program_called, program_named, Bounds, Change, ChangeKind, Desktop,
-    Effect, ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook, MouseButton,
-    Program, Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice,
-    StepResult, StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel,
-    MAX_STEPS, MAX_WAIT_MS,
+    Effect, Element, ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook,
+    MouseButton, Program, Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step,
+    StepNotice, StepResult, StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo,
+    WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
 use serde_json::{json, Map, Value};
 
 use crate::audit::{Audit, Utc};
 use crate::clipboard::Waits;
+use crate::confirm::{self, Confirm, Pressing, AFTER_A_TAB, ASKS_FIRST};
 use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
-use crate::marks::is_mark;
-use crate::presence::{open_goes_on, unseen};
+use crate::presence::open_goes_on;
 use crate::question::{person_is_free, Answer, NotAsked, Pace};
 use crate::server::Caller;
 use crate::tools::NOTICE;
@@ -57,6 +59,15 @@ pub const LIMIT_FILE: &str = "limit";
 pub const QUESTION_TITLE: &str = "DeskHawk: let agents use more apps?";
 /// The record on disk is read again when it is older than this.
 const RELOAD: Duration = Duration::from_millis(250);
+/// After a Yes a window gets this long to have the keyboard back.
+const FOCUS_BACK: Duration = Duration::from_millis(1000);
+/// Why a press is not made that the person said Yes to.
+const CHANGED: &str =
+    "not pressed: the control or its window changed while the person was asked; look again before another try";
+/// Why a step does not run whose control could be in the part of a window that
+/// was not read.
+const CUT: &str =
+    "not pressed: only a part of the window could be read, so what this step would press is not known, and the person at the PC wants to be asked before a risky press; invoke a ref, or type into one (--into, or into over MCP)";
 /// How often a wait under a limit looks again.
 const POLL: Duration = Duration::from_millis(50);
 /// How often a `wait_for` step under a limit looks for a stop.
@@ -73,7 +84,7 @@ const MAX_MARKS: usize = 2;
 /// 1080 at 150%, buttons included. The second has less room: its taskbar (72),
 /// the title bar, the margins and the row of buttons leave 834 pixels, which
 /// are 33 lines of 9 point Segoe UI. Three are for how to answer.
-const QUESTION_LINES: usize = 30;
+pub(crate) const QUESTION_LINES: usize = 30;
 /// The width its lines are taken to have, in pixels at 100%. The box can be
 /// wider on both screens; less only makes the count higher.
 const QUESTION_WIDTH: usize = 700;
@@ -89,9 +100,10 @@ const MAX_REFS: usize = 200_000;
 const QUESTION_OPEN: &str =
     "a question of DeskHawk's is open at the PC; no step runs until the person answers it";
 /// The programs whose windows ask the person a question: about a resume, a
-/// wider limit or the clipboard. None of them can be in a limit, so no step
-/// under one can answer a box. Without a limit only the gate keeps steps away
-/// from it, and each host has its own: another one does not know of the box.
+/// wider limit, the clipboard or a press. None of them can be in a limit, so
+/// no step under one can answer a box. Without a limit only the gate keeps
+/// steps away from it, and each host has its own: another one does not know of
+/// the box.
 const QUESTION_APPS: &[&str] = &[
     "deskhawk",
     "deskhawk-pilot",
@@ -376,8 +388,12 @@ pub struct LimitStore {
     /// Shared by every step while it runs and held alone while a question box
     /// is open, so no step's input can land on the box.
     gate: RwLock<()>,
-    /// How often the person may be asked, about the limit and the clipboard.
+    /// How often the person may be asked, about the limit, the clipboard and
+    /// a press.
     pub pace: Pace,
+    /// Whether the person is asked before a risky press, kept in the same
+    /// folders.
+    pub confirm: Confirm,
 }
 
 /// What a store knows between two reads of the records.
@@ -404,6 +420,7 @@ impl LimitStore {
         let default = default.filter(|d| own.as_ref() != Some(d));
         let store = Self {
             pace: Pace::new(default.clone().or_else(|| own.clone())),
+            confirm: Confirm::new(own.iter().chain(&default).cloned().collect()),
             own,
             default,
             old: None,
@@ -443,6 +460,7 @@ impl LimitStore {
 
     /// Log every record written back to this audit log.
     pub fn log_to(&self, audit: Arc<Mutex<Audit>>) {
+        self.confirm.log_to(audit.clone());
         let _ = self.audit.set(audit);
     }
 
@@ -741,7 +759,7 @@ fn pixels(c: char) -> usize {
 }
 
 /// How many lines a text takes in the question, at most.
-fn lines_of(text: &str) -> usize {
+pub(crate) fn lines_of(text: &str) -> usize {
     let mut lines = 0;
     for line in text.split('\n') {
         lines += 1;
@@ -1319,6 +1337,11 @@ impl Limited {
         self.store.allowed()
     }
 
+    /// Is the person asked before a risky press?
+    pub fn asks(&self) -> bool {
+        self.store.confirm.on()
+    }
+
     /// Answer a request about the limit where no engine host runs. Nobody
     /// can be asked there, so the limit never becomes wider.
     #[cfg(feature = "mcp")]
@@ -1697,7 +1720,7 @@ impl Limited {
             // A step that can send input holds the gate while it is checked
             // and run; a wait sends nothing and does not hold up the question.
             let waits = matches!(step, Step::Wait { .. } | Step::WaitFor { .. });
-            let running = if waits { None } else { self.store.acting() };
+            let mut running = if waits { None } else { self.store.acting() };
             // Does the engine see the step, and so tell of it?
             let mut in_engine = false;
             // With no limit a stop is the answer for every step left, as in
@@ -1728,12 +1751,16 @@ impl Limited {
                 // The engine gets one step at a time here and does not know
                 // how long the call has run.
                 not_run(index, step, e.code, e.message)
+            } else if confirm::presses(step) && self.store.confirm.on() {
+                let (result, told) = self.press(step, &mut running);
+                in_engine = told;
+                result
             } else if waits && !allowed.is_limited() {
                 in_engine = true;
                 self.run_one(step)
             } else if !allowed.is_limited() {
                 in_engine = true;
-                self.run_within(step)
+                self.run_within(step, self)
             } else {
                 match self.check_step(&allowed, step) {
                     Ok(Step::WaitFor { until, timeout_ms }) => self.wait_for(&until, timeout_ms),
@@ -1742,24 +1769,12 @@ impl Limited {
                         if waits {
                             self.run_one(&checked)
                         } else {
-                            let result = self.run_within(&checked);
+                            let result = self.run_within(&checked, self);
                             self.note_named(&checked, &result);
                             result
                         }
                     }
-                    Err(e) => StepResult {
-                        index,
-                        step: echo(step),
-                        effect: match e.code {
-                            ErrorCode::NotFound | ErrorCode::StaleRef => Effect::Failed,
-                            _ => Effect::Refused,
-                        },
-                        route: "none".into(),
-                        detail: e.message,
-                        error: Some(e.code),
-                        changes: Vec::new(),
-                        ms: 0.0,
-                    },
+                    Err(e) => not_started(step, e),
                 }
             };
             result.index = index;
@@ -1795,7 +1810,7 @@ impl Limited {
             Ok(step.clone())
         };
         let (mut result, told) = match checked {
-            Ok(checked) => (self.run_within(&checked), true),
+            Ok(checked) => (self.run_within(&checked, self), true),
             Err(e) => (not_run(0, step, e.code, e.message), false),
         };
         // Any other error is about something that is there, or about now. A
@@ -1899,15 +1914,20 @@ impl Limited {
     /// before it acts, and until it ends when it keeps something down. With no
     /// limit set the questions cost next to nothing, and one set meanwhile is
     /// seen.
-    fn run_within(&self, step: &Step) -> StepResult {
-        match self.inner.act_within(step, self) {
+    fn run_within(&self, step: &Step, bounds: &dyn Bounds) -> StepResult {
+        match self.inner.act_within(step, bounds) {
             Ok(result) => {
                 self.note_changes(&result.changes);
                 result
             }
             // An engine that cannot ask on the way runs a step only while
-            // there is nothing to ask.
-            Err(e) if e.code == ErrorCode::Unsupported && !self.allowed().is_limited() => {
+            // there is nothing to ask. What a menu step presses is known only
+            // on the way.
+            Err(e)
+                if e.code == ErrorCode::Unsupported
+                    && !self.allowed().is_limited()
+                    && !(matches!(step, Step::Menu { .. }) && self.store.confirm.on()) =>
+            {
                 self.run_one(step)
             }
             Err(e) => {
@@ -1915,6 +1935,322 @@ impl Limited {
                 self.watcher.ends(&result);
                 result
             }
+        }
+    }
+
+    /// A step that could press a control, while the person wants to be asked
+    /// before a risky press. It is looked at right before it runs, and once
+    /// more after a Yes: that was for the control the question showed. `running`
+    /// is the gate the step holds. It is given back while the person is asked,
+    /// so that the box can open.
+    ///
+    /// Also says whether the engine saw the step last, and so told the
+    /// watcher of its end.
+    fn press<'a>(
+        &'a self,
+        step: &Step,
+        running: &mut Option<RwLockReadGuard<'a, ()>>,
+    ) -> (StepResult, bool) {
+        let mut agreed: Option<Pressing> = None;
+        loop {
+            let looked = match &agreed {
+                Some(agreed) => self.looked_again(step, agreed),
+                None => self.looked_at(step),
+            };
+            let (checked, risky) = match looked {
+                Ok(looked) => looked,
+                Err(e) => return (not_started(step, e), false),
+            };
+            let asks = match risky {
+                Some(risky) if agreed.as_ref() != Some(&risky) => risky,
+                None if agreed.is_some() && !matches!(checked, Step::Menu { .. }) => {
+                    return (not_run(0, step, ErrorCode::StaleRef, CHANGED.into()), false)
+                }
+                _ => {
+                    let bounds = Pass {
+                        limited: self,
+                        agreed: agreed.as_ref(),
+                        asks: Mutex::new(None),
+                    };
+                    let result = self.run_within(&checked, &bounds);
+                    let asks = locked(&bounds.asks).take();
+                    let Some(asks) = asks else {
+                        self.note_named(&checked, &result);
+                        return (result, true);
+                    };
+                    // That was not the end of the step.
+                    open_goes_on();
+                    asks
+                }
+            };
+            if agreed.is_some() {
+                return (not_run(0, step, ErrorCode::StaleRef, CHANGED.into()), false);
+            }
+            drop(running.take());
+            if let Err(e) = confirm::ask_about(&self.store, self.inner.as_ref(), &asks) {
+                return (not_run(0, step, e.code, e.message), false);
+            }
+            *running = self.store.acting();
+            if running.is_none() {
+                return (
+                    not_run(0, step, ErrorCode::Refused, QUESTION_OPEN.into()),
+                    false,
+                );
+            }
+            agreed = Some(asks);
+        }
+    }
+
+    /// The step to run when it is inside the limit, and the risky control that
+    /// it would press.
+    fn looked_at(&self, step: &Step) -> Result<(Step, Option<Pressing>)> {
+        // The question can have been open for a while.
+        let allowed = self.allowed();
+        let checked = match (step, allowed.is_limited()) {
+            // The engine must act on the window that was asked about. One
+            // that is not there is for the engine to report.
+            (Step::Menu { window, path }, false) => {
+                let window = match self.pick(&allowed, window) {
+                    Ok(w) => WindowSel::Id(w.id),
+                    Err(_) => window.clone(),
+                };
+                let path = path.clone();
+                Step::Menu { window, path }
+            }
+            (_, false) => step.clone(),
+            (_, true) => self.check_step(&allowed, step)?,
+        };
+        let risky = self.pressed_by(&checked)?;
+        Ok((checked, risky))
+    }
+
+    /// The same after a Yes to `agreed`. The box had the keyboard until now and
+    /// can have been over a point. So a step that goes to whatever is there
+    /// gives it a moment to be gone.
+    fn looked_again(&self, step: &Step, agreed: &Pressing) -> Result<(Step, Option<Pressing>)> {
+        let begun = Instant::now();
+        let goes_there = matches!(
+            step,
+            Step::Key { .. }
+                | Step::Hold { .. }
+                | Step::Type { into: None, .. }
+                | Step::Drag { .. }
+                | Step::Click {
+                    target: Target::Point { .. },
+                    ..
+                }
+        );
+        loop {
+            let looked = self.looked_at(step);
+            let same = matches!(&looked, Ok((_, Some(now))) if now == agreed);
+            if same || !goes_there || begun.elapsed() >= FOCUS_BACK {
+                return looked;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The risky control that this step would press, as it is now. `None` when
+    /// nothing says that it is one. For an item of a menu the engine asks on
+    /// the way, see [`Pass`]. What cannot be read is not pressed, and in a
+    /// window that was read only in part nothing is taken for harmless that
+    /// the missing part could change.
+    fn pressed_by(&self, step: &Step) -> Result<Option<Pressing>> {
+        match step {
+            Step::Invoke { target: r }
+            | Step::Toggle { target: r, .. }
+            | Step::Select { target: r }
+            | Step::Expand { target: r, .. } => Ok(self.holding(r)?.and_then(|(snap, at)| {
+                Pressing::first(&snap.window, pressed_at(&snap.elements, at))
+            })),
+            Step::Click { target, .. } => {
+                let Some((snap, hit)) = self.hit(target)? else {
+                    return Ok(None);
+                };
+                // A click on a ref can run the control's own action, or go to
+                // whatever is in its middle.
+                let own = match target {
+                    Target::Ref(_) => pressed_at(&snap.elements, hit[0]),
+                    Target::Point { .. } => None,
+                };
+                let there = innermost(&snap.elements, &controls_of(&snap.elements, &hit));
+                let risky = Pressing::first(&snap.window, own.into_iter().chain(there));
+                unless_cut(risky, snap.truncated)
+            }
+            Step::Drag { from, to, .. } => {
+                let Some((snap, ends)) = self.hit(to)? else {
+                    return Ok(None);
+                };
+                let mut cut = snap.truncated;
+                let ends = controls_of(&snap.elements, &ends);
+                // One that holds both ends is clicked. In an open menu the item
+                // under the pointer is pressed when the button is let go,
+                // wherever it went down.
+                let began: BTreeSet<String> = match self.hit(from)? {
+                    Some((snap, began)) => {
+                        cut |= snap.truncated;
+                        controls_of(&snap.elements, &began)
+                            .into_iter()
+                            .map(|at| snap.elements[at].r.clone())
+                            .collect()
+                    }
+                    None => BTreeSet::new(),
+                };
+                let both = ends
+                    .iter()
+                    .copied()
+                    .filter(|at| began.contains(&snap.elements[*at].r))
+                    .collect();
+                let item = innermost(&snap.elements, &ends)
+                    .into_iter()
+                    .filter(|e| e.role == "menuitem");
+                let clicked = innermost(&snap.elements, &both).into_iter().chain(item);
+                unless_cut(Pressing::first(&snap.window, clicked), cut)
+            }
+            Step::Key { .. } | Step::Hold { .. } => match self.in_front()? {
+                Some(snap) => by_keyboard(&snap),
+                None => Ok(None),
+            },
+            Step::Type { text, into } => {
+                let (snap, at) = match into {
+                    // Typing gives this one the keyboard first.
+                    Some(r) => match self.holding(r)? {
+                        Some((snap, at)) => (snap, Some(at)),
+                        None => return Ok(None),
+                    },
+                    None => match self.in_front()? {
+                        Some(snap) => (snap, None),
+                        None => return Ok(None),
+                    },
+                };
+                let (before, after) = text.split_once('\t').unwrap_or((text, ""));
+                if confirm::text_presses(after) {
+                    let reached = snap.elements.iter().filter(|e| tab_reaches(e));
+                    if let Some(risky) = Pressing::first(&snap.window, reached) {
+                        return Err(Error::refused(risky.not_pressed(AFTER_A_TAB)));
+                    }
+                    unless_cut(None, snap.truncated)?;
+                }
+                if !confirm::text_presses(before) {
+                    return Ok(None);
+                }
+                match at {
+                    Some(at) => Ok(Pressing::first(
+                        &snap.window,
+                        pressed_at(&snap.elements, at),
+                    )),
+                    None => by_keyboard(&snap),
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// A window with every element of it, read now. `None` when it is gone.
+    fn read_whole(&self, window: &WindowSel) -> Result<Option<Snapshot>> {
+        let opts = SeeOptions {
+            scope: Scope::All,
+            max: usize::MAX,
+            offscreen: true,
+        };
+        match self.inner.see(window, &opts) {
+            Ok(snap) => Ok(Some(snap)),
+            Err(e) if e.code == ErrorCode::NotFound => Ok(None),
+            Err(e) => Err(unread(&e)),
+        }
+    }
+
+    /// The window that has the keyboard, read now.
+    fn in_front(&self) -> Result<Option<Snapshot>> {
+        if let Some(front) = self.inner.front() {
+            let snap = self.read_whole(&WindowSel::Id(front))?;
+            if snap.is_some() {
+                return Ok(snap);
+            }
+        }
+        self.read_whole(&WindowSel::Focused)
+    }
+
+    /// The window that holds the element of this ref, read now, and where in it
+    /// the element is. `None` for a part of a picture: that is a text or an
+    /// image, never a button.
+    fn holding(&self, r: &str) -> Result<Option<(Snapshot, usize)>> {
+        if r.starts_with('p') {
+            return Ok(None);
+        }
+        let known = locked(&self.seen).refs.get(r).copied();
+        let windows = match known {
+            Some(window) => vec![window],
+            // Handed out in a way that is not noted here.
+            None => self.list()?.iter().map(|w| w.id).collect(),
+        };
+        for window in windows {
+            let snap = match self.read_whole(&WindowSel::Id(window)) {
+                Ok(Some(snap)) => snap,
+                Ok(None) if known.is_some() => {
+                    return Err(Error::stale(format!("{r} is gone: its window closed")))
+                }
+                Err(e) if known.is_some() => return Err(e),
+                _ => continue,
+            };
+            if let Some(at) = snap.elements.iter().position(|e| e.r == *r) {
+                return Ok(Some((snap, at)));
+            }
+        }
+        Err(match known {
+            Some(_) => Error::stale(format!("{r} is gone: its element is no longer on screen")),
+            None => Error::not_found(format!("{r} is not known; refs come from see and find")),
+        })
+    }
+
+    /// The window that a click on this target goes to, read now, and the
+    /// elements that the click hits. For a ref its own element is the first,
+    /// and then come those inside it that are in its middle, as real input goes
+    /// there. `None` where there is nothing to look at.
+    fn hit(&self, target: &Target) -> Result<Option<(Snapshot, Vec<usize>)>> {
+        let (x, y) = match target {
+            Target::Ref(r) => {
+                return Ok(self.holding(r)?.map(|(snap, at)| {
+                    let hit = std::iter::once(at)
+                        .chain(in_the_middle(&snap.elements, at))
+                        .collect();
+                    (snap, hit)
+                }))
+            }
+            Target::Point { x, y } => (*x, *y),
+        };
+        for window in self.windows_there(x, y)? {
+            let Some(snap) = self.read_whole(&WindowSel::Id(window))? else {
+                continue;
+            };
+            let hit: Vec<usize> = (0..snap.elements.len())
+                .filter(|at| !snap.elements[*at].offscreen)
+                .filter(|at| snap.elements[*at].rect.contains(x, y))
+                .collect();
+            if !hit.is_empty() {
+                return Ok(Some((snap, hit)));
+            }
+            // It can be in the part that was not read.
+            unless_cut(None, snap.truncated)?;
+        }
+        Ok(None)
+    }
+
+    /// The window that a click at this point goes to, and behind it the one
+    /// that it belongs to. On Windows an open menu is a window of its own that
+    /// is in no list, and it can be read as one.
+    fn windows_there(&self, x: i32, y: i32) -> Result<Vec<u64>> {
+        #[cfg(all(windows, feature = "engine"))]
+        if self.system_points {
+            let (window, owner) = deskhawk_win::limited_window_at(x, y);
+            let mut there = vec![window, owner];
+            there.retain(|id| *id != 0);
+            there.dedup();
+            return Ok(there);
+        }
+        match self.inner.window_at_point(x, y) {
+            Ok(window) => Ok(window.into_iter().collect()),
+            Err(e) => Err(unread(&e)),
         }
     }
 
@@ -2192,6 +2528,164 @@ impl Limited {
     }
 }
 
+/// The elements around the one at this place, from the inside out. The elements
+/// are in the order of the tree, so those around one come before it and are
+/// less deep.
+fn around(elements: &[Element], at: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut depth = elements[at].depth;
+    (0..at).rev().filter(move |i| {
+        let around = elements[*i].depth < depth;
+        if around {
+            depth = elements[*i].depth;
+        }
+        around
+    })
+}
+
+/// The elements inside the one at this place that are in the middle of it. One
+/// that is out of sight is scrolled into view before it is clicked, and those
+/// inside it come with it.
+fn in_the_middle(elements: &[Element], at: usize) -> impl Iterator<Item = usize> + '_ {
+    let outer = &elements[at];
+    let (x, y) = outer.rect.center();
+    (at + 1..elements.len())
+        .take_while(move |i| elements[*i].depth > outer.depth)
+        .filter(move |i| outer.offscreen || !elements[*i].offscreen)
+        .filter(move |i| elements[*i].rect.contains(x, y))
+}
+
+/// The control that a press on this element presses. A text or a picture inside
+/// a button passes the press on to it.
+fn pressed_at(elements: &[Element], at: usize) -> Option<&Element> {
+    std::iter::once(at)
+        .chain(around(elements, at))
+        .map(|i| &elements[i])
+        .find(|e| can_be_pressed(&e.role))
+}
+
+/// Every control that one of these elements is, or is in.
+fn controls_of(elements: &[Element], hit: &[usize]) -> BTreeSet<usize> {
+    hit.iter()
+        .flat_map(|at| std::iter::once(*at).chain(around(elements, *at)))
+        .filter(|at| can_be_pressed(&elements[*at].role))
+        .collect()
+}
+
+/// Those of these controls that a click there could press. One around another
+/// of them is left out, as the inner one gets the click. Of two that lie over
+/// each other nothing says which is on top, so both count.
+fn innermost<'a>(elements: &'a [Element], controls: &BTreeSet<usize>) -> Vec<&'a Element> {
+    let outer: BTreeSet<usize> = controls
+        .iter()
+        .flat_map(|at| around(elements, *at))
+        .collect();
+    controls
+        .difference(&outer)
+        .map(|at| &elements[*at])
+        .collect()
+}
+
+/// The elements that have the keyboard: most often one, in some apps also those
+/// around it.
+fn with_keyboard(elements: &[Element]) -> impl Iterator<Item = &Element> {
+    elements.iter().filter(|e| e.focused)
+}
+
+/// The risky control of this window that Enter or Space presses now.
+fn by_keyboard(snap: &Snapshot) -> Result<Option<Pressing>> {
+    // Nothing inside one of these can have the keyboard besides it. Around
+    // others the one that has it can be in the part that was not read.
+    let is_it = |e: &Element| {
+        can_be_pressed(&e.role)
+            || [
+                "edit",
+                "combobox",
+                "checkbox",
+                "radiobutton",
+                "slider",
+                "spinner",
+            ]
+            .contains(&e.role.as_str())
+    };
+    let cut = snap.truncated && !with_keyboard(&snap.elements).any(is_it);
+    let risky = Pressing::first(&snap.window, with_keyboard(&snap.elements));
+    unless_cut(risky, cut)
+}
+
+/// What was found in a window, unless that is nothing and the window was read
+/// only in part: engines stop a read at a number of elements. A risky control
+/// can be in the rest.
+fn unless_cut(risky: Option<Pressing>, cut: bool) -> Result<Option<Pressing>> {
+    if risky.is_none() && cut {
+        return Err(Error::refused(CUT));
+    }
+    Ok(risky)
+}
+
+/// Can a Tab get to this control? Some apps tell of the items of their closed
+/// menus too, and it gets to none of those.
+fn tab_reaches(e: &Element) -> bool {
+    e.role != "menuitem" || !(e.offscreen || e.rect.is_empty())
+}
+
+/// The error for a press on something that could not be read.
+fn unread(e: &Error) -> Error {
+    Error::new(
+        e.code,
+        format!(
+            "not pressed: what it would press could not be read ({}), and the person at the PC wants to be asked before a risky press",
+            e.message
+        ),
+    )
+}
+
+/// The bounds of a step while the person wants to be asked before a risky
+/// press: the app limit, and for an item of a menu the Yes.
+struct Pass<'a> {
+    limited: &'a Limited,
+    /// What the person said Yes to.
+    agreed: Option<&'a Pressing>,
+    /// The item that needs a Yes, once the engine has come to one.
+    asks: Mutex<Option<Pressing>>,
+}
+
+impl Bounds for Pass<'_> {
+    fn points(&self, points: &[(i32, i32)]) -> Result<()> {
+        self.limited.points(points)
+    }
+
+    fn keyboard(&self) -> Result<()> {
+        self.limited.keyboard()
+    }
+
+    fn step(&self, step: &Step) -> Result<()> {
+        self.limited.step(step)
+    }
+
+    fn program(&self, app: &str) -> Result<()> {
+        self.limited.program(app)
+    }
+
+    fn window(&self, id: u64) -> Result<()> {
+        self.limited.window(id)
+    }
+
+    fn item(&self, window: u64, item: &Element) -> Result<()> {
+        let list = self.limited.list()?;
+        let Some(window) = list.iter().find(|w| w.id == window) else {
+            return Err(Error::not_found("the window closed"));
+        };
+        // Whatever the engine calls it, in a menu a press is on an item.
+        match Pressing::of(window, None, "menuitem", &item.name) {
+            Some(risky) if self.agreed != Some(&risky) => {
+                *locked(&self.asks) = Some(risky);
+                Err(Error::refused(ASKS_FIRST))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Does `outer` hold all of `inner`?
 fn holds(outer: &deskhawk_core::Rect, inner: &deskhawk_core::Rect) -> bool {
     let end = |at: i32, len: i32| at as i64 + len as i64;
@@ -2271,6 +2765,17 @@ impl Bounds for Limited {
         } else {
             Err(allowed.error())
         }
+    }
+
+    /// The app limit has no say in what a window's own menu holds. The person
+    /// can have asked to be asked since the step began.
+    fn item(&self, _window: u64, _item: &Element) -> Result<()> {
+        if self.store.confirm.on() {
+            return Err(Error::refused(
+                "not pressed: the person at the PC wants to be asked before a risky press since a moment ago; send this step again",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -2448,6 +2953,18 @@ fn not_run(index: usize, step: &Step, code: ErrorCode, detail: String) -> StepRe
         error: Some(code),
         changes: Vec::new(),
         ms: 0.0,
+    }
+}
+
+/// The result of a step that something spoke against before it ran.
+fn not_started(step: &Step, e: Error) -> StepResult {
+    let effect = match e.code {
+        ErrorCode::NotFound | ErrorCode::StaleRef => Effect::Failed,
+        _ => Effect::Refused,
+    };
+    StepResult {
+        effect,
+        ..not_run(0, step, e.code, e.message)
     }
 }
 

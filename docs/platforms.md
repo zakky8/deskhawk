@@ -17,7 +17,7 @@ On every system the engine host refuses to run with raised rights: as administra
 
 To build it, you need Rust 1.95 or newer on every system.
 
-This page describes version 0.2.0. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack. Windows 10 has not been tested.
+This page describes version 0.2.1. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack. Windows 10 has not been tested.
 
 ## Windows
 
@@ -27,7 +27,7 @@ This page describes version 0.2.0. The [changelog](https://github.com/zakky8/des
 
 **Windows only:** the badge, pointer, outline and tray icon that show the person what an agent does ([presence](presence.md)). They have automatic tests with a stand-in for the screen, and were seen on the real screen in trial recordings. Known limits are in [status.md](status.md#presence). On macOS and Linux the engine host runs without them and `deskhawk status` says so.
 
-**Monitors, windows and menus:** `displays`, `look screen N`, `move`, `resize`, `maximize`, `minimize`, `restore` and `menu`. On 2026-12-23 they ran on a real Windows 11 desktop, on the project's own test window, in an earlier copy of this code ([what ran](status.md#monitors-windows-and-menus)). On 2026-12-24 their tests in `crates/win/tests/real_steps.rs` passed again on the code as it is now. No other program has been tried, and no menu but a classic menu bar. What to know:
+**Monitors, windows and menus:** `displays`, `look screen N`, `move`, `resize`, `maximize`, `minimize`, `restore` and `menu`. On 2026-12-23 they ran on a real Windows 11 desktop, on the project's own test window, in an earlier copy of this code ([what ran](status.md#monitors-windows-and-menus)). On 2026-12-24 their tests in `crates/win/tests/real_steps.rs` passed again on the code of version 0.2.0. No other program has been tried, and no menu but a classic menu bar. What to know:
 
 - A window is not resized, maximised or minimised when its app does not let a person do that either (no border to drag, no such box in the title bar). A window of a more privileged program is refused with `no_access`, and the window steps refuse a handle that `windows` does not list, such as the taskbar.
 - A program that hangs would move its window only when it wakes up. So the window is asked first whether it answers, and when it does not within a quarter of a second, nothing is asked of it. One that is busy and only takes what is sent to it directly passes as one that answers: the reply is `no_change` after 2 seconds then, or `unverified` for a `resize` to less width or height than the window has, and the program can still move its window later.
@@ -45,6 +45,7 @@ This page describes version 0.2.0. The [changelog](https://github.com/zakky8/des
 **Not implemented or not possible:**
 
 - A program with normal rights cannot read or drive the User Account Control prompt, the lock screen and sign-in screen, or windows of programs running as administrator. These are reported as `no_access`. See [safety.md](safety.md).
+- Right after a step opens a slow dialog, the next read of that app can answer `timeout`, because the app has not answered the read before it yet. Try again a moment later: it can work once the app has answered that read. This was seen once, on 2026-12-24, with the Save As dialog of Notepad on a hosted machine, where the next read worked. Version 0.1.6 has the same rule.
 - Without a text recogniser on the PC, picture items have no names.
 - The named pipe's refusal of other accounts and remote clients is set when the pipe is created; it was not tested from a second account or a second PC.
 

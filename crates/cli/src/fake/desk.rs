@@ -51,6 +51,12 @@ impl Desk {
         self.unlisted.is_some_and(|rect| rect.contains(x, y))
     }
 
+    #[cfg(test)]
+    pub(super) fn item(&mut self, r: &str) -> &mut Element {
+        let mut items = self.menu_bar.iter_mut();
+        items.find(|e| e.r == r).expect("an item of the menu bar")
+    }
+
     pub(super) fn displays(&self) -> Vec<Display> {
         place::number_displays(self.monitors.iter().copied())
     }
@@ -341,6 +347,10 @@ impl Menus for Bar<'_> {
         self.bounds.window(self.window.id)
     }
 
+    fn may_press(&self, item: &Element) -> Result<()> {
+        self.bounds.item(self.window.id, item)
+    }
+
     fn open(&self, item: &Element) -> Result<()> {
         self.desktop.lock().desk.open.insert(item.r.clone());
         Ok(())
@@ -348,6 +358,8 @@ impl Menus for Bar<'_> {
 
     fn press(&self, item: &Element) -> Result<bool> {
         let started = self.desktop.started;
+        #[cfg(test)]
+        self.desktop.did(&item.r);
         let mut inner = self.desktop.lock();
         inner.choose(started, self.window.id, &item.r);
         Ok(false)

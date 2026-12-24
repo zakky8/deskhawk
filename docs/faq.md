@@ -45,7 +45,11 @@ They cost the agent less context. A skill adds one short description to a sessio
 
 ## Is DeskHawk safe? Does it send my screen anywhere?
 
-The engine and the `deskhawk` command open no network connection and send no telemetry. `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it. Only a Yes from the person at the PC lifts a stop through DeskHawk. DeskHawk does not ask before a step that sends or deletes something. It is not a sandbox: an agent that can also run shell commands can do whatever your account can. See the [safety model](safety.md).
+The engine and the `deskhawk` command open no network connection and send no telemetry. `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it. Only a Yes from the person at the PC lifts a stop through DeskHawk. DeskHawk does not ask before a step that sends or deletes something, unless you turn that on (see the next question). It is not a sandbox: an agent that can also run shell commands can do whatever your account can. See the [safety model](safety.md).
+
+## Can it ask me before the agent sends or deletes something?
+
+Yes, when you run `deskhawk confirm on`. It is off by default. A press on a control whose name says that it sends, deletes, pays or publishes then waits for your Yes in a box. It goes by names, so it cannot catch everything: not Enter in the text field of a chat app, not a button without a name, not Enter on an item of an open menu. It can also ask when nothing is at stake. It has been tested with a pretend desktop only. The [safety page](safety.md#the-question-before-a-risky-press) has the whole list.
 
 ## Can I see what the agent does?
 
@@ -85,7 +89,7 @@ The command line does not care which model drives it. If your agent runs on a lo
 
 ## How fast is it?
 
-On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6; not measured again for 0.2.0). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
+On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6; not measured again for 0.2.0 or 0.2.1). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
 
 ## What does it cost?
 

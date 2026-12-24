@@ -707,6 +707,9 @@ mod tests {
         fn close_refusal(&self, _: &Element) -> Option<String> {
             unreachable!()
         }
+        fn may_press(&self, _: &Element) -> Result<()> {
+            unreachable!()
+        }
         fn look(&self) -> View {
             unreachable!()
         }

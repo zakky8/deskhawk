@@ -7,7 +7,7 @@ description: How DeskHawk is built in Rust. One contract crate, a backend per sy
 
 DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; each platform backend implements it; the engine host, the command line and the voice pilot are written against the contract only.
 
-This page describes version 0.2.0. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack.
+This page describes version 0.2.1. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack.
 
 ## The parts
 
@@ -25,7 +25,7 @@ This page describes version 0.2.0. The [changelog](https://github.com/zakky8/des
 | Overlay | `crates/overlay` | What the person sees while the pilot works: the tool's own pointer, a status pill and an input bar. While an agent works: a badge, the pointer, outlines, key caps and a tray icon. Windows only |
 | Test windows | `crates/fixture` | A window of standard controls and a painted window with no controls, used by tests and the bench |
 
-The rules of the steps that place a window or use its menu bar are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
+The rules of the steps that place a window or use its menu bar are in `crates/core` too (`place.rs`, `menu.rs`, and `closing.rs` for the items that close a window): where a window may go, what `menu` may press, and what a result may claim. A backend only asks its system. `risk.rs` and `risk_words.rs` tell from a name whether a press sends, deletes, pays or publishes something; the engine host asks the person first when `deskhawk confirm` is on (new in 0.2.1). The parts of the Linux backend that these steps use have run on a virtual X11 display; see [platforms.md](platforms.md#linux).
 
 The skill file is `skills/deskhawk/SKILL.md`. It is built into the program and printed or installed by `deskhawk skill`.
 

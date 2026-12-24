@@ -39,13 +39,24 @@ The step `paste`, the commands `deskhawk clipboard` and `deskhawk apps`, and `op
 
 **Tests.** Almost everything about them is tested with stand-ins only: a pretend clipboard, a stand-in for the question box, the fake desktop, and pretend desktops for the macOS and Linux backends. For Windows, tests with stand-ins check that a stop, the person's input and the app limit are looked at last, right before a paste or an `open`.
 
-**Run on Windows 11.** On 2026-12-23, in an earlier copy of this code, `paste` put text into a field of the project's own test window over the real clipboard, with and without naming the field, and reported no trouble with giving the old content back. That content was not compared. In two earlier runs the paste was refused, because the clipboard held something that DeskHawk does not move. The list of `deskhawk apps` was read on one PC and had 170 programs. In this code `paste` has run as unit tests only.
+**Run on Windows 11.** On 2026-12-23, in an earlier copy of this code, `paste` put text into a field of the project's own test window over the real clipboard, with and without naming the field, and reported no trouble with giving the old content back. That content was not compared. In two earlier runs the paste was refused, because the clipboard held something that DeskHawk does not move. The list of `deskhawk apps` was read on one PC and had 170 programs. Since then `paste` has run as unit tests only.
 
 **Not run yet.** The clipboard has never been read for real by `deskhawk clipboard`. No program has been opened by its display name. None of it has run on macOS or Linux. What each system lacks is in [platforms.md](platforms.md).
 
 ## The question box
 
 The box that asks for a wider app limit, for `resume` and for the clipboard was rebuilt for 0.2.0: a Yes needs a pause of one second, and the same question does not come back at once ([the rules](safety.md#the-question-box)). On Windows the rules and the box itself, kept hidden, have automatic tests. No person has seen the new box on a real screen. The Windows desktop job on GitHub is written to show it on a hosted desktop and to try an early click, letters, No, Yes with the keyboard and a click on Yes ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml)). That job has no step for `paste`, `clipboard` or `menu`. On macOS and Linux the rule that asks twice is tested, and the boxes themselves have not been run. The CI runs named on this page answered the plain box of the code before.
+
+## The question before a risky press
+
+`deskhawk confirm on` and what it does are new in 0.2.1 ([the rules, and what it misses](safety.md#the-question-before-a-risky-press)). It is off by default.
+
+- **Unit tests** of the names, of the steps that are looked at, of the setting and of the replies passed on one Windows 11 PC on 2026-12-24. The first version of them passed on Linux, before this part was joined with the code of version 0.2.0. They have not run there since.
+- **The pretend desktop.** All presses in these tests go to the built-in fake desktop, with a stand-in for the box. One more test runs the command itself against an engine host with that desktop.
+- **A hosted Windows desktop.** The Windows desktop job on GitHub has a new part: with a test button called `Delete` it shows the real box and answers No, then Yes, then turns the question off. It has not run yet.
+- **Not run:** the box, or a press in a real program, on a real desktop of any system. No person has tried it on a real screen.
+
+The five fixes of the MCP server are under [MCP](#mcp). The mark on a macOS window that is nested very deep has not run on a Mac.
 
 ## Monitors, windows and menus
 
@@ -78,7 +89,7 @@ Not tried: a person at a real PC, a real monitor, the window managers of GNOME a
 - An app that calls itself by a name with capitals could be put in a limit, and its window was then listed and read.
 - In a program made with GTK 4 every control used to have the place of its window's corner. In one test window 18 of 20 clicks on a ref missed because of that, and 12 of these pressed another control. Now each click on a ref reached its control or was refused, with GTK 4.4.0, 4.6.9, 4.8.1, 4.10.4 and 4.12.3. In 4.14.5, 4.16.3, 4.18.5, 4.20.1, 4.22.4 and 4.24.1 the program itself tells wrong places, and every click on a ref was refused. The controls' own actions, the keyboard and clicks at a point worked there, tried with 4.22.4.
 
-**Windows 11.** On 2026-12-23 all of it ran on a real desktop, on the project's own test window. That was an earlier copy of this code. On 2026-12-24 the `#[ignore]` tests of `crates/win/tests/real_steps.rs`, without the paste test, passed again on the code as it is now.
+**Windows 11.** On 2026-12-23 all of it ran on a real desktop, on the project's own test window. That was an earlier copy of this code. On 2026-12-24 the `#[ignore]` tests of `crates/win/tests/real_steps.rs`, without the paste test, passed again on the code of version 0.2.0.
 
 - `move`, `resize`, `maximize`, `minimize` and `restore` did what was asked, and the system's own answers agreed. A move that would hide the title bar was refused with the nearest place that is allowed.
 - `displays` and `look screen N` agreed with the system.
@@ -141,6 +152,8 @@ The `see` times are medians for calls in quick succession, most of them answered
 
 `deskhawk mcp` has eleven tools. On 2026-12-24 its automatic tests passed on Windows 11, all against a built-in fake desktop: 22 that talk to the program over standard input and output, 3 that connect it to a running engine host, and unit tests of the stop, the app limit, the question box, the 32-step limit and the caller's name. It answers the protocol revisions 2025-06-18, 2025-11-25 and 2026-07-28. No real MCP app has used it yet, and the settings in [the MCP page](mcp.md) come from each app's documentation.
 
+On 2026-12-23 the official MCP client for Python (the package `mcp`, version 2.4.1) was run against a debug build from source on Ubuntu 24.04, with the same fake desktop. It called every tool with right and with wrong input, over the revisions 2025-11-25 and 2026-07-28, with the server by itself and in front of an engine host. All 200 checks of [the script](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py) passed, after five faults that it found were fixed. Automated tests of those fixes passed on Windows 11 on 2026-12-24. The script ran on the fixes before they were joined with the code of version 0.2.0, and not since. It is not part of CI, and the official client has not been run on Windows, on macOS or against a real desktop. What was checked is listed on [the MCP page](mcp.md#has-it-been-checked-with-an-official-mcp-client).
+
 ## Safety checks
 
 Each safety control and what has tested it. The full safety model and its table of checks are in [safety.md](safety.md).
@@ -152,7 +165,7 @@ Each safety control and what has tested it. The full safety model and its table 
 - The engine host refuses to run when it was elevated through User Account Control (Windows) or runs as root (macOS, Linux), and exits with code 3. Where User Account Control is turned off, an administrator's programs have full rights and the host does not refuse. This refusal has not been tried with a real elevated process.
 - `open` refuses network and device paths, most URL schemes and script files of a fixed list of extensions. On Windows the engine host works from the system folder, so `open` takes nothing from the folder that a command was run in.
 - `move`, `resize`, `maximize`, `minimize`, `restore` and `menu` are refused whenever real input is. A moved or resized window keeps part of its title bar on a monitor, and `menu` does not press an item that is known to close the window. See [monitors, windows and menus](#monitors-windows-and-menus).
-- DeskHawk does not ask before a step that sends, deletes or buys something. The skill tells the agent to ask the person first.
+- DeskHawk does not ask before a step that sends, deletes or buys something, unless the person has run `deskhawk confirm on`. That is off by default. It then asks before a press on a control whose name says that it sends, deletes, pays or publishes, and misses what no such name tells of, such as Enter in a chat field or a button without a name. What has run is under [the question before a risky press](#the-question-before-a-risky-press). The skill tells the agent to ask the person first.
 - Every step is written to a local audit log.
 - `paste` puts the old clipboard content back however it ends, unless the engine host itself is ended by force, and is refused when that content could not be put back whole. When another program keeps the clipboard busy, putting it back is tried for up to ten seconds on Windows; if that fails the reply says so and the content is lost. `deskhawk clipboard` prints the text on the clipboard only after a Yes from the person at the PC, for one reading. What has run is under [paste, the clipboard and installed programs](#paste-the-clipboard-and-installed-programs). See [safety.md](safety.md#the-clipboard).
 - Screen text is marked as untrusted data in every reply. That lowers the risk of text on screen steering an agent; it does not remove it.

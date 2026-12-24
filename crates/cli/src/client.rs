@@ -367,8 +367,8 @@ pub fn proxy(fake: bool) -> Result<i32, Fail> {
             loop {
                 match read_line(&mut stdin, &mut line, MAX_LINE) {
                     Ok(Line::End) | Err(_) => break,
-                    Ok(Line::TooLong) => {
-                        let _ = put_line(line_too_long().to_string().as_bytes());
+                    Ok(Line::TooLong(id)) => {
+                        let _ = put_line(line_too_long(&id).to_string().as_bytes());
                     }
                     Ok(Line::Ready) => match passage(&line) {
                         Passage::Forward => {

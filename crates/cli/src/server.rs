@@ -34,6 +34,7 @@ use std::time::Instant;
 use deskhawk_core::Desktop;
 use serde_json::{json, Value};
 
+use crate::confirm::for_caller;
 use crate::format::plain;
 use crate::presence::acting_as;
 #[cfg(feature = "mcp")]
@@ -65,8 +66,10 @@ const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 /// `deskhawk/shutdown` was refused: the host stays up.
 const SHUTDOWN_REFUSED: i64 = -32000;
-/// The request was not taken, or not run; it can be sent again.
-const NOT_RUN: i64 = -32010;
+/// The request was not taken, or not run; it can be sent again. A code of
+/// DeskHawk's own, so it lies outside the range that JSON-RPC and MCP
+/// reserve (-32768 to -32000).
+const NOT_RUN: i64 = -31010;
 /// `UnsupportedProtocolVersion` of the 2026-07-28 revision.
 #[cfg(feature = "mcp")]
 const UNSUPPORTED_VERSION: i64 = -32022;
@@ -106,12 +109,19 @@ fn result(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
+/// An error reply. `id` is null when it could not be read, and the reply then
+/// has none: JSON-RPC itself writes null there, but the schemas of MCP allow
+/// only a string or an integer.
 fn error(id: &Value, code: i64, message: impl Into<String>, data: Option<Value>) -> Value {
     let mut e = json!({ "code": code, "message": message.into() });
     if let Some(d) = data {
         e["data"] = d;
     }
-    json!({ "jsonrpc": "2.0", "id": id, "error": e })
+    let mut reply = json!({ "jsonrpc": "2.0", "error": e });
+    if !id.is_null() {
+        reply["id"] = id.clone();
+    }
+    reply
 }
 
 /// The reply to a request for a method this side does not serve.
@@ -152,10 +162,29 @@ pub enum Incoming {
     Ignore,
 }
 
+/// Can this be the id of a request? MCP takes a string or an integer. A
+/// number that had more digits than were kept when it was read is none: the
+/// answer has to carry the same id.
+fn is_id(id: &Value) -> bool {
+    const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+    match id {
+        Value::String(_) => true,
+        Value::Number(n) => {
+            n.is_i64()
+                || n.is_u64()
+                || n.as_f64()
+                    .is_some_and(|f| f.fract() == 0.0 && f.abs() < EXACT)
+        }
+        _ => false,
+    }
+}
+
 pub fn classify(line: &[u8]) -> Incoming {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        let mut finder = IdFinder::default();
+        finder.feed(line);
         return Incoming::Invalid(error(
-            &Value::Null,
+            &finder.id(),
             PARSE_ERROR,
             "Parse error: the line is not valid JSON",
             None,
@@ -170,7 +199,7 @@ pub fn classify(line: &[u8]) -> Incoming {
         ));
     };
     let id = msg.remove("id");
-    let usable_id = matches!(id, Some(Value::String(_)) | Some(Value::Number(_)));
+    let usable_id = id.as_ref().is_some_and(is_id);
     let reply_id = if usable_id {
         id.clone().unwrap_or(Value::Null)
     } else {
@@ -222,16 +251,100 @@ pub fn classify(line: &[u8]) -> Incoming {
         Some(_) => Incoming::Invalid(error(
             &Value::Null,
             INVALID_REQUEST,
-            "Invalid Request: \"id\" must be a string or a number",
+            "Invalid Request: \"id\" must be a string or an integer",
             None,
         )),
+    }
+}
+
+/// Finds the id of a message that is too long to keep or cannot be read, as
+/// its bytes go by, so that its sender gets an answer it can tell apart.
+/// Only a member of the outermost object counts: what a tool is given can
+/// have an `id` of its own.
+#[derive(Default)]
+struct IdFinder {
+    /// How many objects and lists are open.
+    depth: usize,
+    in_string: bool,
+    escaped: bool,
+    /// How many outermost values have begun.
+    values: usize,
+    /// The start of the outermost member that is being read.
+    member: Vec<u8>,
+    id: Value,
+}
+
+impl IdFinder {
+    /// The longest member that is looked at.
+    const LONGEST: usize = 1024;
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.in_string {
+                match b {
+                    _ if self.escaped => self.escaped = false,
+                    b'\\' => self.escaped = true,
+                    b'"' => self.in_string = false,
+                    _ => {}
+                }
+            } else {
+                match b {
+                    b'"' => self.in_string = true,
+                    b'{' | b'[' => {
+                        self.depth += 1;
+                        if self.depth == 1 {
+                            self.values += 1;
+                            self.member.clear();
+                            continue;
+                        }
+                    }
+                    b'}' | b']' if self.depth == 1 => {
+                        self.depth = 0;
+                        self.member_read();
+                        continue;
+                    }
+                    b'}' | b']' => self.depth = self.depth.saturating_sub(1),
+                    b',' if self.depth == 1 => {
+                        self.member_read();
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if self.member.len() <= Self::LONGEST {
+                self.member.push(b);
+            }
+        }
+    }
+
+    fn member_read(&mut self) {
+        if self.member.len() <= Self::LONGEST {
+            let object = [b"{", self.member.as_slice(), b"}"].concat();
+            if let Ok(mut read) = serde_json::from_slice::<Value>(&object) {
+                if let Some(id) = read.get_mut("id").filter(|id| is_id(id)) {
+                    self.id = id.take();
+                }
+            }
+        }
+        self.member.clear();
+    }
+
+    /// The id, or null when there is none that can be used or the bytes were
+    /// not one whole message.
+    fn id(self) -> Value {
+        if self.depth == 0 && self.values == 1 {
+            self.id
+        } else {
+            Value::Null
+        }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Line {
     Ready,
-    TooLong,
+    /// With the id of the message, or null.
+    TooLong(Value),
     End,
 }
 
@@ -243,7 +356,7 @@ pub(crate) fn read_line<R: BufRead>(
     max: usize,
 ) -> std::io::Result<Line> {
     line.clear();
-    let mut too_long = false;
+    let mut too_long: Option<IdFinder> = None;
     let mut any = false;
     loop {
         let buf = match input.fill_buf() {
@@ -253,9 +366,9 @@ pub(crate) fn read_line<R: BufRead>(
         };
         if buf.is_empty() {
             return Ok(match (too_long, any) {
-                (true, _) => Line::TooLong,
-                (false, true) => Line::Ready,
-                (false, false) => Line::End,
+                (Some(finder), _) => Line::TooLong(finder.id()),
+                (None, true) => Line::Ready,
+                (None, false) => Line::End,
             });
         }
         any = true;
@@ -263,18 +376,23 @@ pub(crate) fn read_line<R: BufRead>(
             Some(at) => (&buf[..at], true),
             None => (buf, false),
         };
-        if !too_long {
-            if line.len() + chunk.len() > max {
-                too_long = true;
-                line.clear();
-            } else {
-                line.extend_from_slice(chunk);
-            }
+        if let Some(finder) = &mut too_long {
+            finder.feed(chunk);
+        } else if line.len() + chunk.len() > max {
+            let finder = too_long.insert(IdFinder::default());
+            finder.feed(line);
+            finder.feed(chunk);
+            line.clear();
+        } else {
+            line.extend_from_slice(chunk);
         }
         let used = chunk.len() + usize::from(done);
         input.consume(used);
         if done {
-            return Ok(if too_long { Line::TooLong } else { Line::Ready });
+            return Ok(match too_long {
+                Some(finder) => Line::TooLong(finder.id()),
+                None => Line::Ready,
+            });
         }
     }
 }
@@ -372,7 +490,7 @@ fn does_something(method: &str, params: &Value) -> bool {
     let field = |name: &str| params.get(name).and_then(Value::as_str);
     match method {
         "tools/call" => matches!(field("name"), Some("act" | "limit" | "clipboard")),
-        "deskhawk/limit" | "deskhawk/clipboard" => true,
+        "deskhawk/limit" | "deskhawk/clipboard" | "deskhawk/confirm" => true,
         m if m == crate::remote::METHOD => field("op") == Some("act"),
         _ => false,
     }
@@ -497,6 +615,12 @@ pub trait HostLink: Send + Sync {
     fn limit(&self, _params: &Value, _caller: Caller<'_>) -> Value {
         crate::limit::not_kept()
     }
+    /// `deskhawk/confirm`: tell whether the person is asked before a risky
+    /// press, or turn that on or off. The host asks the person itself before
+    /// it goes off. `caller` is as for [`HostLink::limit`].
+    fn confirm(&self, _params: &Value, _caller: Caller<'_>) -> Value {
+        crate::confirm::not_kept()
+    }
     /// `deskhawk/apps`: the installed programs inside the app limit, shaped
     /// like a tool result.
     fn apps(&self, _params: &Value) -> Value {
@@ -539,6 +663,7 @@ pub struct Core {
     structured: bool,
     /// Asked about the request in progress: see [`Caller`].
     gone: Gone,
+    /// The same for a request that has begun to act, and for the log.
     left: Gone,
 }
 
@@ -618,6 +743,15 @@ impl Core {
                 let answer = acting_as(&self.client, || host.limit(params, caller));
                 Some(result(id, answer))
             }
+            "deskhawk/confirm" => {
+                let (gone, left) = (self.gone.clone(), self.left.clone());
+                let caller = Caller {
+                    gone: &*gone,
+                    left: &*left,
+                };
+                let answer = acting_as(&self.client, || host.confirm(params, caller));
+                Some(result(id, answer))
+            }
             "deskhawk/apps" => Some(result(id, host.apps(params))),
             "deskhawk/clipboard" => {
                 let gone = self.gone.clone();
@@ -669,6 +803,14 @@ impl Core {
             ));
         };
         let arguments = params.get("arguments").unwrap_or(&Value::Null);
+        if !arguments.is_null() && !arguments.is_object() {
+            return Err(error(
+                id,
+                INVALID_PARAMS,
+                "Invalid params: \"arguments\" must be an object",
+                None,
+            ));
+        }
         // Which changes the reply lists; without the field, every change.
         let view = match params.get("changes") {
             None | Some(Value::Null) => Ok(ChangeView::All),
@@ -695,7 +837,8 @@ impl Core {
         session.set_from_mcp(!self.said_hello);
         #[cfg(feature = "mcp")]
         session.set_gone(self.gone.clone(), self.left.clone());
-        let reply = acting_as(&caller, || session.call(name, arguments, &view, stop));
+        let call = || session.call(name, arguments, &view, stop);
+        let reply = acting_as(&caller, || for_caller(&self.left, call));
         match reply {
             Some(mut reply) => {
                 if name == "status" || name == "stop" {
@@ -742,7 +885,9 @@ impl Core {
                 json!({ "err": deskhawk_core::Error::invalid(why) }),
             ));
         }
-        let answer = acting_as(&self.client, || self.session.desktop_door(params, stop));
+        let session = &mut self.session;
+        let call = || session.desktop_door(params, stop);
+        let answer = acting_as(&self.client, || for_caller(&self.left, call));
         Some(result(id, answer))
     }
 
@@ -1054,9 +1199,9 @@ impl Shared {
 }
 
 /// The answer to a line longer than [`MAX_LINE`].
-pub(crate) fn line_too_long() -> Value {
+pub(crate) fn line_too_long(id: &Value) -> Value {
     error(
-        &Value::Null,
+        id,
         PARSE_ERROR,
         "Parse error: the line is longer than 4 MiB",
         None,
@@ -1133,7 +1278,7 @@ fn read_loop<R: BufRead>(
     loop {
         match read_line(&mut input, &mut line, MAX_LINE) {
             Ok(Line::End) | Err(_) => break,
-            Ok(Line::TooLong) => shared.send(&line_too_long()),
+            Ok(Line::TooLong(id)) => shared.send(&line_too_long(&id)),
             Ok(Line::Ready) => {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
@@ -1441,7 +1586,7 @@ mod tests {
     // -------------------------------------------------------------- lines
 
     #[test]
-    fn a_broken_line_is_a_parse_error_with_a_null_id() {
+    fn a_broken_line_is_a_parse_error_without_an_id() {
         for line in [
             "{not json",
             "",
@@ -1451,7 +1596,9 @@ mod tests {
             match classify(line.as_bytes()) {
                 Incoming::Invalid(v) => {
                     assert_eq!(v["error"]["code"], PARSE_ERROR, "{line}");
-                    assert_eq!(v["id"], Value::Null);
+                    // Left out, not null: the schemas of MCP allow a string
+                    // or an integer, or no id at all.
+                    assert!(v.get("id").is_none(), "{v}");
                     assert_eq!(v["jsonrpc"], "2.0");
                 }
                 other => panic!("{line}: {other:?}"),
@@ -1472,8 +1619,8 @@ mod tests {
         // A batch, a bare value.
         assert_eq!(invalid("[]")["error"]["code"], INVALID_REQUEST);
         assert_eq!(
-            invalid("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]")["id"],
-            Value::Null
+            invalid("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]").get("id"),
+            None
         );
         assert_eq!(invalid("7")["error"]["code"], INVALID_REQUEST);
         // Wrong or missing version, with the id echoed when it is usable.
@@ -1496,7 +1643,14 @@ mod tests {
         for id in ["null", "{}", "true", "[1]"] {
             let v = invalid(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#));
             assert_eq!(v["error"]["code"], INVALID_REQUEST, "{id}");
-            assert_eq!(v["id"], Value::Null);
+            assert_eq!(v.get("id"), None);
+        }
+        // A fraction, and an integer with more digits than a number keeps
+        // when it is read: the answer could not carry the same id.
+        for id in ["1.5", "123456789012345678901234567890", "-1e300"] {
+            let v = invalid(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#));
+            assert_eq!(v["error"]["code"], INVALID_REQUEST, "{id}");
+            assert_eq!(v.get("id"), None, "{id}");
         }
         // Params that are not an object.
         let v = invalid(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":[1]}"#);
@@ -1504,6 +1658,58 @@ mod tests {
             (v["error"]["code"].as_i64(), v["id"].as_i64()),
             (Some(INVALID_PARAMS), Some(4))
         );
+    }
+
+    #[test]
+    fn an_unreadable_request_is_answered_under_its_own_id() {
+        // Half of an emoji, as JavaScript writes it: the grammar of JSON
+        // allows it, and no string can hold it. Then a value that is none.
+        for (line, id) in [
+            (
+                r#"{"method":"tools/call","params":{"name":"find","arguments":{"query":"a\ud83d","id":3}},"jsonrpc":"2.0","id":8}"#,
+                json!(8),
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":"a}\",{","method":oops}"#,
+                json!("a}\",{"),
+            ),
+        ] {
+            match classify(line.as_bytes()) {
+                Incoming::Invalid(v) => {
+                    assert_eq!(v["error"]["code"], PARSE_ERROR, "{line}");
+                    assert_eq!(v["id"], id, "{line}");
+                }
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+        // No id of the message itself, or not one that can be told: an id
+        // inside the arguments, a fraction, half a line, two messages.
+        for line in [
+            r#"{"jsonrpc":"2.0","method":"m","params":{"id":3,"x":oops}}"#,
+            r#"{"jsonrpc":"2.0","id":1.5,"method":oops}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"m","params":{"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"m"}{"jsonrpc":"2.0","id":6,"method":"m"}"#,
+            r#"[{"jsonrpc":"2.0","id":7,"method":oops}]"#,
+        ] {
+            match classify(line.as_bytes()) {
+                Incoming::Invalid(v) => {
+                    assert_eq!(v["error"]["code"], PARSE_ERROR, "{line}");
+                    assert_eq!(v.get("id"), None, "{line}");
+                }
+                other => panic!("{line}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_number_is_an_id_and_comes_back_as_it_was() {
+        for id in ["0", "-7", "18446744073709551615", "5.0"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+            match classify(line.as_bytes()) {
+                Incoming::Request { id: read, .. } => assert_eq!(read.to_string(), id),
+                other => panic!("{line}: {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1517,9 +1723,9 @@ mod tests {
             }
         );
         assert_eq!(
-            classify(br#"{"jsonrpc":"2.0","id":1.5,"method":"m","params":{"a":1}}"#),
+            classify(br#"{"jsonrpc":"2.0","id":15,"method":"m","params":{"a":1}}"#),
             Incoming::Request {
-                id: json!(1.5),
+                id: json!(15),
                 method: "m".into(),
                 params: json!({"a": 1})
             }
@@ -1550,15 +1756,20 @@ mod tests {
         loop {
             match read_line(&mut input, &mut line, 6).unwrap() {
                 Line::End => break,
-                Line::TooLong => seen.push("<too long>".to_string()),
+                Line::TooLong(id) => seen.push(format!("<too long, id {id}>")),
                 Line::Ready => seen.push(String::from_utf8_lossy(&line).into_owned()),
             }
         }
-        assert_eq!(seen, ["one\r", "", "<too long>", "three", "last"]);
+        assert_eq!(seen, ["one\r", "", "<too long, id null>", "three", "last"]);
         // A long line split over many small reads is still one dropped line.
-        let mut input =
-            std::io::BufReader::with_capacity(4, Cursor::new(b"aaaaaaaaaaaaaaaa\nok\n".to_vec()));
-        assert_eq!(read_line(&mut input, &mut line, 6).unwrap(), Line::TooLong);
+        let mut input = std::io::BufReader::with_capacity(
+            4,
+            Cursor::new(b"{\"a\":{\"id\":1},\"id\":25}\nok\n".to_vec()),
+        );
+        assert_eq!(
+            read_line(&mut input, &mut line, 6).unwrap(),
+            Line::TooLong(json!(25))
+        );
         assert_eq!(read_line(&mut input, &mut line, 6).unwrap(), Line::Ready);
         assert_eq!(line, b"ok");
         assert_eq!(read_line(&mut input, &mut line, 6).unwrap(), Line::End);
@@ -1801,24 +2012,33 @@ mod tests {
             reply(&mut c, "tools/list", json!({ "cursor": "abc" }))["error"]["code"],
             INVALID_PARAMS
         );
-        // A malformed argument is a tool result, never a protocol error.
-        for arguments in [
-            json!({ "steps": [{ "click": 5 }] }),
-            json!("e1"),
-            json!([1]),
-        ] {
+        // So is a call whose arguments are no object: it does not fit the
+        // protocol's schema of the request, whatever the tool takes.
+        for arguments in [json!("e1"), json!([1]), json!(5), json!(true)] {
             let v = reply(
                 &mut c,
                 "tools/call",
                 json!({ "name": "act", "arguments": arguments }),
             );
-            assert!(v.get("error").is_none(), "{v}");
-            assert_eq!(v["result"]["isError"], true);
-            assert!(v["result"]["content"][0]["text"]
+            assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+            assert!(v["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("Example: "));
+                .contains("\"arguments\" must be an object"));
         }
+        // A mistake inside the arguments is a tool result, never a protocol
+        // error, so that the model reads it.
+        let v = reply(
+            &mut c,
+            "tools/call",
+            json!({ "name": "act", "arguments": { "steps": [{ "click": 5 }] } }),
+        );
+        assert!(v.get("error").is_none(), "{v}");
+        assert_eq!(v["result"]["isError"], true);
+        assert!(v["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Example: "));
         // Unknown methods.
         for method in [
             "resources/list",
@@ -2600,7 +2820,7 @@ mod tests {
         let (out, _) = pipe_lines(&[long.as_str(), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["error"]["code"], PARSE_ERROR);
-        assert_eq!(out[0]["id"], Value::Null);
+        assert_eq!(out[0]["id"], 1);
         assert_eq!(out[1]["result"], json!({}));
     }
 
@@ -2932,6 +3152,25 @@ mod tests {
     }
 
     #[test]
+    fn the_code_for_a_request_that_was_not_run_is_outside_the_reserved_range() {
+        // MCP 2026-07-28, Overview, Error Codes: no new code may come from
+        // -32019 to -32000, the codes from -32099 to -32020 are the
+        // protocol's own, and other new codes belong outside the range that
+        // JSON-RPC reserves.
+        let job = Job {
+            id: json!(1),
+            method: "tools/list".into(),
+            params: Value::Null,
+            bytes: 1,
+            stopped: false,
+        };
+        for answer in [input_ended(&json!(1)), too_many_waiting(&job)] {
+            let code = answer["error"]["code"].as_i64().unwrap();
+            assert!(!(-32768..=-32000).contains(&code), "{answer}");
+        }
+    }
+
+    #[test]
     fn the_hosts_notes_end_a_status_reply() {
         let host = Arc::new(TestHost {
             notes: vec!["warning: the stop is not on record".into()],
@@ -3096,7 +3335,7 @@ mod tests {
         let out = run_lines(&[long.as_str(), r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#]);
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["error"]["code"], PARSE_ERROR);
-        assert_eq!(out[0]["id"], Value::Null);
+        assert_eq!(out[0]["id"], 1);
         assert_eq!(out[1]["result"], json!({}));
     }
 }

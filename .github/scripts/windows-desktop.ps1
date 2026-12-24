@@ -1,7 +1,8 @@
 # Runs the Windows backend against Notepad on the runner's desktop: reading,
-# typing, the app limit, and the question box that widens it.
-# Usage: windows-desktop.ps1 PATH_TO_DESKHAWK [PATH_TO_DESKHAWK_CANVAS]
-param([Parameter(Mandatory = $true)][string]$D, [string]$Canvas = '')
+# typing, the app limit, the question box that widens it, and the one before a
+# risky press.
+# Usage: windows-desktop.ps1 PATH_TO_DESKHAWK [PATH_TO_DESKHAWK_CANVAS] [PATH_TO_DESKHAWK_FIXTURE]
+param([Parameter(Mandatory = $true)][string]$D, [string]$Canvas = '', [string]$Fixture = '')
 
 $ErrorActionPreference = 'Continue'
 $script:fail = 0
@@ -52,9 +53,10 @@ function Find-Box([int]$every = 200) {
     return [IntPtr]::Zero
 }
 
-# Start `deskhawk limit --off`, which waits for the box to be answered.
-function Start-Off([string]$name) {
-    $p = Start-Process -FilePath $D -ArgumentList 'limit', '--off' -NoNewWindow -PassThru `
+# Start `deskhawk limit --off`, or another command that waits for the box to be
+# answered.
+function Start-Off([string]$name, [string[]]$command = @('limit', '--off')) {
+    $p = Start-Process -FilePath $D -ArgumentList $command -NoNewWindow -PassThru `
         -RedirectStandardOutput "$name.out.txt" -RedirectStandardError "$name.err.txt"
     $null = $p.Handle
     return $p
@@ -97,7 +99,7 @@ function Click-Yes([IntPtr]$box) {
 }
 
 function End-Off($p, [string]$name) {
-    if (-not $p.WaitForExit(20000)) { Bad "limit --off did not end"; $p.Kill() }
+    if (-not $p.WaitForExit(20000)) { Bad "the command that asked did not end"; $p.Kill() }
     $out = (Get-Content "$name.out.txt", "$name.err.txt" -ErrorAction SilentlyContinue | Out-String)
     Write-Host $out.TrimEnd()
     Write-Host "[exit $($p.ExitCode)]"
@@ -248,6 +250,48 @@ else {
     if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^no limit') { Bad "a click on Yes did not remove the limit" }
     $r = Step windows
     if ($r.Out -notmatch 'Character Map') { Bad "Character Map is still hidden" }
+}
+
+# The question before a risky press, with a button called Delete that only
+# counts: No leaves it unpressed, Yes presses it, and it goes off with a Yes.
+if ($Fixture) {
+    # All boxes share a pace of four a minute, so those above have to be over.
+    Start-Sleep -Seconds 61
+    $fx = Start-Process -FilePath $Fixture -ArgumentList '--delete', '--timeout-s', '600' -PassThru
+    Start-Sleep -Seconds 3
+    $r = Step confirm on
+    if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^on\s*$') { Bad "confirm on failed" }
+    $ref = ''
+    $r = Step find Delete --window 'DeskHawk Fixture' --role button
+    if ($r.Out -match '(?m)^\s+(e\d+) button "Delete"') { $ref = $Matches[1] }
+    if (-not $ref) { Bad "test setup: the button Delete was not found" }
+    else {
+        $title = 'DeskHawk: let an agent press this?'
+        $p = Start-Off 'press1' @('act', 'invoke', $ref)
+        $box = Find-Box
+        if ($box -eq [IntPtr]::Zero) { Bad "the question before a risky press did not appear" } else { Press $box 7 }
+        $r = End-Off $p 'press1'
+        if ($r.Code -ne 1 -or $r.Out -notmatch 'refused: not pressed: the person at the PC did not say Yes') { Bad "No did not refuse the press" }
+        $r = Step see --window 'DeskHawk Fixture' --scope all --max 60
+        if ($r.Out -notmatch 'Count: 0') { Bad "the button was pressed after No" }
+
+        # After the No, and once more for the pace.
+        Start-Sleep -Seconds 61
+        $p = Start-Off 'press2' @('act', 'invoke', $ref)
+        $box = Find-Box
+        if ($box -eq [IntPtr]::Zero) { Bad "the second question before a risky press did not appear" } else { Press $box 6 }
+        $r = End-Off $p 'press2'
+        if ($r.Code -ne 0) { Bad "the press failed after Yes" }
+        $r = Step see --window 'DeskHawk Fixture' --scope all --max 60
+        if ($r.Out -notmatch 'Count: 1') { Bad "Yes did not press the button one time" }
+    }
+    $title = 'DeskHawk: stop asking before a risky press?'
+    $p = Start-Off 'press3' @('confirm', 'off')
+    $box = Find-Box
+    if ($box -eq [IntPtr]::Zero) { Bad "the question about confirm off did not appear" } else { Press $box 6 }
+    $r = End-Off $p 'press3'
+    if ($r.Code -ne 0 -or $r.Out -notmatch '(?m)^off: ') { Bad "Yes did not turn the question off" }
+    if (-not $fx.HasExited) { $fx.Kill() }
 }
 
 # A picture under a limit: a dark window of another app lies over Notepad

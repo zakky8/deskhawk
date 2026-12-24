@@ -14,8 +14,10 @@ use std::time::Duration;
 
 pub mod closing;
 pub mod gate;
+pub mod marks;
 pub mod menu;
 pub mod place;
+pub mod risk;
 
 /// Most steps one `act` call may carry.
 pub const MAX_STEPS: usize = 32;
@@ -994,6 +996,13 @@ pub trait Bounds: Sync {
     fn window(&self, _id: u64) -> Result<()> {
         Err(Error::refused("nothing says that this window may be used"))
     }
+    /// This item of a menu of this window must be one that may be pressed. A
+    /// menu step asks once it has found the last item of its path, before it
+    /// shows or presses it: only then is it known what the item is called.
+    /// Nothing is allowed that does not say so.
+    fn item(&self, _window: u64, _item: &Element) -> Result<()> {
+        Err(Error::refused("nothing says that this item may be pressed"))
+    }
 }
 
 /// No bounds: the whole desktop may be used.
@@ -1013,6 +1022,9 @@ impl Bounds for Anywhere {
         Ok(())
     }
     fn window(&self, _id: u64) -> Result<()> {
+        Ok(())
+    }
+    fn item(&self, _window: u64, _item: &Element) -> Result<()> {
         Ok(())
     }
 }
@@ -1546,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    fn bounds_that_say_nothing_about_programs_allow_none() {
+    fn bounds_that_say_nothing_about_programs_windows_and_items_allow_none() {
         struct Silent;
         impl Bounds for Silent {
             fn points(&self, _points: &[(i32, i32)]) -> Result<()> {
@@ -1560,6 +1572,23 @@ mod tests {
         assert!(Anywhere.program("notepad").is_ok());
         assert!(Silent.window(1).is_err());
         assert!(Anywhere.window(1).is_ok());
+        let item = Element {
+            r: "e1".into(),
+            role: "menuitem".into(),
+            name: "Save".into(),
+            value: None,
+            rect: Rect::new(1, 2, 3, 4),
+            depth: 1,
+            enabled: true,
+            focused: false,
+            offscreen: false,
+            password: false,
+            states: vec![],
+            actions: vec![],
+            aid: String::new(),
+        };
+        assert!(Silent.item(1, &item).is_err());
+        assert!(Anywhere.item(1, &item).is_ok());
     }
 
     #[test]

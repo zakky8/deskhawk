@@ -19,7 +19,7 @@ An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`
 - [MCP server](https://zakky8.github.io/deskhawk/mcp.html): `deskhawk mcp` for apps without a shell; setup and token cost
 - [Skill file](https://github.com/zakky8/deskhawk/blob/main/skills/deskhawk/SKILL.md): the instructions an agent loads
 - [Architecture](https://zakky8.github.io/deskhawk/architecture.html): engine host, timeline, refs, effect verdicts
-- [Safety model](https://zakky8.github.io/deskhawk/safety.html): stop key, limits, what is and is not protected
+- [Safety model](https://zakky8.github.io/deskhawk/safety.html): stop key, app limit, the question before a risky press (`deskhawk confirm on`; off by default, goes by names and cannot catch everything), what is and is not protected
 - [Privacy](https://zakky8.github.io/deskhawk/privacy.html): what is sent over the network, what is kept on the PC and how to delete it
 - [Presence](https://zakky8.github.io/deskhawk/presence.html): what the person at the PC sees while an agent acts, its settings, what is never shown
 - [Benchmarks](https://zakky8.github.io/deskhawk/benchmarks.html): measured times and sizes, with the test machine and date

@@ -19,12 +19,14 @@
 //! | 109 | button `Open dialog`; opens the modal box `Fixture Dialog`     |
 //!
 //! Usage: `deskhawk-fixture [--x N] [--y N] [--activate] [--menu]
-//! [--misplaced] [--timeout-s N]`
+//! [--misplaced] [--delete] [--timeout-s N]`
 //!
 //! With `--menu` the window has a menu bar and can be sized (see `menu.rs`).
 //!
 //! With `--misplaced` the window also has a panel whose controls are not
 //! where they say (see `misplaced.rs`).
+//!
+//! With `--delete` button 101 is called `Delete`. It still only counts.
 //!
 //! Without `--x` and `--y` the window opens in the bottom-right corner of the
 //! main screen.
@@ -45,7 +47,7 @@ fn main() {
         Ok(a) => a,
         Err(msg) => {
             eprintln!("deskhawk-fixture: {msg}");
-            eprintln!("usage: deskhawk-fixture [--x N] [--y N] [--activate] [--menu] [--misplaced] [--timeout-s N]");
+            eprintln!("usage: deskhawk-fixture [--x N] [--y N] [--activate] [--menu] [--misplaced] [--delete] [--timeout-s N]");
             std::process::exit(2);
         }
     };
@@ -138,6 +140,7 @@ mod fixture {
         pub activate: bool,
         pub menu: bool,
         pub misplaced: bool,
+        pub delete: bool,
         pub timeout_s: u64,
     }
 
@@ -148,6 +151,7 @@ mod fixture {
             activate: false,
             menu: false,
             misplaced: false,
+            delete: false,
             timeout_s: 120,
         };
         while let Some(a) = it.next() {
@@ -155,6 +159,7 @@ mod fixture {
                 "--activate" => args.activate = true,
                 "--menu" => args.menu = true,
                 "--misplaced" => args.misplaced = true,
+                "--delete" => args.delete = true,
                 "--x" | "--y" | "--timeout-s" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a number"))?;
                     match a.as_str() {
@@ -698,6 +703,9 @@ mod fixture {
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
         create_controls(hwnd, instance)?;
+        if args.delete {
+            set_text(hwnd, ID_ADD, "Delete");
+        }
         let dpi = dpi_of(hwnd);
         size_window(hwnd, dpi);
         if args.menu {

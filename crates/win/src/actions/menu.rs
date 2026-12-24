@@ -356,6 +356,10 @@ impl Menus for Bar<'_> {
         self.bounds.window(self.window.id)
     }
 
+    fn may_press(&self, item: &Element) -> Result<()> {
+        self.bounds.item(self.window.id, item)
+    }
+
     fn open(&self, item: &Element) -> Result<()> {
         let op = if menus::offers(item, "expand") {
             MenuOp::Expand

@@ -26,7 +26,7 @@ target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixtur
 | Build | a build from before 0.1.6, release profile, Rust 1.95.0 |
 | Runs | 30 per measurement |
 
-Timings are wall-clock milliseconds for one whole call, seen from the caller. They were not measured again for 0.2.0.
+Timings are wall-clock milliseconds for one whole call, seen from the caller. They were not measured again for 0.2.0 or 0.2.1.
 
 ## Reading
 

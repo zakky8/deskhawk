@@ -39,7 +39,7 @@ To check DeskHawk by hand, run `deskhawk status` and `deskhawk see`.
 
 ## Does Claude ask me before each step?
 
-Not for the commands that read and act. The skill has an `allowed-tools` line that lets Claude run nine commands without Claude Code's own question: `deskhawk see`, `windows`, `find`, `act`, `wait`, `look`, `displays`, `status` and `stop`. With `deskhawk act` Claude can click and type in every app you have open, a terminal window among them. DeskHawk does not ask you before a step that sends, deletes or buys something; the skill tells Claude to ask you first, which is advice and not a lock. If that is too much, set an [app limit](#can-i-keep-claude-inside-one-app), or take the `deskhawk act` line out of the skill file.
+Not for the commands that read and act. The skill has an `allowed-tools` line that lets Claude run nine commands without Claude Code's own question: `deskhawk see`, `windows`, `find`, `act`, `wait`, `look`, `displays`, `status` and `stop`. With `deskhawk act` Claude can click and type in every app you have open, a terminal window among them. DeskHawk does not ask you before a step that sends, deletes or buys something, unless you run `deskhawk confirm on`. Then it asks before a press on a control with such a name, and [misses some](safety.md#the-question-before-a-risky-press), such as Enter in a chat field. The skill tells Claude to ask you first, which is advice and not a lock. If that is too much, set an [app limit](#can-i-keep-claude-inside-one-app), or take the `deskhawk act` line out of the skill file.
 
 The line approves commands in Claude Code's Bash tool. On Windows Claude Code can run a command in PowerShell instead, and may then ask you; that has not been tried.
 

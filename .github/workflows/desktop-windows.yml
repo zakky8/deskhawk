@@ -1,8 +1,9 @@
 name: Windows desktop
 
 # Runs the Windows backend against Notepad on a hosted runner's desktop,
-# sets an app limit, and answers the question box that widens it. It is
-# separate from CI because it needs an interactive desktop.
+# sets an app limit, and answers the question box that widens it and the one
+# before a risky press. It is separate from CI because it needs an interactive
+# desktop.
 on:
   workflow_dispatch:
   push:
@@ -11,10 +12,12 @@ on:
       - "crates/win/**"
       - "crates/capture/**"
       - "crates/input/**"
+      - "crates/cli/src/confirm.rs"
       - "crates/cli/src/limit.rs"
       - "crates/cli/src/pipe.rs"
       - "crates/cli/src/question.rs"
       - "crates/cli/src/question/**"
+      - "crates/core/src/risk*.rs"
       - "crates/fixture/**"
       - ".github/workflows/desktop-windows.yml"
       - ".github/scripts/windows-desktop.ps1"
@@ -39,7 +42,7 @@ jobs:
         run: cargo build --locked -p deskhawk -p deskhawk-fixture
       - name: Drive Notepad
         shell: powershell
-        run: .\.github\scripts\windows-desktop.ps1 "$PWD\target\debug\deskhawk.exe" "$PWD\target\debug\deskhawk-canvas.exe"
+        run: .\.github\scripts\windows-desktop.ps1 "$PWD\target\debug\deskhawk.exe" "$PWD\target\debug\deskhawk-canvas.exe" "$PWD\target\debug\deskhawk-fixture.exe"
 
   tasks:
     name: Whole tasks on real apps

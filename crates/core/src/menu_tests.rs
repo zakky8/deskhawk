@@ -103,6 +103,8 @@ struct Script {
     blank: &'static [&'static str],
     /// These items cannot be asked to open their menu.
     closed: &'static [&'static str],
+    /// The bounds do not let these items be pressed.
+    forbidden: &'static [&'static str],
     /// Why no item can be pressed.
     no_press: Option<ErrorCode>,
     /// The program answers a press with this error.
@@ -151,6 +153,7 @@ impl Script {
             stuck: &[],
             blank: &[],
             closed: &[],
+            forbidden: &[],
             no_press: None,
             fails: None,
             stay: false,
@@ -289,6 +292,13 @@ impl Menus for Script {
     fn close_refusal(&self, item: &Element) -> Option<String> {
         let shortcut = self.shortcut.get();
         close_refusal(item, shortcut, &window("notes", "Notes"), "alt+f4")
+    }
+
+    fn may_press(&self, item: &Element) -> Result<()> {
+        if self.forbidden.contains(&item.name.as_str()) {
+            return Err(Error::refused("it may not be pressed"));
+        }
+        Ok(())
     }
 
     fn about_to_press(&self, item: &Element) -> bool {
@@ -1370,6 +1380,36 @@ fn whether_an_item_closes_the_window_is_asked_again_after_it_was_shown() {
     let why = stopped(&script, &["File", "Exit"]);
     assert_eq!(why.code, ErrorCode::Refused);
     assert_eq!(script.done(), ["open File", "close File"]);
+}
+
+/// The bounds are asked about the item that was found, by its own name: the
+/// path can name it by a part of that.
+#[test]
+fn an_item_that_the_bounds_forbid_is_neither_shown_nor_pressed() {
+    for name in ["Save As...", "save a", "As"] {
+        let script = Script {
+            in_hold: Some(|_| {}),
+            forbidden: &["Save As..."],
+            ..Script::new()
+        };
+        let why = stopped(&script, &["File", name]);
+        assert_eq!(
+            (why.effect, why.code),
+            (Effect::Refused, ErrorCode::Refused),
+            "{name}"
+        );
+        assert_eq!(
+            why.detail, "it may not be pressed; what was opened is closed again",
+            "{name}"
+        );
+        assert_eq!(script.done(), ["open File", "close File"], "{name}");
+    }
+    // Another item of the same menu is pressed.
+    let script = Script {
+        forbidden: &["Save As..."],
+        ..Script::new()
+    };
+    assert_eq!(run(&script, &["File", "Save"]).unwrap().item.r, "e13");
 }
 
 /// What changed while the item was shown is not what the press did.

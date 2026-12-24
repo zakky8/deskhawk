@@ -1,4 +1,6 @@
-//! The marks of Unicode: characters that are drawn on the one before them.
+//! Characters that can change how a name looks without being a letter of it:
+//! the marks of Unicode, which are drawn on the one before them, and those
+//! that are not seen.
 
 /// Every non-spacing and enclosing mark (general categories Mn and Me) of
 /// Unicode 15.1.0, as ranges in order, both ends included. Made from the
@@ -93,6 +95,23 @@ pub fn is_mark(c: char) -> bool {
     }
     let after = RANGES.partition_point(|(first, _)| *first <= c);
     after > 0 && c <= RANGES[after - 1].1
+}
+
+/// Is this a character that draws nothing, or turns the direction of the
+/// text around? A name could hide or reorder words with it.
+pub fn unseen(c: char) -> bool {
+    matches!(u32::from(c),
+        0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x2800 | 0x3164 | 0xFFA0
+        | 0xFEFF
+        | 0x180B..=0x180F
+        | 0x200B..=0x200F
+        | 0x202A..=0x202E
+        | 0x2060..=0x206F
+        | 0xFE00..=0xFE0F
+        | 0xFFF9..=0xFFFB
+        | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A
+        | 0xE0000..=0xE0FFF)
 }
 
 #[cfg(test)]

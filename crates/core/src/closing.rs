@@ -148,7 +148,7 @@ fn without_lone_key(name: &str) -> &str {
 /// A name in lower case, without the dots at its end, without the mark of
 /// its key ("E&xit") and without the key in brackets that some languages put
 /// there: "終了(X)". An "&" between two words is the word it stands for.
-fn bare_name(name: &str) -> String {
+pub(crate) fn bare_name(name: &str) -> String {
     let name = name.replace("&&", " & ").replace(" & ", " and ");
     let marked: String = name.chars().filter(|c| !matches!(c, '&' | '_')).collect();
     let mut name = marked.trim().trim_end_matches(['.', '\u{2026}']).trim_end();

@@ -279,6 +279,8 @@ pub(crate) fn read_window(
             for child in children.into_iter().rev() {
                 stack.push((child, depth + 1));
             }
+        } else {
+            truncated |= !children.is_empty();
         }
     }
     if !stack.is_empty() {

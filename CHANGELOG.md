@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
+You can have DeskHawk ask you before a press that by its name sends, deletes, pays or publishes something. This is off until you turn it on. Five faults of the MCP server are fixed.
+
+### Updating from 0.2.0
+
+- Run `deskhawk serve --shutdown` once, so that the engine host of the old version ends. It does not know `deskhawk confirm`. `install.ps1` does it by itself.
+- Run `deskhawk skill --install claude --force` (or `codex`) for the new skill file. `--force` replaces a file that you have edited.
+
+### Added
+
+- `deskhawk confirm on`: a step that would press a control whose name says that it sends, deletes, pays or publishes something runs only after a Yes from the person at the PC in a box that shows the name and the window. It is off until it is turned on, and turning it off needs a Yes too. It goes by names in ten languages and cannot catch everything: not a button without a name, a click on a picture item, a drag onto a control, Enter in a text field, or Enter on an item of an open menu. In a window that is too large to be read whole, clicks and some other steps are refused while it is on. Every risky press is refused for 30 seconds after a No or no answer, and any after four questions in a minute. See [docs/safety.md](docs/safety.md#the-question-before-a-risky-press). It has been tested with the fake desktop and a stand-in for the box only, not on a real desktop.
+- The skill tells an agent to do what a `not pressed` reply says, and never to turn this question off.
+- While it is on, `deskhawk status` has the line `asks first:`, and with `--json` the field `confirm`. The audit log gets a line for each question and for each change of the setting.
+
+### Fixed
+
+- `deskhawk mcp`, five places where it did not follow the protocol. A client can notice them:
+  - A request that was not run, for example because too many were waiting, has the error code -31010 and no longer -32010, which is in a range that the protocol keeps for itself.
+  - An error for a message whose id cannot be read has no `id`. Before, it was null.
+  - An id must be a string or an integer. A number such as 1.5 is refused.
+  - Tool arguments that are not an object are the protocol error -32602.
+  - A request that is broken or longer than 4 MiB is answered under its own id when that can be read.
+- macOS: a window that is nested deeper than 120 levels is marked as read only in part, as on Linux. Before, what lay deeper was left out without a word. Not run on a Mac.
+
+### For programs that use the crates
+
+- `Bounds` has the new method `item`, for the item that a `menu` step presses. Bounds that do not implement it allow no such press.
+- `menu::Menus` has the new method `may_press`, which every implementation must have.
+- `deskhawk-core` has the module `risk`: `risk_of` tells from the role and the name of a control and the title of its window whether a press on it sends, deletes, pays or publishes something.
+- `deskhawk-core` has the module `marks`: `is_mark` and `unseen` tell characters that are drawn on another one, and those that draw nothing.
+
+### Known and not fixed
+
+- Windows: right after a step opens a slow dialog, the next read can answer `timeout`. Try again a moment later: it can work once the app has answered the read before. 0.1.6 and 0.2.0 have the same rule. See [docs/platforms.md](docs/platforms.md#windows).
+- With `deskhawk confirm on`, Enter or Space on an item of an open menu can go out without a question, most often on Windows. On macOS and Linux a control that did not answer while its window was read can be pressed without one.
+- With it on, clicks are refused in a window of more than 5,000 elements, also where nothing risky is there. `invoke` works.
+
+### Tested
+
+- Automated tests on Windows 11 on 2026-12-24, all without a window on the screen: the engine host and the command line with the fake desktop, and the parts for macOS and Linux with pretend desktops.
+- The official MCP client for Python, on Linux only, with the five fixes before they were joined with the code of 0.2.0.
+- Not seen or run yet: the question before a risky press on a real desktop, on any system. A CI job on a hosted Windows desktop is written to show the box and answer it, and has not run yet.
+
 ## [0.2.0] - 2026-12-24
 
 Agents can place windows, use menu bars, paste long texts, list and open installed programs and read the clipboard after a Yes. On Windows the person at the PC sees each step on the screen. There is an optional MCP server for apps without a shell. Several safety faults are fixed.
@@ -271,7 +315,8 @@ Records, measurements and pages:
 - Overlay for the pilot on Windows: the tool's own pointer, a status pill and an input bar.
 - `deskhawk bench` and the measurements in `docs/benchmarks.md`.
 
-[Unreleased]: https://github.com/zakky8/deskhawk/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/zakky8/deskhawk/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/zakky8/deskhawk/releases/tag/v0.2.1
 [0.2.0]: https://github.com/zakky8/deskhawk/releases/tag/v0.2.0
 [0.1.6]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.6
 [0.1.5]: https://github.com/zakky8/deskhawk/releases/tag/v0.1.5

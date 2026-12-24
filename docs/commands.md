@@ -7,7 +7,7 @@ description: Every deskhawk command and option, the steps of act, the conditions
 
 `deskhawk` is one program. Every command that reads or acts prints plain text and takes `--json` for the same data as JSON (`act` takes `--as-json`, because its `--json` reads steps from a file). The first command starts the engine host in the background; later commands reuse it.
 
-**This page describes version 0.2.0.** The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) says what older versions lack. After an upgrade from 0.1.6 or older, run `deskhawk serve --shutdown` once and `deskhawk skill --install claude --force`; see [Install](install.md#after-an-upgrade).
+**This page describes version 0.2.1.** The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) says what older versions lack. `deskhawk confirm` is new in 0.2.1. After an upgrade, run `deskhawk serve --shutdown` once and `deskhawk skill --install claude --force`; see [Install](install.md#after-an-upgrade).
 
 ## Reading the screen
 
@@ -346,6 +346,47 @@ What timing can still show: how long a `wait` for `change` or `quiet` takes depe
 
 The limit is kept in the file `limit` in the state folder, next to the stop record, and a new engine host starts with it. On Windows a limit that 0.1.6 or older left in `%LOCALAPPDATA%\DeskHawk` still counts, until you allow more. A running host never widens its limit from the file: a file that is deleted or made wider is written back with the limit the host holds, and the audit log gets a `restored` line; a narrower file narrows at once. A file that cannot be read allows nothing until the person sets the limit again or, while the host that held the limit runs, the file is put back as it was. `deskhawk status` shows the limit, and every change of it, every question and its answer go to the audit log. See [safety.md](safety.md#the-app-limit).
 
+## confirm
+
+```
+deskhawk confirm [on | off]
+```
+
+New in 0.2.1. When it is on, a step that would press a control whose name says that it sends, deletes, pays or publishes something waits for the person's Yes in a box. It is off at first. It is meant to be run by the person at the PC; the skill does not approve it ahead.
+
+| Form | What it does |
+|---|---|
+| `deskhawk confirm` | Prints whether it is on: `off: no press is asked about; deskhawk confirm on changes that`, or the `asks first:` line that is shown below |
+| `deskhawk confirm on` | Turns it on at once, prints `on` (or `on: it was on already`) and the `asks first:` line, and says in one more line what it does not catch above all: Enter or a typed line break in a text field that sends |
+| `deskhawk confirm off` | Turns it off, after the person at the PC answers Yes in a box |
+
+**It goes by the name alone and cannot catch everything.** A button with a picture and no name, a click on a picture item, a drag onto a control, Enter in a text field, Enter on an item of a menu that is a window of its own, a single letter that answers a dialog, a name in a language without a list, and a button that is called something else are not asked about. [safety.md](safety.md#the-question-before-a-risky-press) has the whole list, the languages, and how the box works.
+
+**Which steps wait.** `invoke`, `toggle`, `select`, `expand`, `collapse`, `click` on a ref or at `X,Y`, the last item of `menu`, and a `drag` that begins and ends on one such control or lets go on such an item of an open menu. Also `key` or `hold` with Enter or Space, and `type` with a space or a line break in the text, when the control that has the keyboard, or the one that `--into` names, is such a one. Each such press asks again.
+
+**What a refusal looks like.** The step is `refused` and says why, with the kind and the word of DeskHawk's own list that fits:
+
+```
+refused: not pressed: the person at the PC did not say Yes (by its name this control sends something: "send")
+```
+
+- No answer within 30 seconds is a No. After either, no risky press is asked about for 30 seconds; one that comes in that time is refused, and the reply says how long to wait.
+- At most four questions of all kinds are put in a minute. A risky press after that is refused, also when each of the four got a Yes, and the reply says how long to wait.
+- When no box can be shown, the reply says `the person at the PC could not be asked:` and the reason. With the fake desktop that is always so.
+- While the person uses the mouse or keyboard, or while a step of another call runs, the step waits up to three seconds for each and is then refused; the code is `paused` when it was the person. While the engine is stopped nobody is asked, and the code is `stopped`.
+- When the control or its window changed while the box was open, the code is `stale_ref` and nothing is pressed, also after a Yes. Look again before another try.
+- A text with a space or a line break after a Tab is refused at once in a window that has such a control, and nobody is asked. End the text with the Tab and type the rest in a step of its own.
+- In a window that could be read only in part, such as one with more than 5,000 elements, these are refused when no risky control was found, and nobody is asked: a click, a drag, a text with a space or a line break after a Tab, and, unless a field or a button that was read has the keyboard, Enter, Space, or any text with a space or a line break that is typed without `--into`. Other keys and texts are not. Use `invoke` on a ref, or `type` with `--into`.
+- The rest of the `act` is skipped, unless `--keep-going` was given.
+
+The time that the person takes counts toward the 45 seconds of a call that has a window step or a `menu` in it, so put what comes after a risky press in a call of its own.
+
+`deskhawk confirm off` prints `off: the person allowed it in the question box` after a Yes. When it was off, it prints `off: it was off already` and asks nobody. Otherwise it prints `error`, the code and `confirm stays on:` with the reason, and ends with code 1. It waits for the person and for steps as `limit` does, and is refused while the engine is stopped.
+
+While it is on, `deskhawk status` has the line `asks first: a press that by its name sends, deletes, pays or publishes needs the person's Yes`, and with `--json` the field `"confirm": true`. An app that uses the [MCP server](mcp.md) sees the same line in its tool `status` and gets the same refusals. It has no tool to change the setting.
+
+The setting is kept in the file `confirm` in the state folder, beside the limit. The audit log gets a line for every change of it and for every question, with the kind, the word of DeskHawk's own list, the answer and the name of the caller, and without the name of the control or the title of the window.
+
 ## Refs
 
 A ref such as `e12` names one control; a ref such as `p3` names one picture item. Refs come only from `see` and `find`. A ref stays with its control for as long as the control exists; when the control is gone, a step that uses the ref reports `stale_ref`.
@@ -376,6 +417,7 @@ Starts the live voice pilot, a separate program (`deskhawk-pilot`) next to `desk
 | `deskhawk stop [reason]` | Stop the engine at once: no step sends input after it. With no host running, the stop is written to disk and the next host starts stopped |
 | `deskhawk resume` | Ask the person at the PC, in a native Yes/No box, whether agents may act again. Only a Yes lifts the stop. When the box may not open yet ([why](safety.md#the-question-box)) or cannot be shown, it prints `still stopped:` and the reason |
 | `deskhawk limit [SEL]... [--app NAME]... [--off]` | Show or set the app limit; see [limit](#limit) |
+| `deskhawk confirm [on \| off]` | New in 0.2.1. Show or change whether the person is asked before a press that by its name sends, deletes, pays or publishes; see [confirm](#confirm) |
 | `deskhawk serve [--idle-exit-s N] [--presence on\|off\|record] [--pace fast\|follow\|slow] [--shutdown]` | Run the engine host, or end a running one. Ending the host does not undo a stop. The host refuses to run when it was elevated through User Account Control or runs as root; see [safety](safety.md#what-the-engine-never-does). On Windows it works from the system folder, wherever it was started. `--presence` and `--pace` set what the person sees of each step, on Windows; see [presence](presence.md) |
 | `deskhawk skill [--install claude\|codex [--prefer \| --no-prefer]] [--dir PATH] [--force]` | Print the skill file that teaches an agent these commands, or install it; see [skill](#skill) |
 | `deskhawk bench [--runs N] [--fixture PATH] [--sizes] [--json]` | Measure calls on this PC. Prints numbers only, never text from the screen. For each row it prints the first call apart from the median, minimum and maximum of the calls after it. `see` on the focused window, by default and with every element, and on the test window is timed in two ways: in quick succession, where the engine can answer from what it read a moment ago, and after a pause of 150 ms before each call, where it reads the window again, as for an agent that calls seconds apart. The other windows are timed in quick succession only. A row after a pause ends after about 2 seconds, so it can have fewer calls than `--runs`. With `--json` it prints one JSON object at the end: `version`, `time`, `platform`, `runs`, `host_pid`, `first_connect_ms`, `rows`, `sizes` and `notes`. A row has `section`, `name`, `n` (all calls), `first_ms`, and `median_ms`, `min_ms` and `max_ms` of the calls after the first, which are `null` when there are none; a row that is a part of the one before it has its name in `part_of`, and a row of one window has `elements` and `minimized`, and an `error` with its code when a later call for that window failed. `notes` holds the other lines of the plain form. With `--sizes` there are only `version`, `time`, `sizes` and `notes`, and `rows` is empty. `--fixture` must name the `deskhawk-fixture` program in the folder of `deskhawk`; nothing else is started |
@@ -416,7 +458,7 @@ If the instructions file is a link, as in a dotfiles setup, the file it points t
 | Variable | Meaning |
 |---|---|
 | `DESKHAWK_CLIENT` | Default for `--client`. Otherwise `cli` |
-| `DESKHAWK_STATE_DIR` | Folder of the stop record and the app limit. Default `%USERPROFILE%\.deskhawk` on Windows, `~/Library/Application Support/DeskHawk` on macOS, `$XDG_STATE_HOME/deskhawk` or `~/.local/state/deskhawk` on Linux |
+| `DESKHAWK_STATE_DIR` | Folder of the stop record, the app limit and the setting of `confirm`. Default `%USERPROFILE%\.deskhawk` on Windows, `~/Library/Application Support/DeskHawk` on macOS, `$XDG_STATE_HOME/deskhawk` or `~/.local/state/deskhawk` on Linux |
 | `DESKHAWK_AUDIT_DIR` | Folder of the audit log, or `off`. Default: the folder `audit` inside the default state folder |
 | `DESKHAWK_PIPE` | A bare name of 1 to 128 letters, digits, dots, dashes or underscores that replaces the variable part of the host's pipe or socket name. Used to run a separate host for tests |
 | `DESKHAWK_NO_AUTOSTART` | Set to `1` and no command starts the host by itself |

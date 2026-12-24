@@ -6,7 +6,10 @@
 //! screen is written: no reasons, no changes, no titles. Every change of the
 //! app limit, and every question about one with its answer, is a line too,
 //! and so is every start of an engine host, and every question about reading
-//! the clipboard, without the text.
+//! the clipboard, without the text. A question before a risky press is a line
+//! with the kind and the word of our own list that fits, without the name of
+//! the control and the title of its window. Turning that question on or off is
+//! a line as well.
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};

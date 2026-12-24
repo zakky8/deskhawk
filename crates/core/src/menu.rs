@@ -65,6 +65,11 @@ pub trait Menus {
     /// text of the refusal, which says how to do that on purpose.
     fn close_refusal(&self, item: &Element) -> Option<String>;
 
+    /// May this item be pressed (see [`crate::Bounds::item`])? Asked before
+    /// [`Self::about_to_press`], about the item as it was found. One that is
+    /// called something else by the time of the press is not pressed.
+    fn may_press(&self, item: &Element) -> Result<()>;
+
     /// This item is about to be pressed: for a system that shows the person
     /// where a step acts. It may take a moment, in which the menu can change,
     /// so it comes before the last look and before the item is read for the
@@ -270,6 +275,7 @@ fn press(
         None => Ok(()),
     };
     refusal()?;
+    menus.may_press(found)?;
     // Asked again after a wait: the shortcut can change while the name stays.
     if menus.about_to_press(found) {
         refusal()?;

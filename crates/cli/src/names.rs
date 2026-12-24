@@ -6,7 +6,8 @@
 //! Portuguese and Dutch, and the list cannot be complete. It says yes too often rather than
 //! too seldom, because then only a value is left out of the badge.
 
-use crate::marks::is_mark;
+use deskhawk_core::marks::is_mark;
+
 use crate::presence::one_line;
 
 /// Found anywhere in a name, whatever stands between its letters: "Pass

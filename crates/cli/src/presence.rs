@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use deskhawk_core::marks::{is_mark, unseen};
 use deskhawk_core::place::Arrange;
 use deskhawk_core::{
     Change, ChangeKind, Desktop, Effect, ErrorCode, MouseButton, Rect, RunState, Step, StepNotice,
@@ -42,7 +43,6 @@ use serde_json::{json, Map, Value};
 
 use crate::format::{self, looks_like_a_quote};
 use crate::limit::Allowed;
-use crate::marks::is_mark;
 use crate::names::names_a_secret;
 
 /// `on`, `off` or `record`; the flag of `serve` wins.
@@ -521,23 +521,6 @@ pub type Starter =
 
 // ------------------------------------------------------------------ words
 
-/// Is this a character that draws nothing, or turns the direction of the
-/// text around? A name could hide or reorder words with it.
-pub(crate) fn unseen(c: char) -> bool {
-    matches!(u32::from(c),
-        0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x2800 | 0x3164 | 0xFFA0
-        | 0xFEFF
-        | 0x180B..=0x180F
-        | 0x200B..=0x200F
-        | 0x202A..=0x202E
-        | 0x2060..=0x206F
-        | 0xFE00..=0xFE0F
-        | 0xFFF9..=0xFFFB
-        | 0x1BCA0..=0x1BCA3
-        | 0x1D173..=0x1D17A
-        | 0xE0000..=0xE0FFF)
-}
-
 /// Marks kept in a row. More of them draw over the lines around the text.
 const MARKS: usize = 2;
 
@@ -599,7 +582,8 @@ fn quoted(name: &str) -> Option<String> {
     quoted_to(name, NAME_CHARS)
 }
 
-fn quoted_to(name: &str, max: usize) -> Option<String> {
+/// [`quoted`], with at most so many characters of the name.
+pub(crate) fn quoted_to(name: &str, max: usize) -> Option<String> {
     let mut text = String::new();
     for c in one_line(name, max).chars() {
         // Two in a row look like the double one that ends a name.
@@ -678,7 +662,8 @@ impl Held {
 }
 
 /// The `open` that has just ended on this thread is not over: the host opens
-/// the program with that name now, or has another reason to give. Its first
+/// the program with that name now, or has another reason to give. So is a menu
+/// step that has come to an item the person is asked about first. Its first
 /// end is dropped, so the caller has to see to it that the watcher is told of
 /// another one.
 pub(crate) fn open_goes_on() {
@@ -2664,7 +2649,8 @@ impl StepWatcher for Presenter {
             who: who_now(),
             ending,
         };
-        if opens && may_go_on && IN_CALL.get() {
+        let asks = result.detail.starts_with(crate::confirm::ASKS_FIRST);
+        if (opens && may_go_on || asks) && IN_CALL.get() {
             HELD.set(Some(Held {
                 events: self.events.clone(),
                 health: self.health.clone(),

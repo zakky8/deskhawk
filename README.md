@@ -122,7 +122,7 @@ The agent gets exact names, values, states and positions, and does not have to g
 
 - **Estimates:** bytes divided by 4 and by 3. No tokenizer was run. A window with many controls gives a longer reply.
 - **Screenshots:** a calculation, not a measurement of another tool. [Anthropic's vision guide](https://platform.claude.com/docs/en/build-with-claude/vision#evaluate-image-size) (read 2026-12-23) gives the cost of an image as `⌈width / 28⌉ × ⌈height / 28⌉` tokens. Claude 4.7 and later models take a 1920×1080 image at full size (2,691 tokens); older models scale it down first (1,560 tokens).
-- **Times:** medians of 30 runs on one Windows 11 PC, each a whole call to a running engine host as the caller sees it, measured on 2026-12-18 with a build from before 0.1.6; they were not measured again for 0.2.0. Starting the `deskhawk` program adds about 22 ms per command, and an action waits 120 ms for the screen to settle.
+- **Times:** medians of 30 runs on one Windows 11 PC, each a whole call to a running engine host as the caller sees it, measured on 2026-12-18 with a build from before 0.1.6; they were not measured again for 0.2.0 or 0.2.1. Starting the `deskhawk` program adds about 22 ms per command, and an action waits 120 ms for the screen to settle.
 - **A large window:** `see` on a window of 395 elements took 1.49 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest call took 57 ms on that window and 646 ms on another.
 - **A whole task:** the four replies of that Calculator run come to 4,863 bytes, about 1,220 to 1,620 tokens (estimate), or about what one screenshot costs. The skill file (6,499 bytes, read once when used) and the commands the agent writes are not counted.
 - `see`, `find`, `act` and `wait` return text. One `act` call runs up to 32 steps, and each step reports what it changed.
@@ -163,6 +163,7 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
 | `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. |
 | `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. |
 | `deskhawk limit` | Lets agents see and use only the apps named. The engine refuses everything else. An agent can narrow the limit; a wider one needs your Yes. |
+| `deskhawk confirm [on \| off]` | Shows or sets whether you are asked before a press that by its name sends, deletes, pays or publishes. Off by default; turning it off again needs your Yes. |
 
 Every control has a ref such as `e32`. `invoke`, `set`, `toggle`, `select`, `expand` and `collapse` use the control's own action and do not move the pointer. `click`, `hover`, `drag`, `type`, `paste`, `key`, `hold` and `scroll` send real input. On Windows, a window with no controls, such as a game or a canvas, is read from its picture on the PC and still arrives as text. That was measured on the project's own painted window only.
 
@@ -175,7 +176,7 @@ Every command and option: [docs/commands.md](docs/commands.md).
 - **App limit.** With Calculator open, `deskhawk limit Calculator` keeps agents inside that app. An agent can narrow the limit but not widen it; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
 - **No raised rights.** The engine host refuses to run when it was elevated through User Account Control (Windows) or runs as root (macOS, Linux). With User Account Control turned off it does not refuse ([details](docs/safety.md#what-the-engine-never-does)).
 - **Password fields.** Fields marked as password fields are listed without their values.
-- **No question before a send or a delete.** DeskHawk does not ask you before a step that sends, deletes or buys something. The skill tells the agent to ask you first, which is advice and not a lock.
+- **A question before a risky press, off by default.** DeskHawk does not ask you before a step that sends, deletes or buys something, unless you run `deskhawk confirm on`. Then a press on a control whose name says that it sends, deletes, pays or publishes needs your Yes in a box. It goes by names, so it misses some, such as Enter in a chat field or a button without a name ([what it misses](docs/safety.md#the-question-before-a-risky-press)). The skill also tells the agent to ask you first, which is advice and not a lock.
 - **The clipboard.** `paste` puts your old clipboard content back, and refuses when it holds something it could not put back. When another program keeps the clipboard busy, putting it back can still fail; the reply then says so. `deskhawk clipboard` reads the clipboard only after your Yes in a box on the PC, once for each Yes. An agent can still see what you copied without that question: `key ctrl+v` in a text field pastes it, and `see` then shows the field.
 - **No telemetry.** The engine and the `deskhawk` command open no network connection. Only the voice pilot connects to the network, to the provider you configure.
 - **Not a sandbox.** An agent that can also run shell commands can do whatever your account can.
@@ -191,6 +192,7 @@ What each control covers and how it was tested: [docs/safety.md](docs/safety.md)
 - No person has reported using macOS or Linux on their own desktop.
 - **Window steps, `menu`, `displays` and `paste`**: on Windows run only against the project's own test window, in an earlier copy of this code.
 - **The question box** for a wider limit, a resume and the clipboard: no person has seen it on a real screen. A CI job is written to show it on a hosted Windows desktop and answer it.
+- **The question before a risky press**: automatic tests with a pretend desktop only. It has not run on a real one.
 - **Agents:** Claude in the Claude desktop app finished a Calculator task in four commands. Others are untested.
 - **MCP:** no real MCP app has used the server.
 - **Voice pilot:** experimental, never connected to a live provider.
