@@ -851,7 +851,9 @@ fn the_log_names_only_keys_that_cannot_be_text() {
         ("alt+a", Ok(()), one.clone()),
         ("shift+alt+a", Ok(()), one.clone()),
         ("option+a", length(8), one.clone()),
+        ("opt+a", length(5), one.clone()),
         ("option+left", length(11), Ok(())),
+        ("opt+left", length(8), Ok(())),
         ("command+s", length(9), Ok(())),
         // No chord, so perhaps a text.
         ("hunter2", length(7), length(7)),

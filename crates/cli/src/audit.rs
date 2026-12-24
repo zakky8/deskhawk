@@ -712,6 +712,61 @@ pub(crate) mod tests {
         assert_eq!(of(1), "wait_for change 5ms");
     }
 
+    #[test]
+    fn a_waited_for_text_is_counted_in_characters_and_a_role_is_cut() {
+        let two = "\u{65e5}\u{672c}";
+        let element = |text: &str, role: &str| WaitUntil::Element {
+            query: Query {
+                text: text.into(),
+                role: Some(role.into()),
+                window: WindowSel::Focused,
+            },
+            present: true,
+        };
+        let text = WaitUntil::Text {
+            contains: two.into(),
+            window: WindowSel::Focused,
+        };
+        let window = WaitUntil::Window {
+            title_contains: two.into(),
+            present: true,
+        };
+        assert_eq!(condition(&text), "text <2 chars>");
+        assert_eq!(condition(&window), "window <2 chars> present");
+        assert_eq!(
+            condition(&element(two, "edit")),
+            "element edit <2 chars> present"
+        );
+        // The engine's own door does not check a role.
+        let long = condition(&element("x", &"r\n".repeat(50)));
+        let cut = format!("{}\u{2026}", "r ".repeat(30));
+        assert_eq!(long, format!("element {cut} <1 chars> present"));
+    }
+
+    /// Option types characters on a Mac. That the log follows the rule for a
+    /// Mac there, and only there, is seen when the tests run on both.
+    #[test]
+    fn the_log_knows_whether_it_is_on_a_mac() {
+        let mac = cfg!(target_os = "macos");
+        for (step, on_a_mac, elsewhere) in [
+            (json!({ "key": "alt+a" }), "key <1 key>", "key alt+a"),
+            (
+                json!({ "hold": "option+a", "ms": 10 }),
+                "hold <1 key> 10ms",
+                "hold <8 chars> 10ms",
+            ),
+            (
+                json!({ "click": "e1", "with": "option" }),
+                "click e1 with option",
+                "click e1 with <6 chars>",
+            ),
+        ] {
+            let steps = crate::steps::steps(Some(&json!([step]))).unwrap();
+            let line = logged(&steps, &result(0, "", Effect::NoChange, None));
+            assert_eq!(line, if mac { on_a_mac } else { elsewhere }, "{step}");
+        }
+    }
+
     /// Every kind of step that the parser knows, with [`TYPED`] in the place of
     /// every argument that takes a text: none of it is in the log, but for the
     /// window titles, menu names and `open` targets that docs/privacy.md names.
