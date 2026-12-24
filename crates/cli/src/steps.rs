@@ -133,7 +133,8 @@ pub fn check_time(steps: &[Step]) -> Result<(), String> {
     Ok(())
 }
 
-const VERBS: &[&str] = &[
+/// The name of every kind of step, which is also its field.
+pub(crate) const VERBS: &[&str] = &[
     "click", "invoke", "set", "type", "key", "hover", "drag", "hold", "scroll", "toggle", "select",
     "expand", "collapse", "focus", "open", "wait", "wait_for", "paste", "resize", "move",
     "maximize", "minimize", "restore", "menu",

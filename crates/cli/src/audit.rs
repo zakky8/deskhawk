@@ -1,10 +1,10 @@
 //! The audit log: one JSON line per `act` step, in one file per UTC day.
 //!
 //! A line holds the time, the name the caller gave itself, the step, the
-//! effect, the route, the error code and the duration. The step is the echo of
-//! the engine, but of a text that was typed, set or waited for only the length
-//! is written, and a key that may be part of a text is not named, see
-//! [`logged`]. Nothing else from the
+//! effect, the route, the error code and the duration. The step is written
+//! from what the caller sent, never from the echo in the reply: of a text that
+//! was typed, set or waited for only the length is written, and a key that may
+//! be part of a text is not named, see [`step_line`]. Nothing from the
 //! screen is written: no reasons, no changes, no titles. Every change of the
 //! app limit, and every question about one with its answer, is a line too,
 //! and so is every start of an engine host, and every question about reading
@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskhawk_core::{Step, StepResult, WaitUntil};
+use deskhawk_core::{Step, StepResult, WaitUntil, WindowSel};
 use serde_json::{json, Value};
 
 use crate::format::{code_word, effect_word, plain};
@@ -141,42 +141,87 @@ pub fn client_json(client: &str) -> Value {
     }
 }
 
-/// The step of a result as the log has it. The echo in the result is made for
-/// the reply and quotes what a step types, sets and waits for and names the
-/// keys it presses, so for these the log has a line of its own: the length of
-/// a text, and no name for a key that may be part of one. A result that fits
-/// no step of the call gives the name of its step only.
+/// The step of a result as the log has it. A result that fits no step of the
+/// call gives the name of its step only.
 fn logged(steps: &[Step], r: &StepResult) -> String {
-    let key = |chord: &str| crate::presence::key_for_log(chord, cfg!(target_os = "macos"));
     match steps.get(r.index) {
-        Some(step @ (Step::Type { .. } | Step::Set { .. })) => crate::limit::echo(step),
-        Some(Step::WaitFor { until, timeout_ms }) => {
+        Some(step) => step_line(step),
+        None => r.step.split(' ').next().unwrap_or("").to_string(),
+    }
+}
+
+/// Most characters of a window's title in the log.
+const TITLE_MAX: usize = 60;
+
+/// A step as the log has it. The echo in a result is made for the reply: it
+/// quotes what a step types, sets and waits for and names the keys it presses.
+/// So the log never copies it, and has a line of its own for every kind of
+/// step: the length of a text, and no name for a key that may be part of one.
+///
+/// There is no arm for "any other step" here on purpose. A new kind of step
+/// does not compile until somebody decides what the log says of it.
+fn step_line(step: &Step) -> String {
+    use crate::limit::echo;
+    let key = |chord: &str| {
+        let named = crate::presence::key_for_log(chord, cfg!(target_os = "macos"));
+        named.map_or_else(|hidden| hidden, |()| chord.to_string())
+    };
+    let window = |window: &WindowSel| match window {
+        WindowSel::Title(title) => WindowSel::Title(plain(title, TITLE_MAX)),
+        WindowSel::Focused | WindowSel::Id(_) | WindowSel::All => window.clone(),
+    };
+    match step {
+        // These have the length of their text in this echo, never the text.
+        Step::Type { .. } | Step::Set { .. } | Step::Paste { .. } => echo(step),
+        Step::WaitFor { until, timeout_ms } => {
             format!("wait_for {} {timeout_ms}ms", condition(until))
         }
-        Some(Step::Key { chord }) => match key(chord) {
-            Ok(()) => r.step.clone(),
-            Err(hidden) => format!("key {hidden}"),
-        },
-        Some(Step::Hold { chord, ms }) => match key(chord) {
-            Ok(()) => r.step.clone(),
-            Err(hidden) => format!("hold {hidden} {ms}ms"),
-        },
-        Some(Step::Click {
+        Step::Key { chord } => echo(&Step::Key { chord: key(chord) }),
+        Step::Hold { chord, ms } => echo(&Step::Hold {
+            chord: key(chord),
+            ms: *ms,
+        }),
+        Step::Click {
             target,
             button,
             count,
             with,
-        }) if !with.is_empty() => match key(with) {
-            Ok(()) => r.step.clone(),
-            Err(hidden) => crate::limit::echo(&Step::Click {
-                target: target.clone(),
-                button: *button,
-                count: *count,
-                with: hidden,
-            }),
-        },
-        Some(_) => r.step.clone(),
-        None => r.step.split(' ').next().unwrap_or("").to_string(),
+        } => echo(&Step::Click {
+            target: target.clone(),
+            button: *button,
+            count: *count,
+            with: if with.is_empty() {
+                String::new()
+            } else {
+                key(with)
+            },
+        }),
+        // A window's title, the names of a menu and what is opened are written
+        // as the caller gave them, which docs/privacy.md says.
+        Step::Focus { window: named } => echo(&Step::Focus {
+            window: window(named),
+        }),
+        Step::Arrange { window: named, to } => echo(&Step::Arrange {
+            window: window(named),
+            to: *to,
+        }),
+        Step::Menu {
+            window: named,
+            path,
+        } => echo(&Step::Menu {
+            window: window(named),
+            path: path.clone(),
+        }),
+        Step::Open { .. } => echo(step),
+        // Refs, places, numbers and states.
+        Step::Hover { .. }
+        | Step::Drag { .. }
+        | Step::Invoke { .. }
+        | Step::Scroll { .. }
+        | Step::Toggle { .. }
+        | Step::Select { .. }
+        | Step::Expand { .. }
+        | Step::Wait { .. } => echo(step),
     }
 }
 
@@ -306,7 +351,7 @@ pub(crate) mod tests {
     use crate::fake::FakeDesktop;
     use deskhawk_core::{
         Change, Desktop, Effect, ErrorCode, FindHit, Look, LookTarget, Query, Result, SeeOptions,
-        Snapshot, WaitResult, WaitUntil, WindowInfo, WindowSel,
+        Snapshot, WaitResult, WindowInfo,
     };
     use serde_json::Value;
     use std::fs;
@@ -567,7 +612,7 @@ pub(crate) mod tests {
             "claude",
             &[invoke("e32"), typed],
             &[
-                result(0, "click e32", Effect::Confirmed, None),
+                result(0, "invoke e32", Effect::Confirmed, None),
                 result(
                     1,
                     "type \"twelve signs\"",
@@ -587,7 +632,7 @@ pub(crate) mod tests {
         assert_eq!(
             lines[0],
             serde_json::json!({
-                "t": "2026-12-18T01:01:01.007Z", "client": "claude", "i": 0, "step": "click e32",
+                "t": "2026-12-18T01:01:01.007Z", "client": "claude", "i": 0, "step": "invoke e32",
                 "effect": "confirmed", "route": "pattern", "error": null, "ms": 34.3
             })
         );
@@ -624,8 +669,8 @@ pub(crate) mod tests {
             of(2, "type \"\u{65e5}\u{672c}\" into e7"),
             "type <2 chars> into e7"
         );
-        // Every other step stays as the engine tells it.
-        assert_eq!(of(1, "invoke e1 as told"), "invoke e1 as told");
+        // The echo is copied for no step.
+        assert_eq!(of(1, "invoke e1 as told"), "invoke e1");
         // A result for a step that was not in the call.
         assert_eq!(of(3, &echo), "set");
     }
@@ -665,6 +710,87 @@ pub(crate) mod tests {
         };
         assert_eq!(of(0), "wait_for element <4 chars> gone 5ms");
         assert_eq!(of(1), "wait_for change 5ms");
+    }
+
+    /// Every kind of step that the parser knows, with [`TYPED`] in the place of
+    /// every argument that takes a text: none of it is in the log, but for the
+    /// window titles, menu names and `open` targets that docs/privacy.md names.
+    /// A new kind has to be put in here, and so gets a rule of its own.
+    #[test]
+    fn no_kind_of_step_has_a_text_in_the_log_that_the_privacy_page_does_not_name() {
+        let hidden = [
+            json!({ "click": "e1", "button": "right", "count": 2, "with": TYPED }),
+            json!({ "invoke": "e1" }),
+            json!({ "set": "e3", "text": TYPED }),
+            json!({ "type": TYPED, "into": "e3" }),
+            json!({ "type": TYPED }),
+            json!({ "key": TYPED }),
+            json!({ "hover": "e1" }),
+            json!({ "drag": "e1", "to": "e2", "via": [{ "x": 1, "y": 2 }], "button": "right" }),
+            json!({ "hold": TYPED, "ms": 10 }),
+            json!({ "scroll": "e1", "dx": 1, "dy": 2 }),
+            json!({ "toggle": "e4", "to": true }),
+            json!({ "select": "e7" }),
+            json!({ "expand": "e8" }),
+            json!({ "collapse": "e8" }),
+            json!({ "wait": 5 }),
+            json!({ "wait_for": { "element": TYPED, "role": "edit", "window": TYPED } }),
+            json!({ "wait_for": { "text": TYPED, "window": TYPED } }),
+            json!({ "wait_for": { "window": TYPED, "present": false } }),
+            json!({ "paste": TYPED, "into": "e3" }),
+            json!({ "paste": TYPED }),
+        ];
+        let named = [
+            json!({ "focus": TYPED }),
+            json!({ "resize": TYPED, "w": 800, "h": 600 }),
+            json!({ "move": TYPED, "x": 1, "y": 2 }),
+            json!({ "maximize": TYPED }),
+            json!({ "minimize": TYPED }),
+            json!({ "restore": TYPED }),
+            json!({ "menu": TYPED, "path": [TYPED, TYPED] }),
+            json!({ "open": TYPED }),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (step, text_stays) in hidden
+            .iter()
+            .map(|step| (step, false))
+            .chain(named.iter().map(|step| (step, true)))
+        {
+            let verbs = crate::steps::VERBS;
+            let verb = verbs.iter().find(|verb| step.get(**verb).is_some());
+            seen.insert(*verb.unwrap());
+            let steps = crate::steps::steps(Some(&json!([step]))).unwrap();
+            // The echo of the reply has the text whatever the step is.
+            let echo = format!("{} {TYPED}", verb.unwrap());
+            for effect in [Effect::Confirmed, Effect::Refused, Effect::Skipped] {
+                let line = logged(&steps, &result(0, &echo, effect, None));
+                let has = TYPED.split(' ').any(|part| line.contains(part));
+                assert_eq!(has, text_stays, "{step}: {line}");
+            }
+        }
+        let known: std::collections::BTreeSet<&str> = crate::steps::VERBS.iter().copied().collect();
+        assert_eq!(seen, known, "a kind of step that this test does not have");
+    }
+
+    /// Also for a step that did not run, whose echo in the reply has 80.
+    #[test]
+    fn a_title_a_menu_name_and_what_is_opened_are_cut_to_60_characters() {
+        let long = "x".repeat(200);
+        let cut = format!("{}\u{2026}", "x".repeat(60));
+        for (step, expected) in [
+            (json!({ "focus": long }), format!("focus \"{cut}\"")),
+            (json!({ "minimize": long }), format!("minimize \"{cut}\"")),
+            (
+                json!({ "menu": long, "path": ["File", long] }),
+                format!("menu \"{cut}\" \"File\" > \"{cut}\""),
+            ),
+            (json!({ "open": long }), format!("open {cut}")),
+            (json!({ "focus": "0x2a" }), "focus 0x2a".into()),
+        ] {
+            let steps = crate::steps::steps(Some(&json!([step]))).unwrap();
+            let r = result(0, &crate::limit::echo(&steps[0]), Effect::Skipped, None);
+            assert_eq!(logged(&steps, &r), expected);
+        }
     }
 
     #[test]
