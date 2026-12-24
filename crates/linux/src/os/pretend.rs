@@ -203,11 +203,14 @@ impl Pretend {
         }));
         let (ours, theirs) = UnixStream::pair().unwrap();
         let answers = Arc::clone(&program);
+        let (listens, is_listening) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let guid = Guid::generate();
             let conn = Builder::async_io_unix_stream(theirs).server(guid).unwrap();
             let conn = conn.p2p().build().unwrap();
-            for call in MessageIterator::from(&conn).map_while(Result::ok) {
+            let calls = MessageIterator::from(&conn);
+            listens.send(()).unwrap();
+            for call in calls.map_while(Result::ok) {
                 if call.message_type() != Type::MethodCall {
                     continue;
                 }
@@ -219,6 +222,8 @@ impl Pretend {
         });
         let conn = Builder::async_io_unix_stream(ours).p2p();
         let conn = conn.method_timeout(Duration::from_secs(5)).build().unwrap();
+        // A call that comes before the program listens would get no answer.
+        is_listening.recv().unwrap();
         let mut ids = WindowIds::default();
         let window = ids.id_for(&Handle::new(BUS, "/window"));
         let sys = LinuxSystem {
