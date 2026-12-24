@@ -5,9 +5,10 @@
 # that folder to your user PATH. If DeskHawk is already in that folder, it
 # first ends the running engine host, so that the files can be replaced.
 # The folder goes at the end of PATH and the rest of PATH stays as it is, names
-# such as %USERPROFILE% included. The download goes into a temporary folder
-# that is removed at the end. It changes nothing else and needs no
-# administrator rights.
+# such as %USERPROFILE% and the kind of the value included. The download goes
+# into a temporary folder that is removed at the end. It changes nothing else
+# and needs no administrator rights. A name such as %LOCALAPPDATA% in -Dir is
+# replaced by what it stands for.
 #
 # Usage:  .\install.ps1 [-Version 0.2.1] [-Dir FOLDER] [-NoPath]
 param(
@@ -20,10 +21,18 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
+# The folder to install into, for what was given as -Dir. The names in it are
+# replaced here, so that the programs and the PATH entry are in one real folder.
+# A name that Windows does not know stays as it is written.
+function Get-InstallFolder([string]$Given) {
+    if (-not $Given) { $Given = Join-Path $env:LOCALAPPDATA 'Programs\DeskHawk' }
+    return [Environment]::ExpandEnvironmentVariables($Given)
+}
+
 # Puts $Folder at the end of the value Path of a registry key, unless it is
 # there already, and says whether it did. [Environment]::GetEnvironmentVariable
 # and SetEnvironmentVariable are not used: they would write %NAME% entries back
-# as fixed folders and lose the kind of the value.
+# as fixed folders and lose the kind of the value, which is never changed here.
 # .github/scripts/install_path_test.ps1 tests this on a key of its own.
 function Add-FolderToPath {
     param(
@@ -38,40 +47,51 @@ function Add-FolderToPath {
         return $false
     }
 
-    $plain = { [Environment]::ExpandEnvironmentVariables($args[0]).TrimEnd('\') }
-    $wanted = & $plain $Folder
+    $wanted = if ($kind -eq 'ExpandString') { [Environment]::ExpandEnvironmentVariables($Folder) } else { $Folder }
+    $wanted = $wanted.TrimEnd('\')
     foreach ($entry in "$value" -split ';') {
         # In a value of the plain kind Windows does not replace %NAME%.
-        if ($kind -eq 'String' -and $entry -match '%[^%;]+%') { continue }
-        if ((& $plain $entry) -eq $wanted) { return $false }
+        if ($kind -eq 'ExpandString') { $entry = [Environment]::ExpandEnvironmentVariables($entry) }
+        if ($entry.TrimEnd('\') -eq $wanted) { return $false }
     }
 
     $between = if ("$value" -eq '' -or $value.EndsWith(';')) { '' } else { ';' }
-    $value = "$value$between$Folder"
-    # Windows replaces %NAME% only in a value of the expanding kind.
-    if ($value -match '%[^%;]+%') { $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
-    $Key.SetValue('Path', $value, $kind)
+    $Key.SetValue('Path', "$value$between$Folder", $kind)
     return $true
 }
 
 # Tells running programs that the environment has changed (WM_SETTINGCHANGE),
 # so that a terminal opened from now on gets the new PATH. 0xffff is every
-# top-level window.
+# top-level window. Says whether Windows took the message; that does not tell
+# whether each program answered.
 function Send-EnvironmentChange {
     param([IntPtr]$Window = [IntPtr]0xffff)
-    if (-not ('DeskHawkInstall.User32' -as [type])) {
-        Add-Type -Namespace DeskHawkInstall -Name User32 -MemberDefinition @'
+    try {
+        if (-not ('DeskHawkInstall.User32' -as [type])) {
+            Add-Type -Namespace DeskHawkInstall -Name User32 -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, UIntPtr wparam, string lparam, uint flags, uint timeout, out UIntPtr result);
 '@
+        }
+        $result = [UIntPtr]::Zero
+        # 0x1a is WM_SETTINGCHANGE; 2 (SMTO_ABORTIFHUNG) skips a window that hangs.
+        $sent = [DeskHawkInstall.User32]::SendMessageTimeoutW($Window, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
+        return $sent -ne [IntPtr]::Zero
     }
-    $result = [UIntPtr]::Zero
-    # 0x1a is WM_SETTINGCHANGE; 2 (SMTO_ABORTIFHUNG) skips a window that hangs.
-    [void][DeskHawkInstall.User32]::SendMessageTimeoutW($Window, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$result)
+    catch { return $false }
+}
+
+# The last lines, for the version that was installed: the demo came with 0.2.0.
+function Get-NextLines([string]$Version) {
+    if ($Version -match '^0\.[01]\.') {
+        return "Next: 'deskhawk status', then 'deskhawk skill --install claude' (or codex)."
+    }
+    "Next: 'deskhawk demo' works out a small sum in Calculator. Close Calculator first, and leave mouse and keyboard alone while it runs."
+    "Then: 'deskhawk skill --install claude' (or codex)."
 }
 
 $repo = 'zakky8/deskhawk'
-if (-not $Dir) { $Dir = Join-Path $env:LOCALAPPDATA 'Programs\DeskHawk' }
+$Dir = Get-InstallFolder $Dir
 if (-not [Environment]::Is64BitOperatingSystem) { throw 'DeskHawk releases are built for 64-bit Windows only.' }
 
 if (-not $Version) {
@@ -115,14 +135,12 @@ finally {
 Write-Host "DeskHawk $Version is installed in $Dir"
 if (-not $NoPath) {
     if (Add-FolderToPath $Dir) {
-        try {
-            Send-EnvironmentChange
+        if (Send-EnvironmentChange) {
             Write-Host "Added $Dir to your user PATH. Open a new terminal to run it as 'deskhawk'."
         }
-        catch {
-            Write-Host "Added $Dir to your user PATH. Sign out of Windows and in again to run it as 'deskhawk'."
+        else {
+            Write-Host "Added $Dir to your user PATH. Open a new terminal to run it as 'deskhawk'. If it is not found there, sign out of Windows and in again."
         }
     }
 }
-Write-Host "Next: 'deskhawk demo' works out a small sum in Calculator. Close Calculator first, and leave mouse and keyboard alone while it runs."
-Write-Host "Then: 'deskhawk skill --install claude' (or codex)."
+Get-NextLines $Version | ForEach-Object { Write-Host $_ }
