@@ -52,7 +52,7 @@ DeskHawk is a command: there is no DeskHawk window to open. The programs are not
 
 | Your agent | Set it up | Status |
 |---|---|---|
-| Claude Code | `deskhawk skill --install claude` | Tested in the Claude desktop app. Not tested in a terminal |
+| Claude Code | `deskhawk skill --install claude` | Tested with Claude in the Claude desktop app (Code tab). Not tested in a terminal |
 | Codex | `deskhawk skill --install codex` | Not tested yet |
 | Another agent that can run commands | Give it the text of `deskhawk skill` | Not tested yet |
 | An app over MCP | Add [`deskhawk mcp`](docs/mcp.md) to its settings | Automatic tests only, no real app tried |
@@ -130,7 +130,7 @@ The replies of a four-command Calculator task come to about as much as one 1280Ã
 
 ## Compared
 
-| | Works from | Who drives it | Choose it when |
+| Tool | Works from | Who drives it | Choose it when |
 |---|---|---|---|
 | **DeskHawk** | Controls as text | Your agent, by command or MCP | You work on Windows and want an app limit that needs your Yes to widen |
 | [OpenAI Skydive](https://openai.com/index/meet-skydive/) | Live video of the desktop | You, by typing or talking | You have a ChatGPT plan with it and want an assistant now |
@@ -151,11 +151,11 @@ CI means automatic runs on GitHub's computers.
 | Windows 10 | Not tested |
 | macOS | CI only. No person has reported using it |
 | Linux | CI and virtual displays. No person has reported using it |
-| Agents | Claude in the Claude desktop app finished a Calculator task. No other agent tried |
+| Agents | Claude in the Claude desktop app (Code tab) finished a Calculator task. No other agent tried |
 | MCP | Automatic tests. No real app tried |
 | Voice pilot | Local stand-ins only, never a live provider |
 | Stop key | CI jobs pressed it. No person has in a test |
-| Pause while you use the PC | Automatic tests, and one CI job on macOS. Not confirmed by a person |
+| Pause while you use the PC | Automatic tests, one CI job on macOS, and a run by hand on a virtual Linux display. Not confirmed by a person at a real PC |
 | Question boxes | A CI script answered the risky-press box on Windows. No person has seen the new boxes |
 | Downloads | Checksums and build provenance. No code signature |
 

@@ -12,6 +12,10 @@ This page holds the full dated record of what has been tested, where, and what h
 
 Built and tested on one PC. Automatic tests cover the engine, the command line, the host and its pipe, and picture items. A small set of tests that send real mouse and keyboard input to a test window was also run. On 2026-12-18 a CI job on a GitHub-hosted Windows Server 2025 runner typed into Notepad, read the text back, and checked the app limit and its question box. On 2026-12-20 a second job did three whole tasks on the same kind of runner: it saved a file through Notepad's Save As dialog (checked by the file on disk), filled a form on a web page in Edge (checked by the page's own script showing `Total: 42`), and pressed the stop key from outside DeskHawk, after which every step was refused until the resume box got a Yes ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml)). The loops behind `hover`, `drag`, `hold` and `click --with` that all systems share have automatic tests with a pretend mouse and keyboard. The Windows engine's own part of these steps, such as the refusal of a click at a point on a window's own close button, is covered mainly by tests that use the real mouse and keyboard. On 2026-12-23 these were run on Windows 11 (build 26300) on the repository's test windows: 11 engine tests and 13 input-level tests, all passed. Two input-level tests were left out: one needs a person to move the mouse, one starts a program through the shell. Reading a tooltip that is a window of its own after a `hover` is not asserted with real input.
 
+## Windows 10
+
+Not tested.
+
 ## macOS
 
 Built in CI on a macOS runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against the system Calculator on a GitHub-hosted macOS runner: it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours, and it checked the app limit and its question box with TextEdit as the app outside the limit ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-macos.yml)). On 2026-12-20 the same job clicked a button with the real pointer, was refused with `paused` while another program kept posting key presses, stopped on the stop key and resumed only after a Yes in the resume box; under a limit, a picture of Calculator showed Calculator alone while a TextEdit window lay over it. No person has reported using it on their own Mac, and the permission steps, scrolling and `open` are untested. `hover`, `drag`, `hold` and `click --with` have only been tested with a pretend desktop. `see --colors` and picture items are not implemented.
@@ -106,9 +110,9 @@ Tested only against local stand-ins that speak the providers' message formats. N
 
 ## Claude Code
 
-In the Claude desktop app, a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. Claude Code in a terminal, Codex and Cursor are untested.
+In tests with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. Claude Code in a terminal, Codex and Cursor are untested.
 
-Tested on 2026-12-18 in the Claude desktop app's Code tab, on Windows 11, with the skill installed:
+Tested on 2026-12-18 with Claude in the Claude desktop app (Code tab), on Windows 11, with the skill installed:
 
 - **When the request named DeskHawk** ("using the deskhawk skill, open Calculator, work out 127 times 46..."), a fresh agent loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The whole run took about 22 seconds.
 - **When the request did not name it**, a fresh agent chose Claude's built-in computer-use tool instead, in 2 of 2 runs. So in the desktop app, say "use deskhawk" in your request.
@@ -127,6 +131,8 @@ Untested. Any agent that can run a shell command and read its output can use Des
 ## Releases
 
 Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, built in CI, with SHA-256 checksums. None is code-signed or notarised. The CI desktop runs build from source, so the macOS and Linux release archives themselves have not been run on a desktop.
+
+From 0.1.5 on, the [release workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/release.yml) also signs build provenance for every archive, a record of where and how it was built. `gh attestation verify` was run on the four archives of 0.1.5, and it failed, as it should, for a copy with one byte added. GitHub listed an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23). For 0.2.0 and 0.2.1 no such check is recorded. How to run it: [Install](install.md#with-the-install-script).
 
 ## Measurements
 

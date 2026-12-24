@@ -43,7 +43,7 @@ Names, values, states and places. After each step the reply says what changed an
 
 **Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands.
 
-- **An agent with a shell:** `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. Only Claude in the Claude desktop app was tried. [Set it up](claude-code-windows.md)
+- **An agent with a shell:** `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. Only Claude in the Claude desktop app (Code tab) was tried. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. [Set it up](claude-code-windows.md)
 - **An app over MCP:** `deskhawk mcp`. Automatic tests only, no real app tried. [Set it up](mcp.md)
 
 **Assistant mode** is in the works and not released: you type or talk to DeskHawk itself. An experimental [voice pilot](pilot.md) exists and has never been connected to a live provider.
@@ -69,7 +69,7 @@ CI means automatic runs on GitHub's computers.
 | Windows 10 | Not tested |
 | macOS | CI only. No person has reported using it |
 | Linux | CI and virtual displays. No person has reported using it |
-| Agents | Claude in the Claude desktop app. No other agent tried |
+| Agents | Claude in the Claude desktop app (Code tab). No other agent tried |
 | MCP and voice | Automatic tests only |
 
 [Dates, runs and gaps](status.md).
