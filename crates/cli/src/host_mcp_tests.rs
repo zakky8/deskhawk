@@ -3,12 +3,12 @@
 //! the commands. All on the fake desktop.
 
 use std::fs;
-use std::io::{BufRead, BufReader, PipeWriter, Write};
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use deskhawk_core::{Desktop, Rect, RunState, Step};
+use deskhawk_core::{Desktop, Rect, RunState, Step, StepNotice, StepResult, StepWatcher};
 use serde_json::{json, Value};
 
 use super::tests::scratch;
@@ -23,6 +23,38 @@ struct World {
     limited: Arc<Limited>,
     audit: Arc<Mutex<Audit>>,
     dir: PathBuf,
+    /// Hears of each input that the host has done with.
+    input_ends: mpsc::Sender<()>,
+    ended: mpsc::Receiver<()>,
+}
+
+/// The host's end of an input. The host lets go of it once it has noted that
+/// the input has ended, and that is told.
+struct Input {
+    pipe: PipeReader,
+    ends: mpsc::Sender<()>,
+}
+
+impl Read for Input {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.pipe.read(into)
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        let _ = self.ends.send(());
+    }
+}
+
+/// A watcher that tells when a step begins.
+struct Begins(mpsc::Sender<()>);
+
+impl StepWatcher for Begins {
+    fn begins(&self, _: &StepNotice) {
+        let _ = self.0.send(());
+    }
+    fn ends(&self, _: &StepResult) {}
 }
 
 impl World {
@@ -53,19 +85,39 @@ impl World {
             .with_timed_asker(ask_within),
         );
         let limited = Arc::new(Limited::new(desktop.clone(), host.limits.clone(), false));
+        let (input_ends, ended) = mpsc::channel();
         Self {
             host,
             desktop,
             limited,
             audit,
             dir,
+            input_ends,
+            ended,
+        }
+    }
+
+    /// Wait until the host has noted that an input has ended.
+    fn an_input_has_ended(&self) {
+        let noted = self.ended.recv_timeout(Duration::from_secs(20));
+        noted.expect("the host reads to the end of the input");
+    }
+
+    /// Wait until this many requests have begun and not ended.
+    fn requests_have_begun(&self, count: usize) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.host.in_flight.load(Ordering::SeqCst) < count {
+            assert!(Instant::now() < until, "the requests did not begin");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
     /// An MCP client called `name`, connected as the proxy connects one.
     fn app(&self, name: &str) -> App {
-        let (input, to_host) = std::io::pipe().unwrap();
+        let (pipe, to_host) = std::io::pipe().unwrap();
         let (from_host, output) = std::io::pipe().unwrap();
+        let ends = self.input_ends.clone();
+        let input = Input { pipe, ends };
         let session = Session::shared(
             self.limited.clone(),
             self.audit.clone(),
@@ -108,7 +160,7 @@ struct App<W = PipeWriter> {
 }
 
 impl<W: Write> App<W> {
-    fn greet(to_host: W, from_host: impl std::io::Read + Send + 'static, name: &str) -> Self {
+    fn greet(to_host: W, from_host: impl Read + Send + 'static, name: &str) -> Self {
         let (tx, replies) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(from_host).lines() {
@@ -524,18 +576,16 @@ fn a_yes_presses_nothing_for_a_client_that_closed_its_input_or_cancelled() {
         let id = app.send(method, params.clone());
         let wait = Duration::from_secs(20);
         is_open.recv_timeout(wait).expect("the question opens");
-        let App {
-            mut to_host,
-            replies: _replies,
-            ..
-        } = app;
         if cancels {
             let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } });
-            writeln!(to_host, "{cancel}").unwrap();
+            writeln!(app.to_host, "{cancel}").unwrap();
+            // Read after the cancellation.
+            let ping = app.send("ping", json!({}));
+            app.message(ping);
         } else {
-            drop(to_host);
+            drop(app.to_host);
+            world.an_input_has_ended();
         }
-        std::thread::sleep(Duration::from_millis(300));
         answer.send(true).unwrap();
         let until = Instant::now() + wait;
         let line = loop {
@@ -610,23 +660,18 @@ fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_an_open_question()
     let mut cancels = world.app("cancels");
     let left_id = left.begin("limit", wider.clone());
     let cancelled = cancels.begin("limit", wider);
-    let until = Instant::now() + Duration::from_secs(20);
-    while world.host.in_flight.load(Ordering::SeqCst) < 3 {
-        assert!(Instant::now() < until, "the requests did not begin");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    world.requests_have_begun(3);
     let App {
         to_host, replies, ..
     } = left;
     drop(to_host);
+    world.an_input_has_ended();
     let params = json!({ "requestId": cancelled });
     let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params });
     writeln!(cancels.to_host, "{cancel}").unwrap();
-    // The ping is read after the cancellation; the end of the other input
-    // shows nowhere, so it gets a moment.
+    // The ping is read after the cancellation.
     let ping = cancels.send("ping", json!({}));
     cancels.message(ping);
-    std::thread::sleep(Duration::from_millis(300));
     // The pause after a No would keep the second box away, so it is none.
     answers.send(Err("no box".to_string())).unwrap();
     drop(answers);
@@ -663,8 +708,7 @@ fn a_yes_after_the_input_has_ended_is_answered_with_what_it_did() {
         to_host, replies, ..
     } = app;
     drop(to_host);
-    // The end of the input shows nowhere, so it gets a moment.
-    std::thread::sleep(Duration::from_millis(300));
+    world.an_input_has_ended();
     answers.send(true).unwrap();
     let reply = replies.recv_timeout(Duration::from_secs(20)).unwrap();
     assert_eq!(reply["id"], id);
@@ -702,17 +746,12 @@ fn a_narrower_limit_of_a_caller_that_left_behind_an_open_question_is_not_set() {
     asked.recv_timeout(Duration::from_secs(20)).unwrap();
     let mut left = world.app("left");
     let id = left.begin("limit", json!({ "apps": ["fakeedit"] }));
-    let until = Instant::now() + Duration::from_secs(20);
-    while world.host.in_flight.load(Ordering::SeqCst) < 2 {
-        assert!(Instant::now() < until, "the request did not begin");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    world.requests_have_begun(2);
     let App {
         to_host, replies, ..
     } = left;
     drop(to_host);
-    // The end of the input shows nowhere, so it gets a moment.
-    std::thread::sleep(Duration::from_millis(300));
+    world.an_input_has_ended();
     answers.send(false).unwrap();
     first.reply(off);
     let answer = replies.recv_timeout(Duration::from_secs(20)).unwrap();
@@ -837,8 +876,9 @@ fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_a_running_step() {
             } else {
                 app.begin(tool, arguments.clone())
             };
-            // Long enough to get to the wait for the step.
-            std::thread::sleep(Duration::from_millis(400));
+            // It has begun, and gets a moment to come to the wait for the step.
+            world.requests_have_begun(1);
+            std::thread::sleep(Duration::from_millis(100));
             if cancels {
                 let params = json!({ "requestId": id });
                 let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params });
@@ -855,7 +895,7 @@ fn nobody_is_asked_for_a_caller_that_left_or_cancelled_behind_a_running_step() {
                     to_host, replies, ..
                 } = app;
                 drop(to_host);
-                std::thread::sleep(Duration::from_millis(300));
+                world.an_input_has_ended();
                 drop(step);
                 let answer = replies.recv_timeout(Duration::from_secs(20)).unwrap();
                 assert_eq!(answer["id"], id, "{what}");
@@ -883,15 +923,19 @@ fn a_stop_ends_a_wait_for_step_of_a_limited_client() {
     let world = World::new("wait-step", Some(&["fakeedit"]), nobody());
     let mut app = world.app("test");
     let step = json!({ "wait_for": { "text": "never there" }, "timeout_ms": 20_000 });
+    // A stop before the step begins would be another refusal.
+    let (begins, has_begun) = mpsc::channel();
+    world.limited.tell(Arc::new(Begins(begins)));
     let begun = Instant::now();
     let act = app.begin("act", json!({ "steps": [step] }));
-    std::thread::sleep(Duration::from_millis(500));
+    has_begun.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
     let stop = app.begin("stop", json!({ "reason": "enough" }));
     let (text, error) = text_and_error(&app.reply(act));
     assert!(error && text.contains("stopped while waiting"), "{text}");
     let (text, _) = text_and_error(&app.reply(stop));
     assert!(text.contains("stopped (enough)"), "{text}");
-    assert!(begun.elapsed() < Duration::from_secs(5));
+    assert!(begun.elapsed() < Duration::from_secs(15));
 }
 
 #[test]

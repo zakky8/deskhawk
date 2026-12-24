@@ -41,6 +41,9 @@ pub struct FakeDesktop {
     /// the input of another step under a limit or a program opened by name.
     #[cfg(test)]
     midway: Mutex<Option<Midway>>,
+    /// Happens once, see `after_a_look`. With it: has the first look been?
+    #[cfg(test)]
+    after_a_look: Mutex<Option<(bool, Midway)>>,
     /// How many drags and holds got here.
     #[cfg(test)]
     long_steps: AtomicUsize,
@@ -1227,6 +1230,8 @@ impl FakeDesktop {
             #[cfg(test)]
             midway: Mutex::new(None),
             #[cfg(test)]
+            after_a_look: Mutex::new(None),
+            #[cfg(test)]
             long_steps: AtomicUsize::new(0),
             #[cfg(test)]
             got: Mutex::new(Vec::new()),
@@ -1485,6 +1490,27 @@ impl FakeDesktop {
         *self.midway.lock().unwrap() = Some(Box::new(what));
     }
 
+    /// Let this happen between two looks at a window or a point: the next one
+    /// still finds everything as it is, the one after that does not. No clock
+    /// and no other thread is needed for it.
+    #[cfg(test)]
+    pub(crate) fn after_a_look(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
+        *self.after_a_look.lock().unwrap() = Some((false, Box::new(what)));
+    }
+
+    #[cfg(test)]
+    fn looks(&self) {
+        let mut waiting = self.after_a_look.lock().unwrap();
+        match waiting.take() {
+            Some((false, what)) => *waiting = Some((true, what)),
+            Some((true, what)) => {
+                drop(waiting);
+                what(self);
+            }
+            None => {}
+        }
+    }
+
     #[cfg(test)]
     fn did(&self, what: &str) {
         self.done.lock().unwrap().push(what.to_string());
@@ -1685,6 +1711,8 @@ impl Desktop for FakeDesktop {
     }
 
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        #[cfg(test)]
+        self.looks();
         let mut g = self.lock();
         let index = g.window_index(window)?;
         let id = g.windows[index].info.id;
@@ -1722,6 +1750,8 @@ impl Desktop for FakeDesktop {
     }
 
     fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {
+        #[cfg(test)]
+        self.looks();
         let inner = self.lock();
         if inner.desk.covers(x, y) {
             return Ok(None);

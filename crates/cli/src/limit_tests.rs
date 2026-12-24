@@ -162,6 +162,18 @@ fn focus_notes(desktop: &FakeDesktop) {
     assert_eq!(r[0].effect, Effect::Confirmed);
 }
 
+/// Does this when a `wait` or `wait_for` step begins, before it waits.
+struct AsAWaitBegins<F>(F);
+
+impl<F: Fn() + Send + Sync> StepWatcher for AsAWaitBegins<F> {
+    fn begins(&self, notice: &StepNotice) {
+        if matches!(notice.step, Step::Wait { .. } | Step::WaitFor { .. }) {
+            (self.0)();
+        }
+    }
+    fn ends(&self, _: &StepResult) {}
+}
+
 /// The one result of a one-step `act`.
 fn one(limited: &Limited, step: Step) -> StepResult {
     let mut results = limited.act(&[step], true);
@@ -832,15 +844,21 @@ fn a_stop_ends_a_wait_for_step_under_a_limit() {
             contains: "never there".into(),
             window: WindowSel::Focused,
         },
-        timeout_ms: 6_000,
+        timeout_ms: 20_000,
     };
+    // A stop before the step begins would be another refusal.
+    let (begins, has_begun) = std::sync::mpsc::channel();
+    lim.tell(Arc::new(AsAWaitBegins(move || {
+        let _ = begins.send(());
+    })));
     let begun = Instant::now();
     let waiting = std::thread::spawn(move || lim.act_raw(&[wait, invoke("e1")], true));
-    std::thread::sleep(Duration::from_millis(500));
+    has_begun.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
     desktop.stop("enough");
     let results = waiting.join().unwrap();
     assert!(
-        begun.elapsed() < Duration::from_secs(3),
+        begun.elapsed() < Duration::from_secs(10),
         "{:?}",
         begun.elapsed()
     );
@@ -2167,21 +2185,17 @@ fn rule_3_each_step_is_checked_when_it_runs() {
     lim.see(&WindowSel::Focused, &see_all()).unwrap();
     let steps = [
         Step::Key { chord: "a".into() },
-        Step::Wait { ms: 300 },
+        Step::Wait { ms: 1 },
         Step::Key { chord: "b".into() },
         invoke("e1"),
     ];
-    // While the second step waits, something else brings the notes window
-    // to the front.
-    let mover = {
-        let desktop = desktop.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(80));
-            focus_notes(&desktop);
-        })
-    };
+    // During the second step something else brings the notes window to the
+    // front.
+    let moves = desktop.clone();
+    let mover = AsAWaitBegins(move || focus_notes(&moves));
+    desktop.watch_steps(Some(Arc::new(mover)));
     let results = lim.act(&steps, true);
-    mover.join().unwrap();
+    desktop.watch_steps(None);
     assert_eq!(results.len(), 4);
     assert_eq!(
         results.iter().map(|r| r.index).collect::<Vec<_>>(),
@@ -2214,15 +2228,14 @@ fn rule_3_each_step_is_checked_when_it_runs() {
 
 #[test]
 fn rule_3_a_limit_set_between_steps_holds_for_the_next_step() {
-    let (_, lim, dir) = limited("tighten", Some(&["fakeedit", "fakenotes"]));
+    let (desktop, lim, dir) = limited("tighten", Some(&["fakeedit", "fakenotes"]));
     lim.see(&WindowSel::Id(NOTES_ID), &see_all()).unwrap();
     let store = lim.store.clone();
-    let tighten = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(80));
+    let tighten = AsAWaitBegins(move || {
         store.save(Some(&set(&["fakeedit"]))).unwrap();
     });
-    let results = lim.act(&[Step::Wait { ms: 300 }, invoke("e12")], true);
-    tighten.join().unwrap();
+    desktop.watch_steps(Some(Arc::new(tighten)));
+    let results = lim.act(&[Step::Wait { ms: 1 }, invoke("e12")], true);
     refused_out_of_scope(&results[1]);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3251,13 +3264,12 @@ fn a_first_limit_set_during_a_wait_holds_for_the_rest_of_the_batch() {
     lim.see(&WindowSel::Id(NOTES_ID), &see_all()).unwrap();
     let before = desktop.status().seq;
     let store = lim.store.clone();
-    let person = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(80));
+    let person = AsAWaitBegins(move || {
         store.save(Some(&set(&["fakeedit"]))).unwrap();
     });
-    let steps = [Step::Wait { ms: 300 }, click_at(960, 560), invoke("e12")];
+    desktop.watch_steps(Some(Arc::new(person)));
+    let steps = [Step::Wait { ms: 1 }, click_at(960, 560), invoke("e12")];
     let results = lim.act(&steps, false);
-    person.join().unwrap();
     assert_eq!(results[0].error, None, "{:?}", results[0]);
     refused_out_of_scope(&results[1]);
     refused_out_of_scope(&results[2]);

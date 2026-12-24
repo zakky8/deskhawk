@@ -61,6 +61,15 @@ impl Trial {
     }
 
     fn off(name: &str, answer: impl Fn(&FakeDesktop) -> Answer + Send + Sync + 'static) -> Self {
+        Self::off_with(name, answer, QUICK)
+    }
+
+    /// As `off`, with other waiting times.
+    fn off_with(
+        name: &str,
+        answer: impl Fn(&FakeDesktop) -> Answer + Send + Sync + 'static,
+        waits: Waits,
+    ) -> Self {
         let dir = scratch(name);
         let desktop = Arc::new(FakeDesktop::new());
         desktop.alter("e12", |e| {
@@ -83,7 +92,7 @@ impl Trial {
             seen.lock().unwrap().push(text.to_string());
             answer(&scene)
         });
-        store.confirm.ask_with(ask, QUICK);
+        store.confirm.ask_with(ask, waits);
         let limited = Arc::new(Limited::new(desktop.clone(), store.clone(), false));
         // The refs are known, as after a `see`.
         for window in [EDITOR_ID, NOTES_ID] {
@@ -144,6 +153,18 @@ fn never(_: &FakeDesktop) -> Answer {
 
 fn yes(_: &FakeDesktop) -> Answer {
     Ok(true)
+}
+
+/// A caller that stays, and a channel that hears each look whether it is still
+/// there. The question looks right before it waits for the person, so the first
+/// look says that the step has got that far.
+fn staying() -> (Gone, std::sync::mpsc::Receiver<()>) {
+    let (looks, looked) = std::sync::mpsc::channel();
+    let here: Gone = Arc::new(move || {
+        let _ = looks.send(());
+        false
+    });
+    (here, looked)
 }
 
 fn invoke(r: &str) -> Step {
@@ -374,15 +395,32 @@ fn while_the_engine_is_stopped_nobody_is_asked_and_nothing_is_pressed() {
 /// The stop key while the question waits for the person to pause.
 #[test]
 fn a_stop_before_the_box_opens_means_that_it_does_not_open() {
-    let trial = Trial::new("stopped-before", never);
-    trial.desktop.busy_for(Duration::from_millis(500));
+    // The person gets ten seconds to pause here, not the 60 ms of the other
+    // tests, so that the stop comes while this waits, however late the thread
+    // below gets its turn.
+    let patient = Waits {
+        person: Duration::from_secs(10),
+        ..QUICK
+    };
+    let trial = Trial::off_with("stopped-before", never, patient);
+    assert_eq!(trial.store.confirm.save(true), Ok(true));
+    trial.desktop.busy_for(Duration::from_secs(60));
     let desktop = trial.desktop.clone();
+    // A stop before the step has got to the question would be another refusal,
+    // the engine's own.
+    let (here, looked) = staying();
     let stops = std::thread::spawn(move || {
+        looked.recv_timeout(patient.person).unwrap();
         std::thread::sleep(Duration::from_millis(20));
         desktop.stop("stop key");
     });
-    let result = trial.act(invoke("e12"));
+    let begun = Instant::now();
+    let result = act_for(&trial, &here, invoke("e12"));
     stops.join().unwrap();
+    assert!(
+        begun.elapsed() < patient.person,
+        "the stop ends the wait, the person's time does not"
+    );
     assert_not_pressed(&trial, &result, ErrorCode::Stopped, "the engine is stopped");
 }
 
@@ -431,9 +469,22 @@ fn while_the_person_is_active_nobody_is_asked_and_nothing_is_pressed() {
 /// The wait is worth it: a pause in time opens the box.
 #[test]
 fn a_person_who_pauses_in_time_is_asked() {
-    let trial = Trial::new("pauses", yes);
-    trial.desktop.busy_for(Duration::from_millis(30));
-    let result = trial.act(invoke("e12"));
+    let patient = Waits {
+        person: Duration::from_secs(10),
+        ..QUICK
+    };
+    let trial = Trial::off_with("pauses", yes, patient);
+    assert_eq!(trial.store.confirm.save(true), Ok(true));
+    // The 30 ms begin when the question is about to wait: at the first look
+    // for the caller.
+    let (desktop, looks) = (trial.desktop.clone(), AtomicUsize::new(0));
+    let here: Gone = Arc::new(move || {
+        if looks.fetch_add(1, Ordering::SeqCst) == 0 {
+            desktop.busy_for(Duration::from_millis(30));
+        }
+        false
+    });
+    let result = act_for(&trial, &here, invoke("e12"));
     assert_eq!(trial.asked().len(), 1, "{}", result.detail);
     assert_eq!(trial.desktop.take_done(), ["invoke e12"]);
     // The host waits as long as for a wider limit.
@@ -609,17 +660,15 @@ fn a_control_that_changed_while_the_box_was_open_is_not_pressed() {
 /// back, and until then no key goes out.
 #[test]
 fn a_key_waits_until_the_control_has_the_keyboard_back() {
-    let trial = Trial::new("keyboard-back", |desktop| {
+    let first = AtomicBool::new(true);
+    let trial = Trial::new("keyboard-back", move |desktop| {
         desktop.give_keyboard("e3");
+        if first.swap(false, Ordering::SeqCst) {
+            desktop.after_a_look(|desktop| desktop.give_keyboard("e12"));
+        }
         Ok(true)
     });
-    let desktop = trial.desktop.clone();
-    let back = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        desktop.give_keyboard("e12");
-    });
     let result = trial.act(key("enter"));
-    back.join().unwrap();
     assert!(result.error.is_none(), "{result:?}");
     assert_eq!(trial.desktop.take_done(), ["key enter"]);
     // One that never gets it back gets no key.
@@ -633,24 +682,22 @@ fn a_key_waits_until_the_control_has_the_keyboard_back() {
 /// also when the limit counts it as a window outside.
 #[test]
 fn a_click_at_a_point_waits_until_the_box_is_gone_from_there() {
-    let clicks = [click(SEND), drag(SEND, SEND)];
-    let trials = clicks.iter().flat_map(|c| [(c, false), (c, true)]);
-    for (step, limited) in trials {
-        let trial = Trial::new("point-free", |desktop| {
+    let waits = |step: &Step, limited: bool| {
+        let first = AtomicBool::new(true);
+        let trial = Trial::new("point-free", move |desktop| {
             desktop.place(EDITOR_ID, Rect::new(900, 500, 300, 200));
+            if first.swap(false, Ordering::SeqCst) {
+                desktop.after_a_look(|desktop| {
+                    desktop.place(EDITOR_ID, Rect::new(100, 100, 300, 200));
+                });
+            }
             Ok(true)
         });
         if limited {
             let apps = BTreeSet::from(["fakenotes".to_string()]);
             trial.store.save(Some(&apps)).unwrap();
         }
-        let desktop = trial.desktop.clone();
-        let goes = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            desktop.place(EDITOR_ID, Rect::new(100, 100, 300, 200));
-        });
         let result = trial.act(step.clone());
-        goes.join().unwrap();
         assert!(result.error.is_none(), "{result:?}");
         assert_eq!(trial.desktop.take_done(), [result.step]);
         // While something stays there, nothing is clicked.
@@ -658,7 +705,16 @@ fn a_click_at_a_point_waits_until_the_box_is_gone_from_there() {
         let result = trial.act(step.clone());
         assert!(result.error.is_some(), "{result:?}");
         assert_eq!(trial.desktop.take_done(), [""; 0]);
-    }
+    };
+    // Side by side, because each waits for a whole second in the end.
+    std::thread::scope(|scope| {
+        for step in [click(SEND), drag(SEND, SEND)] {
+            for limited in [false, true] {
+                let step = step.clone();
+                scope.spawn(move || waits(&step, limited));
+            }
+        }
+    });
 }
 
 /// The same for a text that goes to whatever has the keyboard.
@@ -666,17 +722,13 @@ fn a_click_at_a_point_waits_until_the_box_is_gone_from_there() {
 fn a_text_waits_until_the_control_has_the_keyboard_back() {
     let trial = Trial::new("text-back", |desktop| {
         desktop.give_keyboard("e3");
+        desktop.after_a_look(|desktop| desktop.give_keyboard("e12"));
         Ok(true)
     });
-    let desktop = trial.desktop.clone();
-    let back = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        desktop.give_keyboard("e12");
-    });
     let result = trial.act(typed("\n"));
-    back.join().unwrap();
     assert!(result.error.is_none(), "{result:?}");
     assert_eq!(trial.desktop.take_done().len(), 1);
+    assert_eq!(trial.desktop.front(), Some(NOTES_ID), "it did not wait");
 }
 
 // ------------------------------------------------------- what is asked about
@@ -1404,13 +1456,23 @@ fn after_the_wait_for_a_running_step_everything_is_looked_at_again() {
         ),
     ];
     for (what, event, code, says) in events {
-        let trial = Trial::new("behind-a-step", never);
+        // Far more time than the 150 ms below, however long those take.
+        let patient = Waits {
+            steps: Duration::from_secs(20),
+            ..QUICK
+        };
+        let trial = Trial::off_with("behind-a-step", never, patient);
+        assert_eq!(trial.store.confirm.save(true), Ok(true));
         let left = Arc::new(AtomicBool::new(false));
         let has_left = left.clone();
-        let gone: Gone = Arc::new(move || has_left.load(Ordering::SeqCst));
+        let (here, looked) = staying();
+        let gone: Gone = Arc::new(move || here() || has_left.load(Ordering::SeqCst));
         let running = trial.store.acting().unwrap();
         let result = std::thread::scope(|scope| {
             let act = scope.spawn(|| act_for(&trial, &gone, invoke("e12")));
+            // The step is at the question now, and has 150 ms to find the
+            // other one running.
+            looked.recv_timeout(Duration::from_secs(10)).unwrap();
             std::thread::sleep(Duration::from_millis(150));
             assert!(!act.is_finished(), "{what}: it waits for the step");
             event(&trial.desktop, &left);
@@ -1727,9 +1789,9 @@ fn it_goes_off_only_after_a_yes() {
         "refused",
         "the caller left",
     );
-    setting.desktop.busy_for(Duration::from_millis(200));
+    setting.desktop.busy_for(Duration::from_secs(60));
     stays_on(setting.ask(off(), &nobody, false), "paused", "did not open");
-    std::thread::sleep(Duration::from_millis(210));
+    setting.desktop.busy_for(Duration::ZERO);
     {
         let _running = setting.store.acting().unwrap();
         stays_on(

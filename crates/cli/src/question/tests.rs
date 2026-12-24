@@ -586,17 +586,23 @@ fn the_list_is_read_only_when_no_other_program_writes_it() {
     let mut file = File::create(dir.join(FILE)).unwrap();
     file.lock().unwrap();
     let pace = Pace::new(Some(dir.clone()));
-    let begun = Instant::now();
-    let writing = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        let now = unix_ms();
-        let list = json!([asked("a", now, now, false).json()]);
-        write_all(&mut file, &list).unwrap();
+    // The look waits for a second at most. So the writer's time counts from
+    // when the look begins, and it is the look that has the thread of its own.
+    let (begins, has_begun) = std::sync::mpsc::channel();
+    let looking = std::thread::spawn(move || {
+        let begun = Instant::now();
+        begins.send(()).unwrap();
+        (pace.may_ask("a"), begun.elapsed())
     });
-    let looked = pace.may_ask("a");
-    assert!(begun.elapsed() >= Duration::from_millis(190));
+    has_begun.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let now = unix_ms();
+    let list = json!([asked("a", now, now, false).json()]);
+    write_all(&mut file, &list).unwrap();
+    drop(file);
+    let (looked, took) = looking.join().unwrap();
+    assert!(took >= Duration::from_millis(100), "{took:?}");
     assert!(looked.is_err(), "it looked before the other was done");
-    writing.join().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
 
