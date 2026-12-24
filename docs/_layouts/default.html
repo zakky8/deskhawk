@@ -10,6 +10,7 @@
     {% include head-custom.html %}
   </head>
   <body>
+    <a class="show-on-focus p-2" href="#content">Skip to content</a>
     <div class="container-lg px-3 my-5 markdown-body">
       <nav aria-label="Main">
         <a href="{{ "/" | relative_url }}">DeskHawk</a> |
@@ -24,7 +25,7 @@
         <a href="https://github.com/zakky8/deskhawk">GitHub</a>
       </nav>
 
-      <main>
+      <main id="content">
       {{ content }}
       </main>
 

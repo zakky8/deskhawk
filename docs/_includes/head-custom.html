@@ -1,3 +1,10 @@
+<style>
+  /* The theme shows links by colour alone. In running text they are underlined too. */
+  main a[href], .footer a[href] { text-decoration: underline; text-underline-offset: 0.15em; }
+  main a[href]:hover, .footer a[href]:hover { text-decoration-thickness: 2px; }
+  a[href]:focus-visible { outline: 2px solid; outline-offset: 2px; }
+  .show-on-focus:focus { top: 0; left: 0; background-color: #fff; }
+</style>
 <link rel="icon" href="{{ "/assets/brand/favicon.ico" | relative_url }}" sizes="32x32">
 <link rel="icon" href="{{ "/assets/brand/favicon.svg" | relative_url }}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{{ "/assets/brand/icon-256.png" | relative_url }}">
