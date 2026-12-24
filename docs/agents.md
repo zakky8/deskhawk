@@ -39,15 +39,17 @@ The words `gemini`, `copilot` and `agents` of `deskhawk skill --install` are new
 
 Every test in the table ran on Ubuntu 24.04 (x86-64) with a debug build of the code after 0.2.1, which still calls itself 0.2.1, in front of the built-in fake desktop, which has a few made-up windows and no real app. "Connected" means that the program started `deskhawk mcp` and finished the MCP handshake with it. "Tools listed" means that the program itself showed the names of the eleven tools. The pages have the main commands and what they printed; [the record](https://github.com/zakky8/deskhawk/blob/main/records/2026-12-24-agent-programs-linux.md) has every command with its output, and some runs with 0.2.1 itself.
 
-The build of the code after 0.2.1 in that record is older than the code this page belongs to. It was made from commit `46676e8`, on a work branch, and that commit is not in the history of this code. The program has changed in five ways since, and no record covers them, only automated tests and what the [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) names:
+The build of the code after 0.2.1 in that record was made from commit `99d5caa`, on a work branch, so that id may not be in the history of this code. When this page was written, the source of the program was the same as in that commit. The record shows two things that `deskhawk stop` does since 0.2.1:
+
+- The stop is on record in the command's own state folder also when an engine host answers that uses another folder. When the stop cannot be written there, as in Codex's sandbox, the command says so.
+- When nobody is found, it says `no engine host was found` in place of `no engine host is running`.
+
+Of these changes since 0.2.1 the record shows nothing. They have automated tests, and the [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) names more of them:
 
 - No engine host hands `DESKHAWK_PIPE` on to the programs it opens. On macOS and Linux a command that starts a host under its default name tells it that name as an argument.
-- `deskhawk stop` puts the stop on record before it asks any host, says so when it cannot, and counts only an answer that says that the engine is stopped. When nobody is found, it says `no engine host was found` in place of `no engine host is running`.
-- `deskhawk stop` takes about 10 seconds at most when a host does not answer.
+- `deskhawk stop` writes the stop before it asks any host, and counts only an answer that says that the engine is stopped. It takes about 10 seconds at most when a host does not answer.
 - On macOS and Linux a look at one socket takes at most a second when a command works out the name of its host, or a stop the names of the others, so a socket that does not take the connection keeps a stop from no other host.
 - A command takes no line of more than 4 MiB from an engine host as a greeting or as the answer to a stop, and none of more than 512 MiB as any other answer. `deskhawk mcp` passes on no line of more than 64 MiB.
-
-So the part "Two engine hosts" of the record shows the older `stop`.
 
 ## What the tests found
 
