@@ -7,6 +7,7 @@
 #
 # Usage:  sh install.sh [VERSION]
 #   VERSION               a release such as 0.1.4; the latest when left out
+#   DESKHAWK_VERSION      the same, used when VERSION is left out
 #   DESKHAWK_INSTALL_DIR  the folder to install into instead of ~/.local/bin
 set -eu
 

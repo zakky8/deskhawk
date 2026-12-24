@@ -2,8 +2,12 @@
 #
 # It downloads the archive and SHA256SUMS.txt, checks the archive against the
 # checksum, copies the programs into %LOCALAPPDATA%\Programs\DeskHawk and adds
-# that folder to your user PATH. It changes nothing else and needs no
-# administrator rights.
+# that folder to your user PATH. If DeskHawk is already in that folder, it
+# first ends the running engine host, so that the files can be replaced.
+# When it adds the folder to PATH, names in it such as %USERPROFILE% are
+# written back as the folders they stand for. The download goes into a
+# temporary folder that is removed at the end. It changes nothing else and
+# needs no administrator rights.
 #
 # Usage:  .\install.ps1 [-Version 0.1.4] [-Dir FOLDER] [-NoPath]
 param(

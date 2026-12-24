@@ -22,11 +22,46 @@ macOS and Linux, in the app called Terminal or your own terminal:
 curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh
 ```
 
-Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below, for [Windows](#windows-from-a-release) and for [macOS](#macos-and-linux-from-a-release), apply to these downloads too.
+Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. On Windows, if DeskHawk is already in that folder, the script first ends the running engine host, the part of DeskHawk that stays in the background, so that the files can be replaced. When it adds the folder to `PATH`, names in your user `PATH` such as `%USERPROFILE%` are written back as the folders they stand for. The download goes into a temporary folder that is removed at the end.
+
+The command downloads and runs a script because one pasted line then does the download, the check and the copying; to read the script before you run it, open [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh).
+
+CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below, for [Windows](#windows-from-a-release) and for [macOS](#macos-and-linux-from-a-release), apply to these downloads too.
 
 When it worked, the script prints `DeskHawk <version> is installed in <folder>`, and its last line begins with `Next: 'deskhawk status'`. If the checksum differs, it says that nothing was installed.
 
 From 0.1.5 on, every release archive has signed build provenance, a record of where and how it was built. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub listed an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23), and the same workflow makes those of 0.2.0 and later. This is not code signing: Windows and macOS still show their warnings.
+
+### Options of the install scripts
+
+**Windows.** Put an option at the end of the line:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1))) -Version 0.2.1
+```
+
+| Option | What it does | Example |
+|---|---|---|
+| `-Version` | Installs the release you name, not the latest | `-Version 0.2.1` |
+| `-Dir` | Installs into the folder you name. Give the full path: it goes on your `PATH` as you write it | `-Dir "$HOME\DeskHawk"` |
+| `-NoPath` | Leaves your user `PATH` as it is | `-NoPath` |
+
+Two environment variables do the same as the first two options. Set them in the same terminal before you paste the line. An option wins over its variable.
+
+| Variable | Same as | Example |
+|---|---|---|
+| `DESKHAWK_VERSION` | `-Version` | `$env:DESKHAWK_VERSION = '0.2.1'` |
+| `DESKHAWK_INSTALL_DIR` | `-Dir` | `$env:DESKHAWK_INSTALL_DIR = "$HOME\DeskHawk"` |
+
+**macOS and Linux.** `install.sh` takes a version after `sh -s --` and reads the same two variables. A version given after `sh -s --` wins over the variable. The script never changes your `PATH`; it tells you when the folder is not on it. One example each:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh -s -- 0.2.1
+curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | DESKHAWK_VERSION=0.2.1 sh
+curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | DESKHAWK_INSTALL_DIR="$HOME/bin" sh
+```
+
+For a version that does not exist, both scripts stop with an error before any program is copied.
 
 ### Check that it works
 
@@ -126,9 +161,9 @@ For any other agent, print the skill with `deskhawk skill` and put the text wher
 
 ## Uninstall
 
-1. If you used `--prefer`, take the line out: `deskhawk skill --install claude --no-prefer` (or `codex`).
+1. If you used `--prefer`, take the line out: `deskhawk skill --install claude --no-prefer --force` (or `codex`). `--force` replaces the installed skill file, also one that you have edited.
 2. End the engine host: `deskhawk serve --shutdown`.
-3. Delete the programs. With the install script on Windows that is the folder `%LOCALAPPDATA%\Programs\DeskHawk`; take it out of your user `PATH` too. On macOS and Linux it is `~/.local/bin/deskhawk` and `~/.local/bin/deskhawk-pilot`. With Scoop: `scoop uninstall deskhawk`. With cargo: `cargo uninstall deskhawk`.
+3. Delete the programs. With the install script on Windows that is the folder `%LOCALAPPDATA%\Programs\DeskHawk`; take it out of your user `PATH` too. On macOS and Linux it is `~/.local/bin/deskhawk` and `~/.local/bin/deskhawk-pilot`. If you named another folder, they are there. With Scoop: `scoop uninstall deskhawk`. With cargo: `cargo uninstall deskhawk`.
 4. Delete the skill folder: `~/.claude/skills/deskhawk` for Claude Code, `~/.agents/skills/deskhawk` for Codex.
 5. Delete the records (audit log, a stop, an app limit). Where they are: [Privacy](privacy.md#what-it-keeps-on-your-pc).
 
