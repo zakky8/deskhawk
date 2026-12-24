@@ -328,22 +328,39 @@ async fn say_done_without_a_goal_does_not_end_the_session() {
 
 // ------------------------------------------------------------ event text
 
-/// A busy machine only makes a sample longer, so the fastest one says how long
-/// the path itself takes. A slow batch window makes every sample long. A poll
-/// makes one long only when the change comes soon after the last look, so each
-/// change is made right after the message before it, and a sample whose change
-/// came later than that does not count.
+/// A change should be with the model within 150 ms: the 50 ms batch window and
+/// 100 ms for the rest of the path. This test times the rest: from the change
+/// until the watcher sees it, and from the end of the window until the message
+/// is with the backend. The window is one sleep, which a busy machine can make
+/// several times as long, so the whole path is held against a sleep of the same
+/// length taken beside it: at most 100 ms more. The length the watcher asks for
+/// has an exact test beside the watcher, in `src/session.rs`.
+///
+/// A busy machine only makes a sample longer, so one short sample is enough. A
+/// watcher that polls makes one long only when the change comes soon after the
+/// last look, so each change is made right after the message before it, and a
+/// sample whose change came later than that does not count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_screen_change_can_reach_the_model_as_text_within_150_ms() {
-    const SAMPLES: usize = 5;
+async fn a_screen_change_can_reach_the_model_as_text_within_100_ms_and_the_batch_window() {
+    const REST: Duration = Duration::from_millis(100);
     const SOON: Duration = Duration::from_millis(50);
+    // Well inside the 20 s the session may last.
+    const GIVE_UP: Duration = Duration::from_secs(10);
     let h = Setup::new(ScriptedBackend::new()).start();
     h.ready().await;
 
+    let began = Instant::now();
     let mut took = Vec::new();
+    let mut quick = false;
     let mut last_sent: Option<Instant> = None;
     for n in 10..50 {
         let needle = format!("note {n}");
+        // A sleep as long as the window, beside it: what it costs here, now.
+        let slept = tokio::task::spawn_blocking(|| {
+            let began = Instant::now();
+            std::thread::sleep(Duration::from_millis(50));
+            began.elapsed()
+        });
         let t0 = Instant::now();
         h.desktop.note(&needle);
         let soon = last_sent.is_some_and(|at| Instant::now().duration_since(at) < SOON);
@@ -352,13 +369,21 @@ async fn a_screen_change_can_reach_the_model_as_text_within_150_ms() {
             .wait_for(|m| is_text(m, &needle), WAIT)
             .await
             .expect("the change is sent");
-        let sample = sent.at.duration_since(t0);
+        let whole = sent.at.duration_since(t0);
+        let slept = slept.await.expect("the sleep ends");
         assert!(
-            sample >= Duration::from_millis(45),
-            "the 50 ms batch window was not kept: {sample:?}, before it {took:?}"
+            whole >= Duration::from_millis(45),
+            "the 50 ms batch window was not kept: {whole:?}, before it {took:?}"
         );
         if soon {
-            took.push(sample);
+            let (seen, read) = h.desktop.change_times();
+            let read = read.expect("the watcher reads the timeline");
+            // A watcher that did not wait for this change has no window to
+            // leave out.
+            let seen = seen.filter(|at| *at >= t0).unwrap_or(read);
+            let rest = seen.duration_since(t0) + sent.at.duration_since(read);
+            took.push((rest, whole, slept));
+            quick = rest < REST && whole < slept + REST;
         }
         last_sent = Some(sent.at);
         match sent.msg {
@@ -369,15 +394,14 @@ async fn a_screen_change_can_reach_the_model_as_text_within_150_ms() {
             }
             _ => unreachable!(),
         }
-        if took.len() == SAMPLES {
+        if quick || began.elapsed() > GIVE_UP {
             break;
         }
     }
-    assert_eq!(took.len(), SAMPLES, "the machine is too slow to measure");
-    let fastest = took.iter().min().unwrap();
+    assert!(!took.is_empty(), "the machine is too slow to measure");
     assert!(
-        *fastest < Duration::from_millis(150),
-        "no change was sent within 150 ms: {took:?}"
+        quick,
+        "no change was sent within 100 ms and the batch window; without the window, whole, and a 50 ms sleep: {took:?}"
     );
     h.end().await;
 }

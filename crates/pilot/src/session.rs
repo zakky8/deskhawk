@@ -595,12 +595,15 @@ fn debug_on() -> bool {
 /// `since` and `state` are what the session knew when it asked for the
 /// watcher. They are read there, not here: this thread starts a moment
 /// later, and a change made in that moment must not be lost.
+///
+/// Every pause goes through `nap`, so that a test can keep the time itself.
 fn watch_loop(
     desktop: Arc<dyn Desktop>,
     tx: mpsc::UnboundedSender<Internal>,
     stop: Arc<AtomicBool>,
     mut since: u64,
     mut state: RunState,
+    nap: impl Fn(Duration),
 ) {
     while !stop.load(Ordering::SeqCst) {
         let status = desktop.status();
@@ -616,7 +619,7 @@ fn watch_loop(
         match desktop.wait(since, &WaitUntil::AnyChange, WATCH_WAIT_MS) {
             Ok(result) if !result.changes.is_empty() => {
                 // Let the rest of a burst arrive, then send it as one message.
-                std::thread::sleep(Duration::from_millis(BATCH_WINDOW_MS));
+                nap(Duration::from_millis(BATCH_WINDOW_MS));
                 let (changes, seq) = desktop.changes_since(since);
                 since = seq.max(since);
                 if !changes.is_empty() && tx.send(Internal::Watch(Watch::Changes(changes))).is_err()
@@ -626,7 +629,7 @@ fn watch_loop(
             }
             Ok(_) => {}
             // A desktop that cannot wait is asked again a little later.
-            Err(_) => std::thread::sleep(Duration::from_millis(WATCH_WAIT_MS)),
+            Err(_) => nap(Duration::from_millis(WATCH_WAIT_MS)),
         }
     }
 }
@@ -1236,7 +1239,7 @@ impl State {
         let (desktop, tx, flag) = (self.desktop.clone(), self.int_tx.clone(), stop.clone());
         let spawned = std::thread::Builder::new()
             .name("pilot-watch".into())
-            .spawn(move || watch_loop(desktop, tx, flag, since, state));
+            .spawn(move || watch_loop(desktop, tx, flag, since, state, std::thread::sleep));
         match spawned {
             Ok(handle) => self.watcher = Some((stop, handle)),
             Err(_) => self
@@ -1585,6 +1588,159 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::FakeDesktop;
+    use std::sync::atomic::AtomicUsize;
+
+    use deskhawk_core::{
+        FindHit, Look, Query, Result, Snapshot, Status, Step, StepResult, WaitResult, WindowInfo,
+    };
+
+    /// A desktop with a clock of its own, in milliseconds. Time passes only
+    /// while the watcher waits or naps, so how fast this machine is does not
+    /// matter.
+    struct ClockDesktop {
+        now: Mutex<u64>,
+        /// Looks at the state since time last passed.
+        looks: AtomicUsize,
+        /// When each change is made, in order.
+        changes_at: Vec<u64>,
+        /// The engine is stopped from this moment on.
+        stopped_at: u64,
+        /// The watcher is told to end at this moment.
+        end_at: u64,
+        stop: Arc<AtomicBool>,
+        sent: Mutex<mpsc::UnboundedReceiver<Internal>>,
+        /// What the watcher sent, and when.
+        log: Mutex<Vec<(u64, String)>>,
+    }
+
+    impl ClockDesktop {
+        fn collect(&self, now: u64) {
+            while let Ok(message) = self.sent.lock().unwrap().try_recv() {
+                let what = match message {
+                    Internal::Watch(Watch::Changes(c)) => {
+                        format!("changes {:?}", c.iter().map(|c| c.seq).collect::<Vec<_>>())
+                    }
+                    Internal::Watch(Watch::State(state, _)) => format!("state {state:?}"),
+                    _ => "something else".to_string(),
+                };
+                self.log.lock().unwrap().push((now, what));
+            }
+        }
+
+        fn pass(&self, ms: u64) {
+            let mut now = self.now.lock().unwrap();
+            self.collect(*now);
+            *now += ms;
+            if ms > 0 {
+                self.looks.store(0, Ordering::SeqCst);
+            }
+            if *now >= self.end_at {
+                self.stop.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    impl Desktop for ClockDesktop {
+        fn status(&self) -> Status {
+            let looks = self.looks.fetch_add(1, Ordering::SeqCst);
+            assert!(looks < 3, "the watcher goes round without this clock");
+            let mut status = FakeDesktop::new().status();
+            if *self.now.lock().unwrap() >= self.stopped_at {
+                status.state = RunState::Stopped;
+            }
+            status
+        }
+
+        fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+            let now = *self.now.lock().unwrap();
+            let made = self.changes_at.iter().filter(|at| **at <= now).count() as u64;
+            let new = (since + 1..=made).map(|seq| Change {
+                seq,
+                t_ms: self.changes_at[seq as usize - 1],
+                window: 1,
+                kind: ChangeKind::Note {
+                    text: format!("note {seq}"),
+                },
+            });
+            (new.collect(), made)
+        }
+
+        fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+            assert!(matches!(until, WaitUntil::AnyChange));
+            assert!(timeout_ms > 0, "the watcher would spin");
+            let now = *self.now.lock().unwrap();
+            let waited_ms = match self.changes_at.get(since as usize) {
+                Some(at) => at.saturating_sub(now).min(timeout_ms),
+                None => timeout_ms,
+            };
+            self.pass(waited_ms);
+            let (changes, seq) = self.changes_since(since);
+            Ok(WaitResult {
+                met: !changes.is_empty(),
+                changes,
+                seq,
+                waited_ms,
+            })
+        }
+
+        fn windows(&self) -> Result<Vec<WindowInfo>> {
+            unreachable!()
+        }
+        fn see(&self, _: &WindowSel, _: &SeeOptions) -> Result<Snapshot> {
+            unreachable!()
+        }
+        fn find(&self, _: &Query, _: usize) -> Result<Vec<FindHit>> {
+            unreachable!()
+        }
+        fn act(&self, _: &[Step], _: bool) -> Vec<StepResult> {
+            unreachable!()
+        }
+        fn look(&self, _: &LookTarget, _: u32) -> Result<Look> {
+            unreachable!()
+        }
+        fn stop(&self, _: &str) {
+            unreachable!()
+        }
+    }
+
+    /// The pauses the watcher takes by design, to the millisecond. The numbers
+    /// are written out and not taken from the constants, so that a constant
+    /// that grows fails here.
+    /// The stop here has no change beside it. One that has is noticed
+    /// after the window of that change.
+    #[test]
+    fn the_watcher_sends_a_change_50_ms_after_it_is_made_and_a_stop_within_100_ms() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let desktop = Arc::new(ClockDesktop {
+            now: Mutex::new(0),
+            looks: AtomicUsize::new(0),
+            // Two in one window, one after a pause, one right after the
+            // message before it, one after a wait that ran out.
+            changes_at: vec![5, 35, 120, 171, 333],
+            // Right after the look at the state that follows the last message.
+            stopped_at: 384,
+            end_at: 1_500,
+            stop: stop.clone(),
+            sent: Mutex::new(rx),
+            log: Mutex::new(Vec::new()),
+        });
+        let clock = desktop.clone();
+        watch_loop(desktop.clone(), tx, stop, 0, RunState::Ready, move |nap| {
+            clock.pass(nap.as_millis() as u64)
+        });
+        let expected = [
+            (55, "changes [1, 2]"),
+            (170, "changes [3]"),
+            (221, "changes [4]"),
+            (383, "changes [5]"),
+            (483, "state Stopped"),
+        ];
+        let log = desktop.log.lock().unwrap();
+        let log: Vec<(u64, &str)> = log.iter().map(|(at, what)| (*at, what.as_str())).collect();
+        assert_eq!(log, expected);
+    }
 
     fn report() -> SessionReport {
         SessionReport {
