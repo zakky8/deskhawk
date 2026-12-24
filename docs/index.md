@@ -12,11 +12,11 @@ last_modified_at: 2026-12-24
 
 **Give your agent the desktop. Keep the stop key.**
 
-DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. [Install it](install.md) with one line in PowerShell; it needs no administrator rights. On Windows you see each action as it runs.
+DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only (automatic runs on GitHub's computers), Linux in CI and on virtual displays (screens that exist only in software). [Install it](install.md) with one line in PowerShell (a Windows program for typed commands); the install needs no administrator rights. On Windows you see each action as it runs.
 
 **[Install](install.md)** · [See what has been tested](status.md)
 
-On Windows 11, press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. It downloads the latest release, checks it against its checksum and installs it:
+On Windows 11, press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. It downloads the latest release, checks it against its checksum (a code computed from the contents of the file) and installs it:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
@@ -41,9 +41,9 @@ Names, values, states and places. After each step the reply says what changed an
 
 ## Two modes
 
-**Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands.
+**Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands. A skill is a text file that teaches the agent the commands. MCP is a standard way for AI apps to use other programs.
 
-- **An agent with a shell:** `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. Only Claude in the Claude desktop app (Code tab) was tried. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. [Set it up](claude-code-windows.md)
+- **An agent with a shell** (it can run typed commands): in a terminal, run `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. Only Claude in the Claude desktop app (Code tab) was tried. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. Then start a new session in the Code tab and say: "Use deskhawk to open Calculator and work out 127 times 46." The answer is 5,842. The skill lets Claude click and type [without asking you each time](claude-code-windows.md#does-claude-ask-me-before-each-step). [Set it up](claude-code-windows.md)
 - **An app over MCP:** `deskhawk mcp`. Automatic tests only, no real app tried. [Set it up](mcp.md)
 
 **Assistant mode** is in the works and not released: you type or talk to DeskHawk itself. An experimental [voice pilot](pilot.md) exists and has never been connected to a live provider.
@@ -55,9 +55,9 @@ Names, values, states and places. After each step the reply says what changed an
   <img alt="A line of time. The agent clicks. You use the mouse, and it waits, three seconds at most, then the step is refused. If you let go in time, it goes on 1.5 seconds after your last input. You press Ctrl+Alt+Shift+X, and every step is refused until your Yes in a box on the PC." src="assets/controls-light.png" width="100%">
 </picture>
 
-With Calculator open, `deskhawk limit Calculator` keeps agents inside it, and widening it needs your Yes. The engine and the command open no network connection and send no telemetry. What your agent reads can go to its model provider.
+`Ctrl+Alt+Shift+X` stops the engine, the part of DeskHawk that reads and acts, while it runs, and only your Yes in a box lifts the stop through DeskHawk. With Calculator open, `deskhawk limit Calculator` keeps agents inside it, and widening it needs your Yes. The engine and the command open no network connection and send no telemetry (data about your use, sent to the makers). What your agent reads can go to its model provider.
 
-DeskHawk is not a sandbox. It does not ask before a send, a delete or a payment unless you run `deskhawk confirm on`, and that question misses some. [Safety](safety.md) · [Privacy](privacy.md)
+DeskHawk is not a sandbox (a closed-off space that holds a program in): an agent with a shell can do whatever your account can. It does not ask before a send, a delete or a payment unless you run `deskhawk confirm on`, and that question goes by names and misses some, such as Enter in a chat field. [Safety](safety.md) · [Privacy](privacy.md)
 
 ## What has been tested
 

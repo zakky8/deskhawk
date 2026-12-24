@@ -24,7 +24,7 @@
 
 # DeskHawk: computer use for AI agents on Windows
 
-DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Install it with [one line in PowerShell](#install); it needs no administrator rights. [Every test, with dates](docs/status.md).
+DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only (automatic runs on GitHub's computers), Linux in CI and on virtual displays (screens that exist only in software). Install it with [one line in PowerShell](#install) (a Windows program for typed commands); the install needs no administrator rights. [Every test, with dates](docs/status.md).
 
 **Try it on Windows 11:** install it, open a new terminal and run `deskhawk demo`. No agent and no key.
 
@@ -36,7 +36,7 @@ Recorded on Windows 11 on 2026-12-23, not sped up, with one cut and short pauses
 
 ## Install
 
-Press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. The [script](install.ps1) downloads the latest release, checks it against its checksum and installs it. You need no Rust and no administrator rights.
+Press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. The [script](install.ps1) downloads the latest release, checks it against its checksum (a code computed from the contents of the file) and installs it. You need no Rust and no administrator rights.
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
@@ -48,7 +48,7 @@ DeskHawk is a command: there is no DeskHawk window to open. The programs are not
 
 ## Two modes
 
-**Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands.
+**Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands. A skill is a text file that teaches the agent the commands. MCP is a standard way for AI apps to use other programs.
 
 | Your agent | Set it up | Status |
 |---|---|---|
@@ -57,7 +57,7 @@ DeskHawk is a command: there is no DeskHawk window to open. The programs are not
 | Another agent that can run commands | Give it the text of `deskhawk skill` | Not tested yet |
 | An app over MCP | Add [`deskhawk mcp`](docs/mcp.md) to its settings | Automatic tests only, no real app tried |
 
-Type the command in a terminal. The `--install` ones print `wrote` and the path of the skill, a text file that teaches the agent the commands. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. Start a new session (in the desktop app, in the Code tab) and say: "Use deskhawk to open Calculator and work out 127 times 46." Calculator should open, and the answer is 5,842. Name DeskHawk, or Claude may pick its own tool. The skill lets Claude click and type [without asking you each time](docs/claude-code-windows.md#does-claude-ask-me-before-each-step).
+Type the command in a terminal. The `--install` ones print `wrote` and the path of the skill. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. Start a new session (in the desktop app, in the Code tab) and say: "Use deskhawk to open Calculator and work out 127 times 46." Calculator should open, and the answer is 5,842. Name DeskHawk, or Claude may pick its own tool. The skill lets Claude click and type [without asking you each time](docs/claude-code-windows.md#does-claude-ask-me-before-each-step).
 
 **Assistant mode** is in the works. The plan: you type or talk to DeskHawk itself, and it does the task. What exists is an experimental [voice pilot](docs/pilot.md). It has only met local stand-ins and has never been connected to a live provider.
 
@@ -102,16 +102,16 @@ In the reply every step that is tried ends with one of these words. On Windows t
   <img alt="A line of time. The agent clicks. You use the mouse, and it waits, three seconds at most, then the step is refused. If you let go in time, it goes on 1.5 seconds after your last input. You press Ctrl+Alt+Shift+X, and every step is refused until your Yes in a box on the PC." src="docs/assets/controls-light.png" width="100%">
 </picture>
 
-- **Stop key.** `Ctrl+Alt+Shift+X` stops the engine while it runs. Only your Yes in a box lifts the stop through DeskHawk. If another program holds the key, [`deskhawk status` says so](docs/safety.md#what-the-person-at-the-pc-controls).
+- **Stop key.** `Ctrl+Alt+Shift+X` stops the engine, the part of DeskHawk that reads and acts, while it runs. Only your Yes in a box lifts the stop through DeskHawk. If another program holds the key, [`deskhawk status` says so](docs/safety.md#what-the-person-at-the-pc-controls).
 - **Pause.** The agent's real clicks and keys wait while you use the PC, three seconds at most. If you have not let go in time, the step is refused. A press through a control's own action does not wait.
 - **App limit.** With Calculator open, `deskhawk limit Calculator` keeps agents in that app. They can narrow the limit; widening it needs your Yes.
 - **A question before a risky press.** It goes by names and is [off until you run `deskhawk confirm on`](docs/safety.md#the-question-before-a-risky-press).
 - **Passwords.** Fields marked as password fields are listed without their values.
-- **No telemetry.** The engine and the command open no network connection. Only the voice pilot connects, to the provider you choose. What your agent reads can go to its model provider: [privacy](docs/privacy.md).
+- **No telemetry** (data about your use, sent to the makers). The engine and the command open no network connection. Only the voice pilot connects, to the provider you choose. What your agent reads can go to its model provider: [privacy](docs/privacy.md).
 
 What they do not do:
 
-- DeskHawk is **not a sandbox**. An agent with a shell can do whatever your account can.
+- DeskHawk is **not a sandbox** (a closed-off space that holds a program in). An agent with a shell, which means that it can run typed commands, can do whatever your account can.
 - It does **not ask before a send, a delete or a payment** unless you turn that question on.
 - The question goes by names and [misses some](docs/safety.md#the-question-before-a-risky-press), such as Enter in a chat field.
 
@@ -157,7 +157,7 @@ CI means automatic runs on GitHub's computers.
 | Stop key | CI jobs pressed it. No person has in a test |
 | Pause while you use the PC | Automatic tests, one CI job on macOS, and a run by hand on a virtual Linux display. Not confirmed by a person at a real PC |
 | Question boxes | A CI script answered the risky-press box on Windows. No person has seen the new boxes |
-| Downloads | Checksums and build provenance. No code signature |
+| Downloads | Checksums and build provenance (a signed record of where and how a file was built). No code signature |
 
 [Dates, runs and gaps](docs/status.md).
 
