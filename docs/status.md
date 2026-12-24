@@ -28,7 +28,7 @@ Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (
 
 What the person sees while an agent acts: a badge, a pointer, an outline and a tray icon ([presence](presence.md)). Windows only. What is shown for each step, what is never shown, the times and the settings have automatic tests with a stand-in for the screen and the fake desktop. On the real screen of one Windows 11 PC it has been seen in trial recordings.
 
-Known limits: a voice pilot of version 0.1.6 with a newer engine host shows two pointers, so update both together. A step that still waits for the person or for its turn is not shown as pending. Names that suggest a secret are matched against a list of English words and the common words for a password in German, Spanish, French, Portuguese and Dutch. Other words of those languages, and names in any other language, are not recognised, and the list cannot be complete. Between reading a control's place and a real click on it the layout can shift inside the same window; the click then lands on what is there by then.
+Known limits: a voice pilot of version 0.1.6 does not ask whether the engine host shows a pointer, so with a newer host you see two; update both together. A step that still waits for the person or for its turn is not shown as pending. Names that suggest a secret are matched against a list of English words and the common words for a password in German, Spanish, French, Portuguese and Dutch. Other words of those languages, and names in any other language, are not recognised, and the list cannot be complete. Between reading a control's place and a real click on it the layout can shift inside the same window; the click then lands on what is there by then.
 
 ## Demo
 
@@ -136,7 +136,7 @@ Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, 
 | Skill file, loaded only when the skill is used | 6,499 bytes |
 | `see` reply for the repository's test window, as text | 1,099 bytes |
 
-A model pays roughly one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The optional MCP server adds its tool list only to an app that is set up to use it: 8,030 bytes, and 899 for the instructions, together 8,929.
+As a rule of thumb, a model pays about one token for four bytes of English text. These are byte counts; they were not counted with a model's tokenizer. The optional MCP server adds its tool list only to an app that is set up to use it: 8,030 bytes, and 899 for the instructions, together 8,929.
 
 On one Windows 11 PC (AMD Ryzen 9 5980HX, release build, 30 runs, median, measured 2026-12-18 with `deskhawk bench`):
 

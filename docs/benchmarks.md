@@ -101,7 +101,7 @@ The parts, in bytes:
 | `see` reply for the test window, text | 1,099 bytes |
 | The same reply as JSON | 2,595 bytes |
 
-A model pays roughly one token for four bytes of English text.
+As a rule of thumb, a model pays about one token for four bytes of English text. That was not measured here.
 
 ### What MCP adds
 

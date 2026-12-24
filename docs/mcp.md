@@ -46,7 +46,7 @@ No tool can lift a stop; that takes `deskhawk resume` in a terminal and your Yes
 
 What to know about some of them:
 
-- `apps` prints one line for each program, which can be a hundred lines or more. Giving it a `text` keeps the reply short.
+- `apps` prints one line for each program, which can be a hundred lines or more ([170 programs on one PC](status.md#paste-the-clipboard-and-installed-programs)). Giving it a `text` keeps the reply short.
 - `clipboard` asks you for every single reading. No answer within 30 seconds is a No, and then the reply says nothing about what is on the clipboard. The text can be up to 100,000 characters long, and all of it goes to the model. It is written to no log.
 - `clipboard` and a wider `limit` open no box while you use the mouse or keyboard, or while a step runs: after three seconds of waiting for each the call is refused, and the app can ask again.
 - After a No, or no answer, the same question is not put again for 30 seconds, and all questions together are put at most four times a minute. The app is told how long to wait. When no box could be shown, the reply says that you were not asked. How the box takes a Yes: [the question box](safety.md#the-question-box).
@@ -93,7 +93,7 @@ If the app cannot find `deskhawk`, use the full path. With the install script on
 - A stop or an app limit is kept in your profile folder, which an engine started inside an app that is installed as a Windows package and one started outside it both see. One that 0.1.6 or older saved inside such an app may be known only there. `deskhawk status` and the `status` tool name the folders in use; see the [safety model](safety.md#what-deskhawk-does-not-protect-against).
 - Cancelling in the app does not end an `act` that has begun; the stop key or the `stop` tool does. An `act`, `limit` or `clipboard` that still waits for its turn when the app closes the connection is not run. You are not asked for an app that has left, or has cancelled its request, before the box opens.
 - At most 64 requests, of 4 MiB together, can wait behind a running call, and 16 subscriptions can be open. More are answered with an error; a stop still gets through, as long as the app reads its replies. One request can be 4 MiB long. A longer one is not run, and is answered with an error too.
-- `DESKHAWK_MCP_STRUCTURED=1` adds the reply's data as JSON next to the text. It is off because it makes replies about three times as long.
+- `DESKHAWK_MCP_STRUCTURED=1` adds the reply's data as JSON next to the text. It is off because it makes replies about three times as long ([measured on two replies](benchmarks.md#what-mcp-adds)).
 
 ### Claude Desktop
 
