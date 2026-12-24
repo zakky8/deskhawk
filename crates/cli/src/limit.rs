@@ -52,7 +52,7 @@ use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
 use crate::presence::open_goes_on;
 use crate::private;
 use crate::question::{person_is_free, Answer, NotAsked, Pace};
-use crate::record::read_record;
+use crate::record::{self, read_record};
 use crate::server::Caller;
 use crate::tools::NOTICE;
 
@@ -285,8 +285,8 @@ fn single_quote(c: char) -> bool {
 }
 
 /// The limit on record in one folder. No file is no limit; a file that
-/// cannot be read or understood allows nothing. On macOS and Linux the same
-/// holds for whatever else is in its place, a link that leads to nothing too.
+/// cannot be read or understood allows nothing. So does whatever else is in
+/// its place, and a folder that cannot be one (see [`crate::record`]).
 pub fn read_limit(dir: &Path) -> Allowed {
     let path = dir.join(LIMIT_FILE);
     let text = match read_record(&path, "nothing is allowed until the limit is set again") {
@@ -317,10 +317,7 @@ pub fn read_limit(dir: &Path) -> Allowed {
 pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime) -> io::Result<()> {
     let path = dir.join(LIMIT_FILE);
     let Some(apps) = apps else {
-        return match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return record::remove(&path).map(|_| ());
     };
     private::make_dir(dir)?;
     let line = json!({ "t": Utc::from(now).iso(), "apps": apps });

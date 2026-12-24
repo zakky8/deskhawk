@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::audit::Utc;
 use crate::format::{looks_like_a_quote, plain};
 use crate::private;
-use crate::record::read_record;
+use crate::record::{self, read_record};
 
 pub const DIR_VAR: &str = "DESKHAWK_STATE_DIR";
 pub const STOP_FILE: &str = "stopped";
@@ -139,16 +139,21 @@ pub fn clear_stops<'a>(
 
 /// The stop on record, if there is one. A file that cannot be read or
 /// understood still counts as a stop: the safe reading. So does whatever else
-/// is in its place.
+/// is in its place, and a folder that cannot be one (see [`crate::record`]).
 pub fn read_stop(dir: &Path) -> Option<StopRecord> {
     let path = dir.join(STOP_FILE);
     let text = match read_record(&path, "it counts as a stop") {
         Ok(text) => text,
-        // A link that leads to nothing is there and counts too.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => {
-            return None
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            return Some(StopRecord {
+                time: String::new(),
+                reason: plain(
+                    &format!("stopped (the stop record cannot be read: {e})"),
+                    200,
+                ),
+            })
         }
-        Err(_) => String::new(),
     };
     let value: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
     let field = |name: &str| value.get(name).and_then(Value::as_str).unwrap_or("").trim();
@@ -197,14 +202,12 @@ fn clear_one(dir: &Path) -> io::Result<bool> {
 /// `still_there` looks for the record once it is removed.
 fn clear_and_look(dir: &Path, still_there: &dyn Fn(&Path) -> bool) -> io::Result<bool> {
     let path = dir.join(STOP_FILE);
-    match fs::remove_file(&path) {
+    match record::remove(&path) {
         // Inside a packaged app a private file can hide another one.
-        Ok(()) if still_there(&path) => {
+        Ok(true) if still_there(&path) => {
             Err(io::Error::other("there is still one after it was removed"))
         }
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+        done => done,
     }
 }
 
