@@ -45,6 +45,7 @@ You can have DeskHawk ask you before a press that by its name sends, deletes, pa
 - Windows: right after a step opens a slow dialog, the next read can answer `timeout`. Try again a moment later: it can work once the app has answered the read before. 0.1.6 and 0.2.0 have the same rule. See [docs/platforms.md](docs/platforms.md#windows).
 - With `deskhawk confirm on`, Enter or Space on an item of an open menu can go out without a question, most often on Windows. On macOS and Linux a control that did not answer while its window was read can be pressed without one.
 - With it on, clicks are refused in a window of more than 5,000 elements, also where nothing risky is there. `invoke` works.
+- With it on, the time of a call is not checked again for a step after the Yes to it. So a risky `menu`, or a risky `drag` or `hold` after a window step or a `menu`, can run after the 45 seconds of its call. An app that has stopped waiting by then may send the press again; a second press on that control needs another Yes while it still has a risky name, but an Enter that goes to a text field by then is not asked about.
 
 ### Tested
 
