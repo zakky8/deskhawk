@@ -36,13 +36,13 @@ Recorded on Windows 11 on 2026-12-23, not sped up, with one cut and short pauses
 
 ## Install
 
-In PowerShell on Windows 11. You need no Rust and no administrator rights, and the [script](install.ps1) checks the download against its checksum.
+Press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. The [script](install.ps1) downloads the latest release, checks it against its checksum and installs it. You need no Rust and no administrator rights.
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
 ```
 
-Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key. Close Calculator first, and leave mouse and keyboard alone while it runs.
+The last line it prints begins with `Next: 'deskhawk status'`. Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key, and prints the 144 that it read there. Close Calculator first, and leave mouse and keyboard alone while it runs. [More checks](docs/install.md#check-that-it-works).
 
 DeskHawk is a command: there is no DeskHawk window to open. The programs are not code-signed. Windows may warn you, and Smart App Control may block them: [check your download](SECURITY.md#verify-a-download). The check does not lift a warning or a block. [Other systems and ways to install](docs/install.md).
 
@@ -54,10 +54,10 @@ DeskHawk is a command: there is no DeskHawk window to open. The programs are not
 |---|---|---|
 | Claude Code | `deskhawk skill --install claude` | Tested in the Claude desktop app. Not tested in a terminal |
 | Codex | `deskhawk skill --install codex` | Not tested yet |
-| Another agent with a shell | Give it the text of `deskhawk skill` | Not tested yet |
+| Another agent that can run commands | Give it the text of `deskhawk skill` | Not tested yet |
 | An app over MCP | Add [`deskhawk mcp`](docs/mcp.md) to its settings | Automatic tests only, no real app tried |
 
-If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. Start a new session and say: "Use deskhawk to open Calculator and work out 127 times 46." Name DeskHawk, or Claude may pick its own tool. The skill lets Claude click and type [without asking you each time](docs/claude-code-windows.md#does-claude-ask-me-before-each-step).
+Type the command in a terminal. The `--install` ones print `wrote` and the path of the skill, a text file that teaches the agent the commands. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. Start a new session (in the desktop app, in the Code tab) and say: "Use deskhawk to open Calculator and work out 127 times 46." Calculator should open, and the answer is 5,842. Name DeskHawk, or Claude may pick its own tool. The skill lets Claude click and type [without asking you each time](docs/claude-code-windows.md#does-claude-ask-me-before-each-step).
 
 **Assistant mode** is in the works. The plan: you type or talk to DeskHawk itself, and it does the task. What exists is an experimental [voice pilot](docs/pilot.md). It has only met local stand-ins and has never been connected to a live provider.
 
@@ -142,6 +142,8 @@ Another tool is also the better choice when you need a signed installer, when th
 Read on 2026-12-23 and 2026-12-24 in each project's own pages. None of the other tools was run for this table. [More tools, with sources](docs/alternatives.md).
 
 ## What has been tested
+
+CI means automatic runs on GitHub's computers.
 
 | Part | State |
 |---|---|

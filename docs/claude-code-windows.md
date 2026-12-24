@@ -18,25 +18,25 @@ In the Claude desktop app, yes. In the terminal, no: Claude Code's documentation
 
 ## Set it up
 
-1. Install DeskHawk. In PowerShell:
+1. Install DeskHawk. Press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. It downloads the latest release, checks it against its checksum and installs it:
 
    ```powershell
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
    ```
 
-   [Other ways to install](install.md) include Scoop, cargo and building from source.
+   The last line it prints begins with `Next: 'deskhawk status'`. [Other ways to install](install.md) include Scoop, cargo and building from source.
 
-2. Open a new terminal, so that `deskhawk` is on the PATH, and install the skill. If you use the Claude desktop app, quit it completely and start it again, so that it finds the new PATH too.
+2. Open a new terminal, so that `deskhawk` is on the PATH (the list of folders where Windows looks for commands), and install the skill. If you use the Claude desktop app, quit it completely and start it again, so that it finds the new PATH too.
 
    ```
    deskhawk skill --install claude
    ```
 
-   It writes one file, `~/.claude/skills/deskhawk/SKILL.md`.
+   It writes one file, `~/.claude/skills/deskhawk/SKILL.md`, and prints `wrote` and its path. `~` is your user folder, `%USERPROFILE%`. The file teaches Claude the commands.
 
-3. Start a new Claude Code session.
+3. Start a new Claude Code session, in the desktop app in the Code tab, and ask for [the example below](#example-work-out-127-times-46-in-calculator).
 
-To check DeskHawk by hand, run `deskhawk status` and `deskhawk see`.
+To check DeskHawk by hand, run `deskhawk status` in a terminal: its first line should end in `ready`, or in `paused` when you have just typed. `deskhawk see` prints the controls of the window in front, one on each line. `deskhawk demo` works out a sum in Calculator without an agent ([what each one shows](install.md#check-that-it-works)).
 
 ## Does Claude ask me before each step?
 
@@ -52,14 +52,14 @@ Ask:
 
 In a test on 2026-12-18, a fresh agent in the Claude desktop app loaded the skill, ran four `deskhawk` commands, read `Display is 5,842` and closed Calculator. The run took about 22 seconds, the model's own time included.
 
-A scripted run of a similar task on 2026-12-20 took 4 commands and 4,863 bytes of replies. That is an estimated 1,220 to 1,620 tokens, about what one screenshot costs. The skill file, read once in a session, is not counted; with it the estimate is 2,840 to 3,790 tokens, two to three times one 1280×800 screenshot ([how this was worked out](benchmarks.md#what-a-whole-task-costs-to-read)).
+A scripted run of a similar task on 2026-12-20 took 4 commands and 4,863 bytes of replies. That is an estimated 1,220 to 1,620 tokens (the pieces of text a model counts), about what one screenshot costs. The skill file, read once in a session, is not counted; with it the estimate is 2,840 to 3,790 tokens, two to three times one 1280×800 screenshot ([how this was worked out](benchmarks.md#what-a-whole-task-costs-to-read)).
 
 ## Why does Claude use its own tool instead?
 
-With the skill installed and a request that did not name DeskHawk, Claude chose its built-in computer-use tool in 2 of 2 runs. There are two ways around that:
+With the skill installed and a request that did not name DeskHawk, Claude chose its built-in computer-use tool in 2 of 2 runs on 2026-12-18 ([status](status.md#claude-code)). There are two ways around that:
 
 - Say "use deskhawk" in the request.
-- Run `deskhawk skill --install claude --prefer`. It adds one line, between two marker comments, to your `~/.claude/CLAUDE.md` that tells Claude to use the skill for desktop apps. With that line given to the agent, a plain request worked in 1 of 1 run. `--no-prefer` takes it out.
+- Run `deskhawk skill --install claude --prefer`. It adds one line, between two marker comments, to your `~/.claude/CLAUDE.md` that tells Claude to use the skill for desktop apps. With that line given to the agent, a plain request worked in 1 of 1 run on the same day. `--no-prefer` takes it out.
 
 ## Can I keep Claude inside one app?
 

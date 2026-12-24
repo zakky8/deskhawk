@@ -10,21 +10,33 @@ There are six ways to install DeskHawk. On Windows, use the install script unles
 
 ## With the install script
 
-Windows, in PowerShell:
+Windows: press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
 ```
 
-macOS and Linux:
+macOS and Linux, in the app called Terminal or your own terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh
 ```
 
-Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below apply to these downloads too.
+Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below apply to these downloads too.
 
-From 0.1.5 on, every release archive has signed build provenance. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub listed an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23), and the same workflow makes those of 0.2.0 and later. This is not code signing: Windows and macOS still show their warnings.
+When it worked, the script prints `DeskHawk <version> is installed in <folder>`, and its last line begins with `Next: 'deskhawk status'`. If the checksum differs, it says that nothing was installed.
+
+From 0.1.5 on, every release archive has signed build provenance, a record of where and how it was built. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub listed an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23), and the same workflow makes those of 0.2.0 and later. This is not code signing: Windows and macOS still show their warnings.
+
+### Check that it works
+
+Open a new terminal: one that was open before the install does not know the new `PATH`. On macOS and Linux, add `~/.local/bin` to your `PATH` first if the script said so, and turn on what the system asks for: permissions on [macOS](platforms.md#macos), the accessibility switch on [Linux](platforms.md#linux). Without them `deskhawk see` can fail, and on a Mac the first line of `deskhawk status` ends with what is missing. Then type:
+
+| Command | What you should see |
+|---|---|
+| `deskhawk status` | A first line with the version and the system that ends in `ready`, or in `paused` when you have just typed; then a few lines on the engine and its folders |
+| `deskhawk see` | The controls of the window in front, here the terminal itself, one on each line ([how to read them](commands.md#deskhawk-see)) |
+| `deskhawk demo` | Windows only. Close Calculator first and leave mouse and keyboard alone. Calculator opens, `12*12=` is typed, and the 144 on its display is printed |
 
 ### After an upgrade
 
@@ -39,11 +51,13 @@ From 0.1.5 on, every release archive has signed build provenance. `gh attestatio
 2. Check the download: `Get-FileHash deskhawk-<version>-windows-x64.zip -Algorithm SHA256` must print the value in `SHA256SUMS.txt`.
 3. Unzip it and put the folder on your `PATH`.
 
-The programs are not code-signed, so Windows may show a warning the first time you run one.
+The programs are not code-signed (they carry no signature that names their maker), so Windows may show a warning the first time you run one.
 
 The programs hold the Visual C++ runtime themselves. Those of 0.1.6 and older do not: if one of them says that `VCRUNTIME140.dll` is missing, install the current version.
 
 ## Windows, with Scoop
+
+Scoop is an installer for Windows that you use from a terminal. If you have it:
 
 ```
 scoop bucket add deskhawk https://github.com/zakky8/deskhawk
@@ -60,7 +74,7 @@ These programs are built in CI. The same source has run against a real calculato
 
 ## Any system, with cargo
 
-You need Rust 1.95 or newer. On Windows you also need the MSVC build tools.
+cargo is the build tool that comes with Rust. You need Rust 1.95 or newer. On Windows you also need the MSVC build tools.
 
 ```
 cargo install --git https://github.com/zakky8/deskhawk --locked --tag v0.2.1 deskhawk
@@ -82,11 +96,19 @@ The program is `target/release/deskhawk`. Put it on your `PATH`.
 
 ### Claude Code
 
+In a terminal:
+
 ```
 deskhawk skill --install claude
 ```
 
-This writes `~/.claude/skills/deskhawk/SKILL.md`. If you use the Claude desktop app, quit it completely and start it again, so that it finds the new `PATH`. Start a new Claude Code session and ask for something in a desktop app, for example "open Notepad and type hello". Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act, `deskhawk act` among them, so Claude Code does not ask you before each of those ([what that means](safety.md#what-deskhawk-does-not-protect-against)); `limit`, `confirm`, `apps`, `clipboard`, `resume`, `serve`, `skill`, `bench`, `mcp` and `pilot` still ask you.
+This writes `~/.claude/skills/deskhawk/SKILL.md`, a text file that teaches Claude the commands, and prints `wrote` and its path (`already up to date:` when the same file is there). `~` is your home folder, on Windows `%USERPROFILE%`. If you use the Claude desktop app, quit it completely and start it again, so that it finds the new `PATH`. Start a new Claude Code session, in the desktop app in the Code tab, and ask:
+
+> Use deskhawk to open Calculator and work out 127 times 46.
+
+Calculator should open, and the answer is 5,842. [More on Claude Code on Windows](claude-code-windows.md).
+
+Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act, `deskhawk act` among them, so Claude Code does not ask you before each of those ([what that means](safety.md#what-deskhawk-does-not-protect-against)); `limit`, `confirm`, `apps`, `clipboard`, `resume`, `serve`, `skill`, `bench`, `mcp` and `pilot` still ask you.
 
 An agent can still reach for its own desktop tool first unless the request names DeskHawk. One standing line fixes that: "For anything in a desktop app or window on this computer, use the deskhawk skill." Putting that line in your `CLAUDE.md` is the way to make DeskHawk the default: `deskhawk skill --install claude --prefer` adds it in a marked block, only when you run it, and `--no-prefer` takes it out ([details](commands.md#skill)). Test results are on the [status page](status.md#claude-code).
 

@@ -16,13 +16,13 @@ DeskHawk is an open-source computer use tool for AI agents on Windows. It reads 
 
 **[Install](install.md)** · [See what has been tested](status.md)
 
-In PowerShell on Windows 11:
+On Windows 11, press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. It downloads the latest release, checks it against its checksum and installs it:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
 ```
 
-Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key. Close Calculator first, and leave mouse and keyboard alone while it runs.
+Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key, and prints the 144 that it read there. Close Calculator first, and leave mouse and keyboard alone while it runs.
 
 The programs are not code-signed. Windows may warn you, and Smart App Control may block them: [check your download](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md#verify-a-download). The check does not lift a warning or a block.
 
@@ -60,6 +60,8 @@ With Calculator open, `deskhawk limit Calculator` keeps agents inside it, and wi
 DeskHawk is not a sandbox. It does not ask before a send, a delete or a payment unless you run `deskhawk confirm on`, and that question misses some. [Safety](safety.md) · [Privacy](privacy.md)
 
 ## What has been tested
+
+CI means automatic runs on GitHub's computers.
 
 | Part | State |
 |---|---|
