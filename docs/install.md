@@ -22,13 +22,13 @@ macOS and Linux, in the app called Terminal or your own terminal:
 curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh
 ```
 
-Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. On Windows, if DeskHawk is already in that folder, the script first ends the running engine host, the part of DeskHawk that stays in the background, so that the files can be replaced. When it adds the folder to `PATH`, names in your user `PATH` such as `%USERPROFILE%` are written back as the folders they stand for. The download goes into a temporary folder that is removed at the end.
+Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. On Windows, if DeskHawk is already in that folder, the script first ends the running engine host, the part of DeskHawk that stays in the background, so that the files can be replaced. It adds the folder at the end of your user `PATH`, unless it is there already, and leaves the rest of it as it is. The kind of the value, plain or expanding, never changes. The download goes into a temporary folder that is removed at the end.
 
 The command downloads and runs a script because one pasted line then does the download, the check and the copying; to read the script before you run it, open [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh).
 
-CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below, for [Windows](#windows-from-a-release) and for [macOS](#macos-and-linux-from-a-release), apply to these downloads too.
+CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners, and then `deskhawk --fake demo`, on a pretend desktop, on each; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below, for [Windows](#windows-from-a-release) and for [macOS](#macos-and-linux-from-a-release), apply to these downloads too.
 
-When it worked, the script prints `DeskHawk <version> is installed in <folder>`, and its last line begins with `Next: 'deskhawk status'`. If the checksum differs, it says that nothing was installed.
+When it worked, the script prints `DeskHawk <version> is installed in <folder>`. Its last two lines name the first thing to try (`deskhawk demo` on Windows; on macOS and Linux `deskhawk --fake demo`, on a pretend desktop) and then `deskhawk skill --install claude`. The demo is in 0.2.0 and newer; when you install a 0.1 version, the last line begins with `Next: 'deskhawk status'` instead. If the checksum differs, it says that nothing was installed.
 
 From 0.1.5 on, every release archive has signed build provenance, a record of where and how it was built. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub listed an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23), and the same workflow makes those of 0.2.0 and later. This is not code signing: Windows and macOS still show their warnings.
 
@@ -43,7 +43,7 @@ From 0.1.5 on, every release archive has signed build provenance, a record of wh
 | Option | What it does | Example |
 |---|---|---|
 | `-Version` | Installs the release you name, not the latest | `-Version 0.2.1` |
-| `-Dir` | Installs into the folder you name. Give the full path: it goes on your `PATH` as you write it | `-Dir "$HOME\DeskHawk"` |
+| `-Dir` | Installs into the folder you name. Give the full path. A name such as `%LOCALAPPDATA%` in it is replaced by the folder it stands for, and that folder goes on your `PATH` | `-Dir "$HOME\DeskHawk"` |
 | `-NoPath` | Leaves your user `PATH` as it is | `-NoPath` |
 
 Two environment variables do the same as the first two options. Set them in the same terminal before you paste the line. An option wins over its variable.
@@ -69,9 +69,10 @@ Open a new terminal: one that was open before the install does not know the new 
 
 | Command | What you should see |
 |---|---|
+| `deskhawk demo` | Windows only. Close Calculator first and leave mouse and keyboard alone. Calculator opens, `12*12=` is typed, and the 144 on its display is printed. It has run on one Windows 11 PC only ([status](status.md#demo)); to see it work anywhere else, use `deskhawk --fake demo`, on a pretend desktop |
+| `deskhawk --fake demo` | Any system. The same sum on a pretend desktop: nothing shows on the screen and no key is real. The steps and the 144 are printed. Before a second run, end the pretend desktop with `deskhawk --fake serve --shutdown` |
 | `deskhawk status` | A first line with the version and the system that ends in `ready`, or in `paused` when you have just typed; then a few lines on the engine and its folders |
 | `deskhawk see` | The controls of the window in front, here the terminal itself, one on each line ([how to read them](commands.md#deskhawk-see)) |
-| `deskhawk demo` | Windows only. Close Calculator first and leave mouse and keyboard alone. Calculator opens, `12*12=` is typed, and the 144 on its display is printed |
 
 ### After an upgrade
 

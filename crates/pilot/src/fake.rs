@@ -43,6 +43,10 @@ struct Inner {
     seq: u64,
     timeline: Vec<Change>,
     last_change: Instant,
+    /// When a wait for any change last returned with one.
+    change_seen: Option<Instant>,
+    /// When changes were last read from the timeline.
+    changes_read: Option<Instant>,
     /// Front to back; the first one is focused.
     windows: Vec<Win>,
     /// A window in front that is not in the list, by its id.
@@ -166,6 +170,8 @@ impl FakeDesktop {
                 seq: 0,
                 timeline: Vec::new(),
                 last_change: now,
+                change_seen: None,
+                changes_read: None,
                 windows: vec![main_window()],
                 unlisted_front: None,
                 next_ref: 6,
@@ -338,6 +344,13 @@ impl FakeDesktop {
                 },
             );
         }
+    }
+
+    /// When a wait for any change last returned with one, and when changes were
+    /// last read from the timeline.
+    pub fn change_times(&self) -> (Option<Instant>, Option<Instant>) {
+        let inner = self.lock();
+        (inner.change_seen, inner.changes_read)
     }
 
     /// How many times `act` was called at all.
@@ -965,7 +978,10 @@ impl Desktop for FakeDesktop {
     }
 
     fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
-        let inner = self.lock();
+        let mut inner = self.lock();
+        if inner.seq > since {
+            inner.changes_read = Some(Instant::now());
+        }
         (
             inner
                 .timeline
@@ -985,6 +1001,9 @@ impl Desktop for FakeDesktop {
             let met = Self::condition_met(&inner, since, until);
             let now = Instant::now();
             if met || now >= deadline {
+                if met && matches!(until, WaitUntil::AnyChange) {
+                    inner.change_seen = Some(now);
+                }
                 return Ok(WaitResult {
                     met,
                     changes: inner
