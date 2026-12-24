@@ -4,6 +4,11 @@ name: Linux desktop
 # separate from CI because it needs a display server and an accessibility bus.
 on:
   workflow_dispatch:
+    inputs:
+      record:
+        description: "Run the task record in place of the two desktop jobs"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["crates/linux/**", "crates/cli/src/limit.rs", "crates/cli/src/pipe_unix.rs", "crates/cli/src/question.rs", "crates/cli/src/question/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh"]
@@ -17,6 +22,7 @@ env:
 jobs:
   x11:
     name: X11 with a GTK app
+    if: ${{ !inputs.record }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
@@ -34,6 +40,7 @@ jobs:
 
   wayland:
     name: Wayland with a GTK app
+    if: ${{ !inputs.record }}
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
@@ -48,3 +55,32 @@ jobs:
         run: cargo build --locked -p deskhawk
       - name: Drive a calculator
         run: bash .github/scripts/linux-wayland.sh "$PWD/target/debug/deskhawk"
+
+  # Only when the workflow is started by hand with "record" ticked. Ubuntu
+  # 24.04, because that is the system the record script was tried on.
+  record:
+    name: Task record on X11 and Wayland
+    if: ${{ inputs.record }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Desktop packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb weston dbus-x11 at-spi2-core libatk-adaptor openbox galculator mousepad thunar zenity xdotool xclip libglib2.0-bin
+      - name: Build
+        run: cargo build --locked --release -p deskhawk
+      - name: Record ten tasks, three runs each
+        run: bash .github/scripts/linux-task-record.sh "$PWD/target/release/deskhawk" "$PWD/task-record" 3
+      - name: Keep the record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-record-linux
+          path: |
+            task-record/task-record-linux.json
+            task-record/task-record-linux.md
+          if-no-files-found: error
