@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Cursor
 description: How to add DeskHawk to Cursor as an MCP server or through AGENTS.md, and what could not be confirmed or tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Cursor

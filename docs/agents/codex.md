@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Codex
 description: How to add DeskHawk to the Codex command line program as a skill or as an MCP server, what its Linux sandbox blocks, and what was tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Codex

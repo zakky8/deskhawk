@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Claude Code
 description: How to add DeskHawk to Claude Code as a skill or as an MCP server, one request to try, and what was tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Claude Code
