@@ -1509,6 +1509,28 @@ fn inside_the_app_limit_the_person_is_asked_and_the_limit_still_holds_after_a_ye
     assert_eq!(trial.desktop.take_done(), [""; 0]);
 }
 
+/// The last look at what a step would press reads a window, which takes its
+/// time. A limit that got narrower during that holds.
+#[test]
+fn a_limit_that_gets_narrower_during_the_last_look_holds() {
+    for step in [invoke("e12"), key("enter"), click(SEND)] {
+        let trial = Trial::new("limit-look", yes);
+        // Nothing is risky here, so no box takes part.
+        trial.desktop.alter("e12", |e| e.name = "Save".into());
+        let apps = BTreeSet::from(["fakenotes".to_string()]);
+        trial.store.save(Some(&apps)).unwrap();
+        let store = trial.store.clone();
+        trial.desktop.while_it_waits(move |desktop| {
+            desktop.at_the_next_look(move |_| {
+                store.save(Some(&BTreeSet::new())).unwrap();
+            });
+        });
+        let result = trial.act(step);
+        assert_eq!(result.error, Some(ErrorCode::OutOfScope), "{result:?}");
+        assert_eq!(trial.desktop.take_done(), [""; 0]);
+    }
+}
+
 /// What a read that stops early leaves out.
 type Cut = fn(&mut Vec<Element>);
 

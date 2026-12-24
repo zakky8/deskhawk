@@ -1527,6 +1527,12 @@ impl FakeDesktop {
         *self.after_a_look.lock().unwrap() = Some((false, Box::new(what)));
     }
 
+    /// Let this happen as soon as a window or a point is looked at next.
+    #[cfg(test)]
+    pub(crate) fn at_the_next_look(&self, what: impl FnOnce(&FakeDesktop) + Send + 'static) {
+        *self.after_a_look.lock().unwrap() = Some((true, Box::new(what)));
+    }
+
     /// Let this happen while the next step that is not one for a whole window
     /// waits: after the engine got it, and before the last questions it asks
     /// ahead of its input. No clock and no other thread is needed for it.
