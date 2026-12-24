@@ -5,7 +5,7 @@ last_modified_at: 2026-12-24
 ---
 
 <p>
-  <img alt="DeskHawk" src="assets/brand/lockup-light-2x.png" width="320">
+  <img alt="DeskHawk" src="assets/brand/lockup-light-2x.png" width="320" height="62">
 </p>
 
 # DeskHawk: computer use for AI agents on Windows
@@ -26,15 +26,17 @@ Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Cal
 
 The programs are not code-signed. Windows may warn you, and Smart App Control may block them: [check your download](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md#verify-a-download). The check does not lift a warning or a block.
 
-![A screen recording. In Calculator the key 1 is already pressed, with an outline and a tick. Then 2 7 × 4 6 = are pressed one after the other, each with an outline and a pointer on it, and 5,842 appears. Then the word safety is typed into the file search of a GitHub page and the matching file shows. A badge at the top says what each step does and how it ended](assets/demo.gif)
+<p>
+  <img alt="A screen recording. In Calculator the key 1 is already pressed, with an outline and a tick. Then 2 7 × 4 6 = are pressed one after the other, each with an outline and a pointer on it, and 5,842 appears. Then the word safety is typed into the file search of a GitHub page and the matching file shows. A badge at the top says what each step does and how it ended" src="assets/demo.gif" width="960" height="540">
+</p>
 
 Recorded on Windows 11 on 2026-12-23, not sped up, with one cut and short pauses between steps. A script chose the steps, not a model; `by claude` is only the name it gave.
 
 ## How it works
 
 <picture>
-  <source media="(max-width: 600px)" srcset="assets/xray-phone-light.png">
-  <img alt="A drawing of the Calculator window with five outlined controls. Each is tied to its line in the reply of deskhawk see, for example the equals key to: e36 button Equals [1558,1218 513x143] invoke. The Memory recall key reads as disabled. Five of 41 control lines are shown, from a run of version 0.1.5 on 2026-12-20." src="assets/xray-light.png" width="100%">
+  <source media="(max-width: 600px)" srcset="assets/xray-phone-light.png" width="1008" height="2318">
+  <img alt="A drawing of the Calculator window with five outlined controls. Each is tied to its line in the reply of deskhawk see, for example the equals key to: e36 button Equals [1558,1218 513x143] invoke. The Memory recall key reads as disabled. Five of 41 control lines are shown, from a run of version 0.1.5 on 2026-12-20." src="assets/xray-light.png" width="2024" height="1265">
 </picture>
 
 Names, values, states and places. After each step the reply says what changed and how the step ended: `confirmed`, `no_change`, `unverified`, `refused`, `failed`, or `skipped` after a failed or refused step, unless the agent passes `--keep-going`.
@@ -51,8 +53,8 @@ Names, values, states and places. After each step the reply says what changed an
 ## The controls are yours
 
 <picture>
-  <source media="(max-width: 600px)" srcset="assets/controls-phone-light.png">
-  <img alt="A line of time. The agent clicks. You use the mouse, and it waits, three seconds at most, then the step is refused. If you let go in time, it goes on 1.5 seconds after your last input. You press Ctrl+Alt+Shift+X, and every step is refused until your Yes in a box on the PC." src="assets/controls-light.png" width="100%">
+  <source media="(max-width: 600px)" srcset="assets/controls-phone-light.png" width="1008" height="1358">
+  <img alt="A line of time. The agent clicks. You use the mouse, and it waits, three seconds at most, then the step is refused. If you let go in time, it goes on 1.5 seconds after your last input. You press Ctrl+Alt+Shift+X, and every step is refused until your Yes in a box on the PC." src="assets/controls-light.png" width="2024" height="695">
 </picture>
 
 `Ctrl+Alt+Shift+X` stops the engine, the part of DeskHawk that reads and acts, while it runs, and only your Yes in a box lifts the stop through DeskHawk. With Calculator open, `deskhawk limit Calculator` keeps agents inside it, and widening it needs your Yes. The engine and the command open no network connection and send no telemetry (data about your use, sent to the makers). What your agent reads can go to its model provider.

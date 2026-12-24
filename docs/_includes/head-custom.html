@@ -3,6 +3,10 @@
   main a[href], .footer a[href] { text-decoration: underline; text-underline-offset: 0.15em; }
   main a[href]:hover, .footer a[href]:hover { text-decoration-thickness: 2px; }
   a[href]:focus-visible { outline: 2px solid; outline-offset: 2px; }
+  /* A picture with width and height keeps its shape when the page is narrower. */
+  .markdown-body img { height: auto; }
+  /* The theme's colours for numbers and names in code are too pale on its grey: 3.3 and 4.48 to 1. This is 5.05. */
+  .highlight .m, .highlight .mi, .highlight .mf, .highlight .nv { color: #007777; }
   .show-on-focus:focus { top: 0; left: 0; background-color: #fff; }
 </style>
 <link rel="icon" href="{{ "/assets/brand/favicon.ico" | relative_url }}" sizes="32x32">

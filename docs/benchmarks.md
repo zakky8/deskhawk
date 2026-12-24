@@ -125,8 +125,8 @@ Nothing is sent twice unless `DESKHAWK_MCP_STRUCTURED=1` asks for the data as JS
 ## What a whole task costs to read
 
 <picture>
-  <source media="(max-width: 600px)" srcset="assets/cost-phone-light.png">
-  <img alt="Bars of estimated input tokens. One look at a small window: 275 to 370. The replies of a whole Calculator task: 1,220 to 1,620. The same task with the skill file: 2,840 to 3,790. One 1280×800 screenshot: 1,334, calculated. The commands the agent writes are not counted, and no screenshot tool was run." src="assets/cost-light.png" width="100%">
+  <source media="(max-width: 600px)" srcset="assets/cost-phone-light.png" width="1008" height="1321">
+  <img alt="Bars of estimated input tokens. One look at a small window: 275 to 370. The replies of a whole Calculator task: 1,220 to 1,620. The same task with the skill file: 2,840 to 3,790. One 1280×800 screenshot: 1,334, calculated. The commands the agent writes are not counted, and no screenshot tool was run." src="assets/cost-light.png" width="2024" height="790">
 </picture>
 
 These are the replies of every command in a task, added up. The command lines the agent writes are not counted, and neither is the skill file above, which is read once.

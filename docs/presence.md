@@ -12,7 +12,9 @@ Presence is on by default. It works on Windows only for now. On macOS and Linux 
 
 ## What you see
 
-![A frame of the recording: the badge at the top of the screen says by claude, Clicking Equals, and names the stop key. In Calculator, DeskHawk's pointer is on the equals key, which has an outline and a tick, and the display shows 5,842](assets/presence.png)
+<p>
+  <img alt="A frame of the recording: the badge at the top of the screen says by claude, Clicking Equals, and names the stop key. In Calculator, DeskHawk's pointer is on the equals key, which has an outline and a tick, and the display shows 5,842" src="assets/presence.png" width="1280" height="720">
+</p>
 
 | Part | What it means |
 |---|---|
@@ -60,8 +62,8 @@ The stop key is at the right end of the line, after a small square that stands f
 ### How a step ended
 
 <picture>
-  <source media="(max-width: 600px)" srcset="assets/outcomes-phone-light.png">
-  <img alt="One button with the five outlines a step can end with. Closed amber and a tick, confirmed: it ran, and the screen changed. White dashes and two bars, no_change: it ran, and nothing changed. Closed white and a ring, unverified: it ran, and the result could not be confirmed. Red corners and a slash, refused: it was held back, for example by a stop. Red with a gap and a cross, failed: it could not run, or only in part." src="assets/outcomes-light.png" width="100%">
+  <source media="(max-width: 600px)" srcset="assets/outcomes-phone-light.png" width="1008" height="1022">
+  <img alt="One button with the five outlines a step can end with. Closed amber and a tick, confirmed: it ran, and the screen changed. White dashes and two bars, no_change: it ran, and nothing changed. Closed white and a ring, unverified: it ran, and the result could not be confirmed. Red corners and a slash, refused: it was held back, for example by a stop. Red with a gap and a cross, failed: it could not run, or only in part." src="assets/outcomes-light.png" width="2024" height="537">
 </picture>
 
 | Outline | Sign on its corner, if there is one | The badge says |
