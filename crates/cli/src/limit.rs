@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::marks::{is_mark, unseen};
 use deskhawk_core::menu;
-use deskhawk_core::place::{fits_in_call, Display};
+use deskhawk_core::place::{fits_in_call, time_left_in_call, Display};
 use deskhawk_core::risk::can_be_pressed;
 use deskhawk_core::{
     drag_echo, listed_owners, program_called, program_named, Bounds, Change, ChangeKind, Desktop,
@@ -1753,7 +1753,7 @@ impl Limited {
                 // how long the call has run.
                 not_run(index, step, e.code, e.message)
             } else if confirm::presses(step) && self.store.confirm.on() {
-                let (result, told) = self.press(step, &mut running);
+                let (result, told) = self.press(steps, index, called, &mut running);
                 in_engine = told;
                 result
             } else if waits && !allowed.is_limited() {
@@ -1946,13 +1946,25 @@ impl Limited {
     /// is the gate the step holds. It is given back while the person is asked,
     /// so that the box can open.
     ///
+    /// The step is the one at `index` of a call that began at `called`. The
+    /// question takes time of that call, so the box is open no longer than the
+    /// step can still wait, and after a Yes the time is checked again.
+    ///
     /// Also says whether the engine saw the step last, and so told the
     /// watcher of its end.
     fn press<'a>(
         &'a self,
-        step: &Step,
+        steps: &[Step],
+        index: usize,
+        called: Instant,
         running: &mut Option<RwLockReadGuard<'a, ()>>,
     ) -> (StepResult, bool) {
+        let step = &steps[index];
+        // The look after a Yes needs a part of what is left.
+        let time_left = || {
+            time_left_in_call(steps, index, called.elapsed())
+                .map(|left| left.saturating_sub(FOCUS_BACK))
+        };
         let mut agreed: Option<Pressing> = None;
         loop {
             let looked = match &agreed {
@@ -1969,6 +1981,11 @@ impl Limited {
                     return (not_run(0, step, ErrorCode::StaleRef, CHANGED.into()), false)
                 }
                 _ => {
+                    if agreed.is_some() {
+                        if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
+                            return (not_run(0, step, e.code, e.message), false);
+                        }
+                    }
                     let bounds = Pass {
                         limited: self,
                         step: &checked,
@@ -1991,7 +2008,8 @@ impl Limited {
                 return (not_run(0, step, ErrorCode::StaleRef, CHANGED.into()), false);
             }
             drop(running.take());
-            if let Err(e) = confirm::ask_about(&self.store, self.inner.as_ref(), &asks) {
+            let asked = confirm::ask_about(&self.store, self.inner.as_ref(), &asks, &time_left);
+            if let Err(e) = asked {
                 return (not_run(0, step, e.code, e.message), false);
             }
             *running = self.store.acting();

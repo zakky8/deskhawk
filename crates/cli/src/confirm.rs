@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use deskhawk_core::risk::{can_be_pressed, risk_of, Risk, RiskKind};
-use deskhawk_core::{Desktop, Element, Error, Result, Step, WindowInfo};
+use deskhawk_core::{Desktop, Element, Error, Result, Step, WindowInfo, MAX_WAIT_MS};
 use deskhawk_scene::keys::{parse_chord, VK_RETURN, VK_SPACE};
 use serde_json::{json, Map, Value};
 
@@ -58,6 +58,10 @@ pub const MISSES: &str =
     "not asked about: Enter or a typed line break in a text field that sends, as in a chat app; the rest: https://zakky8.github.io/deskhawk/safety.html#the-question-before-a-risky-press";
 /// The record on disk is read again when it is older than this.
 const RELOAD: Duration = Duration::from_millis(250);
+/// A box about a press is open for this long at least, or nobody is asked. A
+/// Yes needs a pause of a second first, some systems show two boxes one after
+/// the other, and the person has to read what is asked.
+const SHORTEST: Duration = Duration::from_secs(5);
 /// Most characters of a name or a title in the question.
 const NAME_CHARS: usize = 60;
 
@@ -392,7 +396,11 @@ fn off_question() -> String {
 /// One question, and what goes with it.
 struct Put<'a> {
     title: &'a str,
-    text: String,
+    /// The text for a box that is open this long.
+    text: &'a dyn Fn(Duration) -> String,
+    /// How long the box may be open from now on. An error when that is too
+    /// short to ask anybody.
+    time: &'a dyn Fn() -> Result<Duration>,
     /// The line for the audit log, without the answer.
     line: Value,
     /// A Yes counts for nothing once the caller has left.
@@ -407,7 +415,7 @@ fn put(
     store: &LimitStore,
     desktop: &dyn Desktop,
     question: Put<'_>,
-    ask: &dyn Fn(&str, &str) -> Answer,
+    ask: &dyn Fn(&str, &str, Duration) -> Answer,
     waits: &Waits,
     audit: Option<&Mutex<Audit>>,
     caller: Caller<'_>,
@@ -415,6 +423,7 @@ fn put(
     let Put {
         title,
         text,
+        time,
         mut line,
         needs_caller,
     } = question;
@@ -422,9 +431,12 @@ fn put(
     if (caller.gone)() {
         return Err(left());
     }
+    // Nobody waits for a box that has no time.
+    time()?;
     person_is_free(desktop, waits.person)?;
     // Before the steps are held up: they are only for a box that opens.
     store.pace.may_ask(title).map_err(Error::refused)?;
+    let mut no_time = None;
     let answer = {
         let Some(_no_step_runs) = store.asking_within(waits.steps) else {
             return Err(Error::refused(
@@ -437,8 +449,18 @@ fn put(
             return Err(left());
         }
         person_is_free(desktop, Duration::ZERO)?;
-        store.pace.ask(title, || ask(title, &text))
+        // The waits have used up time, so it is worked out only now.
+        store.pace.ask(title, || match time() {
+            Ok(time) => ask(title, &text(time), time),
+            Err(e) => {
+                no_time = Some(e.clone());
+                Err(e.message)
+            }
+        })
     };
+    if let Some(e) = no_time {
+        return Err(e);
+    }
     let answered = match answer {
         Err(NotAsked::NotNow(why)) => return Err(Error::refused(why)),
         Err(NotAsked::NoBox(why)) => {
@@ -471,9 +493,30 @@ fn put(
     answered
 }
 
+/// How long the box about a press is open when an answer counts for `left`
+/// more, or without an end. In whole seconds, as its text names them.
+fn open_for(most: Duration, left: Option<Duration>) -> Result<Duration> {
+    let Some(left) = left else {
+        return Ok(most);
+    };
+    if left < SHORTEST {
+        return Err(Error::refused(format!(
+            "too little of the {} s of this call is left to ask the person; send this step in another call",
+            MAX_WAIT_MS / 1000
+        )));
+    }
+    Ok(most.min(Duration::from_secs(left.as_secs())))
+}
+
 /// Ask the person about this press. `Ok` only after a Yes to it. An error
-/// says why it is not pressed.
-pub fn ask_about(store: &LimitStore, desktop: &dyn Desktop, what: &Pressing) -> Result<()> {
+/// says why it is not pressed. `time_left` tells how much longer an answer
+/// counts, and `None` for a step whose call gives it no end.
+pub fn ask_about(
+    store: &LimitStore,
+    desktop: &dyn Desktop,
+    what: &Pressing,
+    time_left: &dyn Fn() -> Option<Duration>,
+) -> Result<()> {
     let nobody: (TimedAsk, Waits) = (
         Arc::new(|_, _, _| Err("without an engine host there is nobody to ask".into())),
         Waits::default(),
@@ -481,7 +524,8 @@ pub fn ask_about(store: &LimitStore, desktop: &dyn Desktop, what: &Pressing) -> 
     let (ask, waits) = store.confirm.ask.get().unwrap_or(&nobody);
     let question = Put {
         title: PRESS_TITLE,
-        text: press_question(what, waits.answer),
+        text: &|time| press_question(what, time),
+        time: &|| open_for(waits.answer, time_left()),
         line: json!({
             "confirm": "ask",
             "kind": what.risk.kind.word(),
@@ -493,7 +537,7 @@ pub fn ask_about(store: &LimitStore, desktop: &dyn Desktop, what: &Pressing) -> 
         store,
         desktop,
         question,
-        &|title, text| ask(title, text, waits.answer),
+        ask.as_ref(),
         waits,
         store.confirm.audit.get().map(|a| a.as_ref()),
         Caller {
@@ -552,12 +596,22 @@ pub fn answer(
         Some(false) => {
             let question = Put {
                 title: OFF_TITLE,
-                text: off_question(),
+                text: &|_| off_question(),
+                // It stays until it is answered, or as long as `ask` lets it.
+                time: &|| Ok(waits.answer),
                 line: json!({ "confirm": "ask off" }),
                 // The answer is the person's own, so it counts all the same.
                 needs_caller: false,
             };
-            if let Err(e) = put(store, desktop, question, ask, waits, audit, caller) {
+            if let Err(e) = put(
+                store,
+                desktop,
+                question,
+                &|title, text, _| ask(title, text),
+                waits,
+                audit,
+                caller,
+            ) {
                 let message = format!("confirm stays on: {}", e.message);
                 return failed(&Error::new(e.code, message));
             }

@@ -70,6 +70,19 @@ impl Trial {
         answer: impl Fn(&FakeDesktop) -> Answer + Send + Sync + 'static,
         waits: Waits,
     ) -> Self {
+        let answer = move |desktop: &FakeDesktop, time| {
+            assert_eq!(time, QUICK.answer);
+            answer(desktop)
+        };
+        Self::off_timed(name, answer, waits)
+    }
+
+    /// As `off_with`, and `answer` gets the time that the box has too.
+    fn off_timed(
+        name: &str,
+        answer: impl Fn(&FakeDesktop, Duration) -> Answer + Send + Sync + 'static,
+        waits: Waits,
+    ) -> Self {
         let dir = scratch(name);
         let desktop = Arc::new(FakeDesktop::new());
         desktop.alter("e12", |e| {
@@ -88,9 +101,8 @@ impl Trial {
         let (seen, scene) = (asked.clone(), desktop.clone());
         let ask: TimedAsk = Arc::new(move |title, text, wait| {
             assert_eq!(title, PRESS_TITLE);
-            assert_eq!(wait, QUICK.answer);
             seen.lock().unwrap().push(text.to_string());
-            answer(&scene)
+            answer(&scene, wait)
         });
         store.confirm.ask_with(ask, waits);
         let limited = Arc::new(Limited::new(desktop.clone(), store.clone(), false));
@@ -1875,6 +1887,308 @@ fn after_the_wait_for_a_running_step_everything_is_looked_at_again() {
         });
         assert_not_pressed(&trial, &result, code, says);
     }
+}
+
+// ---------------------------------------------------- the time of the call
+
+/// The box may be open for the 30 seconds of a real host.
+const REAL: Waits = Waits {
+    answer: Duration::from_secs(30),
+    ..QUICK
+};
+
+/// The start of a call that has run for this many milliseconds.
+fn began(ago: u64) -> Instant {
+    let then = Instant::now().checked_sub(Duration::from_millis(ago));
+    then.expect("a clock that began before that")
+}
+
+/// The time that each box had, and how long the call had run by then.
+type Opened = Arc<Mutex<Vec<Duration>>>;
+
+/// A host with the question on and the times of a real one. It keeps the time
+/// that each box had, and says Yes when `after` is over, however short the
+/// time was.
+fn yes_after(name: &str, after: Duration, waits: Waits) -> (Trial, Opened) {
+    let opened = Opened::default();
+    let times = opened.clone();
+    let answer = move |_: &FakeDesktop, time| {
+        times.lock().unwrap().push(time);
+        std::thread::sleep(after);
+        Ok(true)
+    };
+    let trial = Trial::off_timed(name, answer, waits);
+    assert_eq!(trial.store.confirm.save(true), Ok(true));
+    (trial, opened)
+}
+
+fn send_now() -> Step {
+    menu(&["File", "Send Now"])
+}
+
+/// A window step, and after it this one, which then has to end within the 45
+/// seconds of the call. Late in a call the window step itself is refused; the
+/// next one still counts as one after it.
+fn after_a_window_step(step: Step) -> [Step; 2] {
+    let window = WindowSel::Id(EDITOR_ID);
+    let to = deskhawk_core::place::Arrange::Restore;
+    [Step::Arrange { window, to }, step]
+}
+
+fn space() -> Step {
+    Step::Hold {
+        chord: "space".into(),
+        ms: 60,
+    }
+}
+
+/// The result of the last of these steps, in a call that has run this long.
+fn last_of(trial: &Trial, ago: u64, steps: &[Step]) -> StepResult {
+    let results = acting_as("tester", || {
+        trial.limited.act_since(began(ago), steps, false)
+    });
+    assert_eq!(results.len(), steps.len());
+    results.into_iter().last().unwrap()
+}
+
+#[test]
+fn a_menu_whose_call_has_no_time_for_a_yes_is_not_pressed() {
+    let (trial, _) = yes_after("call-19", Duration::from_secs(2), REAL);
+    let result = last_of(&trial, 19_000, &[send_now()]);
+    assert_eq!(trial.desktop.take_done(), [""; 0], "{result:?}");
+    assert_eq!(result.effect, Effect::Refused, "{result:?}");
+    assert_eq!(result.error, Some(ErrorCode::Refused), "{result:?}");
+}
+
+/// The step fits before the question and not after the Yes, which here comes
+/// later than the box may stay.
+fn assert_late_yes(name: &str, ago: u64, steps: &[Step]) {
+    let (trial, _) = yes_after(name, Duration::from_millis(8_500), REAL);
+    let result = last_of(&trial, ago, steps);
+    assert_eq!(trial.asked().len(), 1, "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0], "{result:?}");
+    assert_eq!(result.effect, Effect::Refused, "{result:?}");
+    assert_eq!(result.error, Some(ErrorCode::Refused), "{result:?}");
+    assert!(
+        result.detail.starts_with("this call has run for "),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_menu_is_not_pressed_after_a_yes_that_its_call_has_no_time_for() {
+    assert_late_yes("late-menu", 12_000, &[send_now()]);
+}
+
+#[test]
+fn a_drag_does_not_start_after_a_yes_that_its_call_has_no_time_for() {
+    let steps = after_a_window_step(drag(SEND, SEND));
+    assert_late_yes("late-drag", 32_000, &steps);
+}
+
+#[test]
+fn a_hold_does_not_start_after_a_yes_that_its_call_has_no_time_for() {
+    assert_late_yes("late-hold", 37_000, &after_a_window_step(space()));
+}
+
+/// The Yes is in time. The wait for the keyboard after it uses up the rest.
+#[test]
+fn a_hold_does_not_start_when_the_look_after_the_yes_took_the_rest_of_the_time() {
+    let answer = |desktop: &FakeDesktop, _| {
+        desktop.give_keyboard("e3");
+        desktop.after_a_look(|desktop| {
+            std::thread::sleep(Duration::from_millis(500));
+            desktop.give_keyboard("e12");
+        });
+        std::thread::sleep(Duration::from_millis(7_500));
+        Ok(true)
+    };
+    let trial = Trial::off_timed("late-look", answer, REAL);
+    assert_eq!(trial.store.confirm.save(true), Ok(true));
+    let result = last_of(&trial, 37_000, &after_a_window_step(space()));
+    assert_eq!(trial.asked().len(), 1, "{result:?}");
+    assert_eq!(trial.desktop.take_done(), [""; 0], "{result:?}");
+    assert!(
+        result.detail.starts_with("this call has run for "),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn the_time_of_a_box_is_right_at_every_edge() {
+    let most = Duration::from_secs(30);
+    assert_eq!(open_for(most, None).ok(), Some(most));
+    assert_eq!(open_for(most, Some(Duration::MAX)).ok(), Some(most));
+    for (left, time) in [
+        (0, None),
+        (4_999, None),
+        (5_000, Some(5)),
+        (5_999, Some(5)),
+        (6_000, Some(6)),
+        (30_000, Some(30)),
+        (31_500, Some(30)),
+    ] {
+        let got = open_for(most, Some(Duration::from_millis(left))).ok();
+        assert_eq!(got, time.map(Duration::from_secs), "{left}");
+    }
+}
+
+#[test]
+fn the_box_is_open_no_longer_than_the_call_has_time() {
+    let cases: [(u64, Vec<Step>); 3] = [
+        (10_000, vec![send_now()]),
+        (30_000, after_a_window_step(drag(SEND, SEND)).into()),
+        (35_000, after_a_window_step(space()).into()),
+    ];
+    for (ago, steps) in cases {
+        let (trial, opened) = yes_after("short-box", Duration::ZERO, REAL);
+        let result = last_of(&trial, ago, &steps);
+        assert!(result.error.is_none(), "{result:?}");
+        let opened = opened.lock().unwrap().clone();
+        let [time] = opened[..] else {
+            panic!("one box: {opened:?}");
+        };
+        // Ten seconds are left, and one is kept for the look after the Yes.
+        assert!(time <= Duration::from_secs(9), "{time:?}");
+        assert!(time >= Duration::from_secs(5), "{time:?}");
+        let says = format!("After {} seconds this closes", time.as_secs());
+        assert_eq!(time.subsec_nanos(), 0, "the text names all of it");
+        assert!(trial.asked()[0].contains(&says), "{says}");
+    }
+}
+
+/// Run a menu step while a step of another caller holds the question up for
+/// this long.
+fn behind_a_step(trial: &Trial, called: Instant, held: Duration) -> StepResult {
+    let (here, looked) = staying();
+    let running = trial.store.acting().unwrap();
+    std::thread::scope(|scope| {
+        let act = scope.spawn(|| {
+            for_caller(&here, || {
+                trial.limited.act_since(called, &[send_now()], true)
+            })
+        });
+        looked.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(held);
+        drop(running);
+        act.join().unwrap().remove(0)
+    })
+}
+
+#[test]
+fn the_time_of_the_box_is_worked_out_when_it_opens() {
+    let called = began(10_000);
+    let ends = Opened::default();
+    let seen = ends.clone();
+    let patient = Waits {
+        steps: Duration::from_secs(20),
+        ..REAL
+    };
+    let answer = move |_: &FakeDesktop, time| {
+        seen.lock().unwrap().push(called.elapsed() + time);
+        Ok(true)
+    };
+    let trial = Trial::off_timed("box-behind-a-step", answer, patient);
+    assert_eq!(trial.store.confirm.save(true), Ok(true));
+    let result = behind_a_step(&trial, called, Duration::from_millis(1_300));
+    assert!(result.error.is_none(), "{result:?}");
+    let ends = ends.lock().unwrap().clone();
+    assert_eq!(ends.len(), 1);
+    // The step may start for 20 seconds, less the one for the look. The wait
+    // for the other step has used up some of that.
+    assert!(ends[0] <= Duration::from_secs(19), "{ends:?}");
+}
+
+#[test]
+fn with_too_little_time_left_nobody_is_asked() {
+    let patient = Waits {
+        steps: Duration::from_secs(20),
+        ..REAL
+    };
+    // Too little from the start, and too little only after the wait for a step
+    // that runs.
+    let held = [None, Some(Duration::from_millis(1_500))];
+    for held in held {
+        let (trial, _) = yes_after("too-little", Duration::ZERO, patient);
+        let result = match held {
+            None => last_of(&trial, 15_000, &[send_now()]),
+            Some(held) => behind_a_step(&trial, began(13_000), held),
+        };
+        assert_eq!(trial.asked().len(), 0, "{result:?}");
+        assert_not_pressed(
+            &trial,
+            &result,
+            ErrorCode::Refused,
+            "too little of the 45 s of this call is left to ask the person",
+        );
+        assert!(result.detail.contains("in another call"), "{result:?}");
+        assert_eq!(trial.log(), [Value::Null; 0], "no question, no line");
+        // It is not counted as a question either.
+        let result = trial.act(send_now());
+        assert_eq!(trial.asked().len(), 1, "{result:?}");
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(trial.desktop.take_done().len(), 1);
+    }
+}
+
+/// Nobody waits for a box that would not open: here a step that does not end
+/// would be the other reason.
+#[test]
+fn too_little_time_is_found_before_the_waits() {
+    let (trial, _) = yes_after("no-wait", Duration::ZERO, REAL);
+    let running = trial.store.acting().unwrap();
+    let result = last_of(&trial, 19_000, &[send_now()]);
+    drop(running);
+    assert_not_pressed(&trial, &result, ErrorCode::Refused, "too little of the");
+    assert_eq!(trial.asked().len(), 0);
+}
+
+#[test]
+fn a_menu_at_the_start_of_its_call_is_pressed_once_after_a_yes() {
+    let (trial, opened) = yes_after("early-menu", Duration::ZERO, REAL);
+    let result = trial.act(send_now());
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.asked().len(), 1);
+    assert_eq!(trial.desktop.take_done().len(), 1);
+    let time = opened.lock().unwrap()[0];
+    assert!(time <= Duration::from_secs(19), "{time:?}");
+    assert!(time >= Duration::from_secs(15), "{time:?}");
+}
+
+/// A step that has no such end keeps the whole time, also late in a call and
+/// after a window step. So does one whose end is far away.
+#[test]
+fn other_steps_keep_the_whole_time_of_the_box() {
+    let cases: [(u64, Vec<Step>); 6] = [
+        (0, vec![invoke("e12")]),
+        (19_000, vec![invoke("e12")]),
+        (19_000, after_a_window_step(invoke("e12")).into()),
+        (44_000, after_a_window_step(invoke("e12")).into()),
+        (44_000, vec![drag(SEND, SEND)]),
+        (1_000, after_a_window_step(drag(SEND, SEND)).into()),
+    ];
+    for (ago, steps) in cases {
+        let (trial, opened) = yes_after("whole-time", Duration::ZERO, REAL);
+        let result = last_of(&trial, ago, &steps);
+        assert!(result.error.is_none(), "{result:?}");
+        assert_eq!(*opened.lock().unwrap(), [REAL.answer], "{result:?}");
+        assert!(trial.asked()[0].contains("After 30 seconds this closes"));
+    }
+}
+
+#[test]
+fn while_it_is_off_a_menu_may_start_for_the_first_20_seconds() {
+    let trial = Trial::off("off-in-a-call", never);
+    let result = last_of(&trial, 19_000, &[send_now()]);
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(trial.desktop.take_done().len(), 1);
+    let result = last_of(&trial, 21_000, &[send_now()]);
+    assert_eq!(result.error, Some(ErrorCode::Refused), "{result:?}");
+    assert!(
+        result.detail.starts_with("this call has run for 21."),
+        "{result:?}"
+    );
+    assert_eq!(trial.desktop.take_done(), [""; 0]);
 }
 
 // -------------------------------------------------------------- the question

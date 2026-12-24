@@ -52,16 +52,8 @@ const MAY_STILL: &str = "; its program does not answer and may still do it";
 /// seconds, and after one no wait, hold, drag or paste either. In any other
 /// call the steps have their own limits.
 pub fn fits_in_call(steps: &[Step], index: usize, since_call: Duration) -> Result<()> {
-    let bound = |step: &Step| matches!(step, Step::Arrange { .. } | Step::Menu { .. });
-    let (before, step) = (&steps[..index], &steps[index]);
-    let most = match step {
-        step if bound(step) => NEEDS_MS,
-        _ if !before.iter().any(bound) => return Ok(()),
-        Step::Wait { ms } | Step::WaitFor { timeout_ms: ms, .. } => (*ms).min(MAX_WAIT_MS),
-        Step::Hold { ms, .. } => (*ms).min(MAX_HOLD_MS),
-        Step::Drag { .. } => MAX_DRAG_MS,
-        Step::Paste { .. } => MAX_PASTE_MS,
-        _ => return Ok(()),
+    let Some(most) = most_in_call(steps, index) else {
+        return Ok(());
     };
     if since_call.as_millis() + u128::from(most) <= u128::from(MAX_WAIT_MS) {
         return Ok(());
@@ -73,6 +65,29 @@ pub fn fits_in_call(steps: &[Step], index: usize, since_call: Duration) -> Resul
         seconds(most.into()),
         seconds(MAX_WAIT_MS.into()),
     )))
+}
+
+/// How much longer the step at `index` may still wait before it starts, by the
+/// rule of [`fits_in_call`]. `None` when it has no such limit.
+pub fn time_left_in_call(steps: &[Step], index: usize, since_call: Duration) -> Option<Duration> {
+    let latest = MAX_WAIT_MS.saturating_sub(most_in_call(steps, index)?);
+    Some(Duration::from_millis(latest).saturating_sub(since_call))
+}
+
+/// What the step at `index` can take of its call at the longest, in
+/// milliseconds. `None` when it has its own limit only.
+fn most_in_call(steps: &[Step], index: usize) -> Option<u64> {
+    let bound = |step: &Step| matches!(step, Step::Arrange { .. } | Step::Menu { .. });
+    let (before, step) = (&steps[..index], &steps[index]);
+    match step {
+        step if bound(step) => Some(NEEDS_MS),
+        _ if !before.iter().any(bound) => None,
+        Step::Wait { ms } | Step::WaitFor { timeout_ms: ms, .. } => Some((*ms).min(MAX_WAIT_MS)),
+        Step::Hold { ms, .. } => Some((*ms).min(MAX_HOLD_MS)),
+        Step::Drag { .. } => Some(MAX_DRAG_MS),
+        Step::Paste { .. } => Some(MAX_PASTE_MS),
+        _ => None,
+    }
 }
 
 /// An error once a window step has run for too long to ask for anything

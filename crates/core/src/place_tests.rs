@@ -1321,6 +1321,39 @@ fn a_step_that_could_end_after_the_45_seconds_of_its_call_is_not_started() {
 }
 
 #[test]
+fn the_time_left_in_a_call_ends_when_the_step_no_longer_fits() {
+    let window = WindowSel::Focused;
+    let menu = Step::Menu {
+        window: window.clone(),
+        path: vec!["File".into()],
+    };
+    let hold = Step::Hold {
+        chord: "a".into(),
+        ms: 400,
+    };
+    let focus = Step::Focus { window };
+    let call = [hold.clone(), menu, focus, hold];
+    let left = |index, since| time_left_in_call(&call, index, since);
+    let (none, moment) = (Duration::ZERO, Duration::from_millis(1));
+    let second = Duration::from_secs(1);
+    for (index, most) in [(1, NEEDS_MS), (3, 400)] {
+        let all = Duration::from_millis(MAX_WAIT_MS - most);
+        assert_eq!(left(index, none), Some(all));
+        assert_eq!(left(index, second), Some(all - second));
+        // The last moment that is left is the last one that fits.
+        assert_eq!(left(index, all), Some(none));
+        assert!(fits_in_call(&call, index, all).is_ok());
+        assert!(fits_in_call(&call, index, all + moment).is_err());
+        assert_eq!(left(index, all + second), Some(none));
+    }
+    // Before the menu step a hold has its own limit only, and a focus always.
+    for index in [0, 2] {
+        assert_eq!(left(index, none), None);
+        assert_eq!(left(index, Duration::from_secs(300)), None);
+    }
+}
+
+#[test]
 fn a_window_step_is_logged_with_what_it_was_asked_to_do() {
     let of = |to: Arrange| to.echo("\"Save As\"");
     assert_eq!(
