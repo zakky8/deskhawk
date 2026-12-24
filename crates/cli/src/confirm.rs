@@ -33,6 +33,7 @@ use crate::audit::{Audit, Utc};
 use crate::clipboard::{failed, Waits};
 use crate::limit::{reply, LimitStore};
 use crate::presence::quoted_to;
+use crate::private;
 use crate::question::{not_stopped, person_is_free, Answer, NotAsked};
 use crate::server::{Caller, Gone};
 
@@ -79,7 +80,7 @@ fn recorded(dir: &Path) -> bool {
 }
 
 /// Record in one folder that it is on, or take the record away.
-fn record(dir: &Path, on: bool, now: SystemTime) -> io::Result<()> {
+pub(crate) fn record(dir: &Path, on: bool, now: SystemTime) -> io::Result<()> {
     let path = dir.join(CONFIRM_FILE);
     if !on {
         return match fs::remove_file(&path) {
@@ -87,11 +88,9 @@ fn record(dir: &Path, on: bool, now: SystemTime) -> io::Result<()> {
             _ => Ok(()),
         };
     }
-    fs::create_dir_all(dir)?;
+    private::make_dir(dir)?;
     let line = json!({ "t": Utc::from(now).iso(), "confirm": "on" });
-    let fresh = dir.join(format!("{CONFIRM_FILE}.new"));
-    fs::write(&fresh, format!("{line}\n"))?;
-    fs::rename(&fresh, &path)
+    private::write_file(&path, format!("{line}\n").as_bytes())
 }
 
 /// Whether the person is asked, as one engine host knows it, and how.

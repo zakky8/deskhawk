@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use crate::audit::Utc;
 use crate::format::{looks_like_a_quote, plain};
+use crate::private;
 
 pub const DIR_VAR: &str = "DESKHAWK_STATE_DIR";
 pub const STOP_FILE: &str = "stopped";
@@ -141,7 +142,10 @@ pub fn read_stop(dir: &Path) -> Option<StopRecord> {
     let path = dir.join(STOP_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        // A link that leads to nothing is there and counts too.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => {
+            return None
+        }
         Err(_) => String::new(),
     };
     let value: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
@@ -163,9 +167,24 @@ pub fn write_stop(dir: &Path, reason: &str, now: SystemTime) -> io::Result<()> {
     if path.exists() {
         return Ok(());
     }
-    fs::create_dir_all(dir)?;
+    private::make_dir(dir)?;
     let line = json!({ "t": Utc::from(now).iso(), "reason": plain(reason, 200) });
-    fs::write(path, format!("{line}\n"))
+    let text = format!("{line}\n");
+    let Err(e) = private::write_file(&path, text.as_bytes()) else {
+        return Ok(());
+    };
+    // The file itself is the stop, whatever it holds. A full disk often still
+    // takes an empty one, so it is made in its place, with what fits.
+    let mut options = fs::OpenOptions::new();
+    if let Ok(mut file) = private::open_in_place(options.write(true).create_new(true), &path) {
+        let _ = io::Write::write_all(&mut file, text.as_bytes());
+    }
+    // Not `read_stop`: it also counts a place that cannot be looked at, and
+    // there may be nothing in it.
+    match fs::symlink_metadata(&path) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(e),
+    }
 }
 
 /// Remove the record in one folder. Returns whether there was one.

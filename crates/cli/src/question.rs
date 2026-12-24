@@ -18,7 +18,7 @@
 //! about keys. There [`yes_twice`] asks a second time, and the text says that
 //! a Yes in the first second does not count.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -28,6 +28,7 @@ use deskhawk_core::{Desktop, Error, ErrorCode, RunState};
 use serde_json::{json, Value};
 
 use crate::format::plain;
+use crate::private;
 
 #[cfg(windows)]
 #[path = "question/window.rs"]
@@ -592,13 +593,15 @@ impl Pace {
 
     fn file(&self, name: &str) -> io::Result<File> {
         let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-        fs::create_dir_all(folder)?;
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(folder.join(name))
+        private::make_dir(folder)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        let path = folder.join(name);
+        // Refused, the file would leave each program with its own questions
+        // only, and the pause would not hold in the others.
+        #[cfg(unix)]
+        private::clear_the_place(&path);
+        private::open_in_place(&mut options, &path)
     }
 
     /// The file, locked until it is dropped.
@@ -629,7 +632,7 @@ impl Pace {
     pub fn forget(&self) {
         self.asked.lock().unwrap().clear();
         if let Some(folder) = &self.folder {
-            let _ = fs::remove_file(folder.join(FILE));
+            let _ = std::fs::remove_file(folder.join(FILE));
         }
     }
 }
