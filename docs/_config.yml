@@ -1,6 +1,9 @@
 title: DeskHawk
 tagline: Computer use tool for AI agents on Windows
-description: Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.
+description: DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.
+# The version in the structured data of the home page. At a release, change it
+# together with the version in Cargo.toml; .github/scripts/check_meta.py compares them.
+software_version: "0.2.1"
 url: https://zakky8.github.io
 baseurl: /deskhawk
 lang: en
@@ -12,4 +15,8 @@ defaults:
   - scope:
       path: ""
     values:
-      image: /assets/social-preview.png
+      image:
+        path: /assets/social-preview.png
+        width: 1280
+        height: 640
+        alt: DeskHawk. Give your agent the desktop. Keep the stop key.

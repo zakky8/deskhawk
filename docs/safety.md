@@ -1,11 +1,14 @@
 ---
-title: "Safety model: what limits an AI agent on your desktop"
+title: "Safety: what limits an AI agent on your desktop"
 description: The controls DeskHawk gives the person at the PC (stop key, pause on input, app limit, audit log), what they do not cover, and how each was checked.
+last_modified_at: 2026-12-24
 ---
 
-# Safety model
+# DeskHawk safety model
 
 DeskHawk gives an AI agent the same reach on your desktop that you have with a mouse and keyboard. This page says what limits that reach, what does not, and what has been checked.
+
+In short, on Windows: a stop key, `Ctrl+Alt+Shift+X`, unless another program holds it; real clicks and keys wait while you use the PC, three seconds at most, and the step is refused if you have not let go by then; an app limit, once you set one, that needs your Yes to widen; and a question before a risky press, which goes by names, misses some and is off until you run `deskhawk confirm on`. DeskHawk is not a sandbox: an agent with a shell can do whatever your account can. macOS and Linux differ, and on Wayland there is no stop key and no pause: [platforms](platforms.md).
 
 This page describes version 0.2.1. Older versions lack some of these protections; the [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists them.
 

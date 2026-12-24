@@ -16,18 +16,19 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#two-modes">Two modes</a> ·
-  <a href="docs/safety.md">Safety</a> ·
-  <a href="docs/status.md">Test status</a> ·
+  <a href="https://zakky8.github.io/deskhawk/safety.html">Safety</a> ·
+  <a href="https://zakky8.github.io/deskhawk/status.html">Test status</a> ·
+  <a href="https://zakky8.github.io/deskhawk/claude-code-windows.html">Claude Code on Windows</a> ·
   <a href="https://zakky8.github.io/deskhawk/">Docs</a>
 </p>
 
 # DeskHawk: computer use for AI agents on Windows
 
-**Try it on Windows 11:** [one PowerShell line](#install), then `deskhawk demo`. No agent and no key.
+DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Install it with [one line in PowerShell](#install); it needs no administrator rights. [Every test, with dates](docs/status.md).
 
-DeskHawk is an open-source computer use tool for AI agents on Windows. It lets a coding agent control desktop apps: it reads an app's real buttons and fields as text, clicks and types, and reports what changed. You see each action as it runs.
+**Try it on Windows 11:** install it, open a new terminal and run `deskhawk demo`. No agent and no key.
 
-**Built and tested on Windows 11.** macOS has run in CI only, Linux in CI and on virtual displays. [Every test, with dates](docs/status.md).
+DeskHawk works from an app's real buttons and fields, so a coding agent can control desktop apps without a screenshot at each step. On Windows you see each action as it runs.
 
 ![A screen recording. In Calculator the key 1 is already pressed, with an outline and a tick. Then 2 7 × 4 6 = are pressed one after the other, each with an outline and a pointer on it, and 5,842 appears. Then the word safety is typed into the file search of a GitHub page and the matching file shows. A badge at the top says what each step does and how it ended](docs/assets/demo.gif)
 

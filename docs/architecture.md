@@ -1,9 +1,10 @@
 ---
-title: "Architecture: engine host, backends and the command line"
+title: "Architecture: engine host and backends"
 description: How DeskHawk is built in Rust. One contract crate, a backend per system, an engine host on a local pipe, and the command line, skill and pilot on top.
+last_modified_at: 2026-12-24
 ---
 
-# Architecture
+# DeskHawk architecture
 
 DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; each platform backend implements it; the engine host, the command line and the voice pilot are written against the contract only.
 

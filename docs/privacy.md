@@ -1,9 +1,10 @@
 ---
-title: Privacy
+title: "Privacy: what is sent and what stays on your PC"
 description: What DeskHawk sends over the network, what it keeps on your PC and how to delete it, and what the optional voice pilot sends to the AI provider you choose.
+last_modified_at: 2026-12-24
 ---
 
-# Privacy
+# Privacy: what DeskHawk sends and keeps
 
 **The `deskhawk` program sends nothing over the internet.** It has no telemetry, no update check and no account. It keeps a log of agents' steps on your own PC, which you can turn off or delete. Two things around it do send data: the AI agent you run it with, and the optional voice pilot.
 

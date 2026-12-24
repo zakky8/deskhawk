@@ -1,9 +1,10 @@
 ---
-title: Command reference
+title: "Command reference: see, find, act, wait and more"
 description: Every deskhawk command and option, the steps of act, the conditions of wait, and what each reply looks like.
+last_modified_at: 2026-12-24
 ---
 
-# Command reference
+# DeskHawk command reference
 
 `deskhawk` is one program. Every command that reads or acts prints plain text and takes `--json` for the same data as JSON (`act` takes `--as-json`, because its `--json` reads steps from a file). The first command starts the engine host in the background; later commands reuse it.
 

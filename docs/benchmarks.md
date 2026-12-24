@@ -1,9 +1,12 @@
 ---
 title: "Benchmarks: speed and reply size"
 description: Measured times and reply sizes for reading and controlling Windows apps as text, with the test machine, date and command.
+last_modified_at: 2026-12-24
 ---
 
-# Benchmarks
+# DeskHawk benchmarks: speed and reply size
+
+On one Windows 11 PC, reading a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory; the slowest calls took 21 to 646 ms, depending on the window. The replies of a four-command Calculator task come to an estimated 1,220 to 1,620 tokens, not counting the commands the agent writes or the skill file, which is read once in a session. The times are from 2026-12-18, with a build from before 0.1.6, and were not measured again for 0.2.0 or 0.2.1. The Calculator task is one run of 2026-12-20.
 
 Every number on this page was measured on one PC, with `deskhawk bench` unless a section says otherwise. Run it on yours:
 

@@ -1,0 +1,47 @@
+{%- comment -%}
+The structured data of the home page. The words come from _config.yml, so that
+they stay the same everywhere. software_version there must follow Cargo.toml;
+.github/scripts/check_meta.py checks it.
+{%- endcomment -%}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "@id": "{{ "/" | absolute_url }}#software",
+      "name": {{ site.title | jsonify }},
+      "alternateName": "deskhawk",
+      "description": {{ site.description | jsonify }},
+      "disambiguatingDescription": "The open-source command line program in the GitHub repository zakky8/deskhawk.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Windows 11",
+      "softwareVersion": {{ site.software_version | jsonify }},
+      "releaseNotes": "https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md",
+      "url": "{{ "/" | absolute_url }}",
+      "image": "{{ "/assets/brand/icon-256.png" | absolute_url }}",
+      "downloadUrl": "https://github.com/zakky8/deskhawk/releases/latest",
+      "license": [
+        "https://github.com/zakky8/deskhawk/blob/main/LICENSE-MIT",
+        "https://github.com/zakky8/deskhawk/blob/main/LICENSE-APACHE"
+      ],
+      "sameAs": ["https://github.com/zakky8/deskhawk"],
+      "isAccessibleForFree": true,
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "{{ "/" | absolute_url }}#source",
+      "name": {{ site.title | jsonify }},
+      "description": {{ site.description | jsonify }},
+      "codeRepository": "https://github.com/zakky8/deskhawk",
+      "programmingLanguage": "Rust",
+      "license": [
+        "https://github.com/zakky8/deskhawk/blob/main/LICENSE-MIT",
+        "https://github.com/zakky8/deskhawk/blob/main/LICENSE-APACHE"
+      ],
+      "targetProduct": { "@id": "{{ "/" | absolute_url }}#software" }
+    }
+  ]
+}
+</script>

@@ -1,6 +1,7 @@
 ---
 title: "Computer use tools for AI agents compared"
 description: How DeskHawk, agent-desktop, Windows-MCP, Cua Driver, Freefall, Opensky and DeskDive let an AI agent control desktop apps, and when each is the better choice.
+last_modified_at: 2026-12-24
 ---
 
 # Computer use tools for AI agents compared
@@ -14,7 +15,7 @@ Each fact links to that project's own source at a fixed commit, with two excepti
 ## What DeskHawk does
 
 - **What the agent gets on Windows:** controls as short lines of text. A window is read again when the system reports a change in it, and when the agent looks more than 100 ms after the last read. Every reply starts with what changed. A window with no controls is read from its picture on the PC and still arrives as text.
-- **How an agent connects:** a command line and a skill file. An optional [MCP server](mcp.md) with eleven tools, `deskhawk mcp`, is there for apps without a shell.
+- **How an agent connects:** a command line and a skill file ([with Claude Code](claude-code-windows.md)). An optional [MCP server](mcp.md) with eleven tools, `deskhawk mcp`, is there for apps without a shell.
 - **Telemetry:** none.
 - **What it lacks:** a signed build, a voice mode tested with a live provider, and use by a person on macOS or Linux.
 

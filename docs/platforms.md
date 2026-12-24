@@ -1,9 +1,12 @@
 ---
 title: "Platforms: Windows, macOS and Linux support"
 description: Which systems DeskHawk runs on, how each backend was checked, and what does not work yet on macOS and Linux.
+last_modified_at: 2026-12-24
 ---
 
-# Platforms
+# DeskHawk on Windows, macOS and Linux
+
+DeskHawk is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. No person has reported using either on their own desktop.
 
 | System | Backend | How it was checked |
 |---|---|---|

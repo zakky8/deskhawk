@@ -6,9 +6,9 @@ name: Docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/docs.yml", ".github/scripts/check_site.py"]
+    paths: ["docs/**", "Cargo.toml", ".github/workflows/docs.yml", ".github/scripts/check_site.py", ".github/scripts/check_meta.py"]
   pull_request:
-    paths: ["docs/**", ".github/workflows/docs.yml", ".github/scripts/check_site.py"]
+    paths: ["docs/**", "Cargo.toml", ".github/workflows/docs.yml", ".github/scripts/check_site.py", ".github/scripts/check_meta.py"]
 
 permissions:
   contents: read
@@ -31,3 +31,5 @@ jobs:
           destination: ./_site
       - name: Check the built pages
         run: python3 .github/scripts/check_site.py _site https://zakky8.github.io/deskhawk
+      - name: Check titles, descriptions, dates and structured data
+        run: python3 .github/scripts/check_meta.py docs _site Cargo.toml

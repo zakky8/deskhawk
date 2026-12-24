@@ -24,7 +24,19 @@
         <a href="https://github.com/zakky8/deskhawk">GitHub</a>
       </nav>
 
+      <main>
       {{ content }}
+      </main>
+
+      <nav aria-label="More pages">
+        <a href="{{ "/status.html" | relative_url }}">Test status</a> |
+        <a href="{{ "/presence.html" | relative_url }}">What you see</a> |
+        <a href="{{ "/benchmarks.html" | relative_url }}">Benchmarks</a> |
+        <a href="{{ "/platforms.html" | relative_url }}">Platforms</a> |
+        <a href="{{ "/architecture.html" | relative_url }}">Architecture</a> |
+        <a href="{{ "/pilot.html" | relative_url }}">Voice pilot</a> |
+        <a href="{{ "/llms.txt" | relative_url }}">llms.txt</a>
+      </nav>
 
       {% if site.github.private != true and site.github.license %}
       <div class="footer border-top border-gray-light mt-5 pt-3 text-right text-gray">

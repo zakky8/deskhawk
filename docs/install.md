@@ -1,9 +1,10 @@
 ---
 title: Install on Windows, macOS and Linux
 description: Install DeskHawk with PowerShell, Scoop, cargo or a release archive, check the download, and connect Claude Code or another agent.
+last_modified_at: 2026-12-24
 ---
 
-# Install
+# Install DeskHawk
 
 There are six ways to install DeskHawk. On Windows, use the install script unless you have a reason not to. Each section says what is checked and what is not.
 

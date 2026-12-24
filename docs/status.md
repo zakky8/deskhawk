@@ -1,9 +1,10 @@
 ---
 title: "Status: what has been tested and what has not"
 description: The dated record of what was tested on Windows, macOS and Linux, on which machines, and what remains unverified.
+last_modified_at: 2026-12-24
 ---
 
-# Status in detail
+# What has been tested in DeskHawk, and what has not
 
 This page holds the full dated record of what has been tested, where, and what has not; the README has a one-line summary of each part.
 

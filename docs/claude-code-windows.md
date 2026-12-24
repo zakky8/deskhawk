@@ -1,6 +1,7 @@
 ---
 title: Control Windows desktop apps from Claude Code
 description: How to let Claude Code control Windows desktop apps with a command-line tool that reads controls as text. Setup, an example, and what is untested.
+last_modified_at: 2026-12-24
 ---
 
 # How to let Claude Code control Windows desktop apps
@@ -68,6 +69,8 @@ Yes. Run `deskhawk limit Calculator` yourself with Calculator open. DeskHawk the
 
 - When the task needs a judgement about a picture, such as a photo, a chart or a layout.
 - When you want something that comes with the app and needs no install.
+
+Other tools for the same job: [computer use tools compared](alternatives.md).
 
 ## Does it work in the chat of Claude Desktop, without the Code tab?
 

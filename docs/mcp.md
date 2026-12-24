@@ -1,9 +1,10 @@
 ---
-title: MCP server for apps without a shell
+title: MCP server for Windows desktop control
 description: How to connect Claude Desktop, Cursor, Windsurf or Cline to DeskHawk over MCP, when the command line is the better choice, and what has been tested.
+last_modified_at: 2026-12-24
 ---
 
-# DeskHawk over MCP
+# DeskHawk over MCP: an MCP server for Windows desktop control
 
 Last updated: 2026-12-24.
 

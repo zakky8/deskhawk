@@ -1,6 +1,7 @@
 ---
 title: "Presence: see what an AI agent does on your PC"
 description: The badge, pointer, outline and key caps DeskHawk shows on Windows while an agent works, what is never shown, and the settings for presence and pace.
+last_modified_at: 2026-12-24
 ---
 
 # Presence: seeing what an agent does

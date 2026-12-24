@@ -1,15 +1,18 @@
 ---
-title: "DeskHawk: give your agent the desktop, keep the stop key"
+title: DeskHawk
 description: DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.
+last_modified_at: 2026-12-24
 ---
 
 <p>
   <img alt="DeskHawk" src="assets/brand/lockup-light-2x.png" width="320">
 </p>
 
-# Give your agent the desktop. Keep the stop key.
+# DeskHawk: computer use for AI agents on Windows
 
-DeskHawk is an open-source computer use tool for AI agents on Windows. It reads an app's buttons and fields as text, clicks and types, and shows you each action as it runs.
+**Give your agent the desktop. Keep the stop key.**
+
+DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. [Install it](install.md) with one line in PowerShell; it needs no administrator rights. On Windows you see each action as it runs.
 
 **[Install](install.md)** · [See what has been tested](status.md)
 
@@ -69,30 +72,14 @@ DeskHawk is not a sandbox. It does not ask before a send, a delete or a payment 
 
 [Dates, runs and gaps](status.md).
 
+## What DeskHawk is, and what it is not
+
+DeskHawk is one thing: the open-source program in the GitHub repository [zakky8/deskhawk](https://github.com/zakky8/deskhawk). You install it on your own PC, and an agent runs it as the command `deskhawk`. It is free, under MIT OR Apache-2.0.
+
+It is not a website you sign in to and not a company. It has no account and no paid plan. Other products and companies use the same name or one close to it; these pages are only about the program above.
+
 ## Compared
 
 Choose [another tool](alternatives.md) when you want a finished voice assistant today, a signed installer, an npm install, or documented macOS and Linux support. What reading costs, with the case where a screenshot is cheaper: [benchmarks](benchmarks.md#what-a-whole-task-costs-to-read).
 
 [Commands](commands.md) · [What you see](presence.md) · [Architecture](architecture.md) · [Platforms](platforms.md) · [Questions](faq.md) · [Source](https://github.com/zakky8/deskhawk) · MIT OR Apache-2.0
-
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "DeskHawk",
-  "description": "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.",
-  "applicationCategory": "DeveloperApplication",
-  "operatingSystem": "Windows 11",
-  "softwareVersion": "0.2.1",
-  "url": "https://zakky8.github.io/deskhawk/",
-  "downloadUrl": "https://github.com/zakky8/deskhawk/releases/latest",
-  "license": "https://github.com/zakky8/deskhawk/blob/main/LICENSE-MIT",
-  "sameAs": "https://github.com/zakky8/deskhawk",
-  "isAccessibleForFree": true,
-  "offers": {
-    "@type": "Offer",
-    "price": "0",
-    "priceCurrency": "USD"
-  }
-}
-</script>

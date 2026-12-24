@@ -1,15 +1,24 @@
 ---
-title: DeskHawk questions and answers
+title: "FAQ: AI agents and Windows desktop apps"
 description: Short answers about what DeskHawk is, how to use it from Claude Code and Codex, what it sends, how fast it is and what it cannot do.
+last_modified_at: 2026-12-24
 ---
 
-# Questions and answers
+# DeskHawk questions and answers
 
 Last updated: 2026-12-24.
 
 ## What is DeskHawk?
 
-DeskHawk is an open-source computer use tool, run from the command line. It lets AI agents see and control desktop apps as text. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. It is tested on Windows 11.
+DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. [Install it](install.md) with one line in PowerShell.
+
+## Which DeskHawk is this?
+
+The open-source program in the GitHub repository [zakky8/deskhawk](https://github.com/zakky8/deskhawk). You install it on your own PC and run it as the command `deskhawk`. It is not a website you sign in to and not a company. Other products and companies use the same name or one close to it; these pages are only about this program.
+
+## How can an AI agent control Windows desktop apps?
+
+Give it a tool that can read a window and act on it. With DeskHawk the agent runs `deskhawk see` to get the buttons and fields of a window as text, then `deskhawk act` to click or type, and reads what changed in the reply. An agent with a shell uses the command; for an app without one there is an [MCP server](mcp.md). Only Claude in the Claude desktop app has been tried.
 
 ## How do I give Claude Code control of my Windows PC?
 
@@ -86,6 +95,10 @@ Both are command-line tools that read the accessibility tree and return text ins
 ## Does it work with local models?
 
 The command line does not care which model drives it. If your agent runs on a local model and can run shell commands, it can use DeskHawk. No local model has been tested.
+
+## How many tokens does it use?
+
+In one run on 2026-12-20, the replies of a four-command Calculator task came to an estimated 1,220 to 1,620 tokens, about as much as one 1280×800 screenshot (1,334, calculated). With the skill file, which is read once in a session, the estimate is 2,840 to 3,790. The commands the agent writes are not counted, and no tokenizer was run. The method is on the [benchmarks page](benchmarks.md#what-a-whole-task-costs-to-read).
 
 ## How fast is it?
 
