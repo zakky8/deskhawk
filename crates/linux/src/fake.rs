@@ -25,6 +25,7 @@ use deskhawk_scene::paste::pretend::{plain, Pretend};
 use deskhawk_scene::paste::{Clipboard, Lent};
 use deskhawk_scene::scene::RawNode;
 
+use crate::actions::ENABLE_WAIT;
 use crate::engine::Hub;
 use crate::plan::{self, Ev, KeyState, Unit};
 use crate::roles;
@@ -1203,6 +1204,204 @@ fn text_for_a_password_field_never_shows_in_a_result() {
     let field = snap.elements.iter().find(|e| e.name == "Secret").unwrap();
     assert!(field.password);
     assert_eq!(field.value, None);
+}
+
+/// A dialog whose Save button is disabled, as the one of a GTK 3 file
+/// chooser is until a moment after the name was put in. A press that
+/// reaches the button while it is disabled is answered and does nothing,
+/// which is what GTK 3 does.
+fn save_dialog() -> Arc<Fake> {
+    let fake = Fake::new(
+        full(),
+        Box::new(|s, path, op| {
+            let pressed = *op == ElementOp::Invoke && s.at_path(path).is_some_and(|n| n.enabled);
+            if pressed {
+                s.node_mut(1, "Ready").value = Some("Saved".into());
+            }
+            Ok(())
+        }),
+    );
+    fake.add(
+        window(1, "Save As", true),
+        vec![
+            RawNode {
+                can_invoke: true,
+                enabled: false,
+                ..node(CT_BUTTON, "Save", 1)
+            },
+            RawNode {
+                value: Some("idle".into()),
+                ..node(CT_TEXT, "Ready", 1)
+            },
+        ],
+    );
+    fake
+}
+
+/// Come back once the engine has read a window twice more: by then a press
+/// that waits for a disabled control is in that wait, whatever the speed of
+/// the machine, because it reads the window again and again.
+fn until_two_more_reads(fake: &Fake) {
+    let before = fake.state().reads;
+    let until = Instant::now() + ENABLE_WAIT * 5;
+    while fake.state().reads < before + 2 {
+        assert!(Instant::now() < until, "the step did not read again");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_press_waits_for_a_control_that_the_app_is_about_to_enable() {
+    let fake = save_dialog();
+    let d = fake.desktop();
+    let save = ref_of(&d, "Save");
+    let app = Arc::clone(&fake);
+    let enables = std::thread::spawn(move || {
+        until_two_more_reads(&app);
+        app.state().node_mut(1, "Save").enabled = true;
+        app.hub.mark(1);
+    });
+    let out = d.act(&[Step::Invoke { target: save }], true);
+    enables.join().unwrap();
+    assert_eq!(
+        fake.state().node_mut(1, "Ready").value.as_deref(),
+        Some("Saved"),
+        "the press came while the button was disabled: {:?}",
+        out[0]
+    );
+    assert_eq!(out[0].effect, Effect::Confirmed, "{:?}", out[0]);
+    assert!(out[0].changes.iter().any(|c| matches!(&c.kind, ChangeKind::ElementChanged { field, to, .. } if field == "value" && to == "Saved")));
+}
+
+#[test]
+fn a_control_that_stays_disabled_is_pressed_as_before_after_the_wait() {
+    let fake = save_dialog();
+    let d = fake.desktop();
+    let save = ref_of(&d, "Save");
+    let started = Instant::now();
+    let out = d.act(&[Step::Invoke { target: save }], true);
+    assert!(started.elapsed() >= ENABLE_WAIT, "{:?}", started.elapsed());
+    assert_eq!(out[0].effect, Effect::NoChange, "{:?}", out[0]);
+    assert_eq!(
+        fake.state().ops,
+        vec![("/w1/Save".to_string(), ElementOp::Invoke)]
+    );
+}
+
+#[test]
+fn a_stop_during_the_wait_for_a_disabled_control_sends_no_press() {
+    let fake = save_dialog();
+    let d = fake.desktop();
+    let save = ref_of(&d, "Save");
+    let person = Arc::clone(&fake);
+    let stops = std::thread::spawn(move || {
+        until_two_more_reads(&person);
+        person.hub.guard.stop("the person said stop");
+        let reads = person.state().reads;
+        reads
+    });
+    let out = d.act(&[Step::Invoke { target: save }], true);
+    let at_the_stop = stops.join().unwrap();
+    // A wait that went on to its end would read some twenty times more.
+    let after = fake.state().reads - at_the_stop;
+    assert!(after <= 5, "{after} more reads after the stop");
+    assert_eq!(
+        (out[0].effect, out[0].error),
+        (Effect::Refused, Some(ErrorCode::Stopped)),
+        "{:?}",
+        out[0]
+    );
+    assert!(fake.state().ops.is_empty());
+}
+
+/// The wait can last a second. What the ref stood for when the step began is
+/// what the agent named, so nothing is pressed when that is another control by
+/// then, or gone.
+#[test]
+fn a_control_that_changes_during_the_wait_for_it_is_not_pressed() {
+    type Change = fn(&mut State);
+    let renamed: Change = |s| {
+        let save = s.node_mut(1, "Save");
+        save.enabled = true;
+        save.name = "Send".into();
+    };
+    let still_disabled: Change = |s| s.node_mut(1, "Save").name = "Send".into();
+    let another_role: Change = |s| {
+        let save = s.node_mut(1, "Save");
+        save.enabled = true;
+        save.control_type = CT_LISTITEM;
+    };
+    let gone: Change = |s| {
+        let at = s.trees[&1].iter().position(|n| n.name == "Save").unwrap();
+        s.trees.get_mut(&1).unwrap().remove(at);
+        s.paths.get_mut(&1).unwrap().remove(at);
+    };
+    // Another button takes the place of the first one in the window.
+    let replaced: Change = |s| {
+        let at = s.trees[&1].iter().position(|n| n.name == "Save").unwrap();
+        let send = RawNode {
+            can_invoke: true,
+            ..node(CT_BUTTON, "Send", 1)
+        };
+        s.trees.get_mut(&1).unwrap()[at] = send;
+        s.paths.get_mut(&1).unwrap()[at] = "/w1/Send".into();
+    };
+    for (what, change) in [
+        ("renamed", renamed),
+        ("renamed, still disabled", still_disabled),
+        ("another role", another_role),
+        ("gone", gone),
+        ("replaced", replaced),
+    ] {
+        let fake = save_dialog();
+        let d = fake.desktop();
+        let save = ref_of(&d, "Save");
+        let app = Arc::clone(&fake);
+        let changes = std::thread::spawn(move || {
+            until_two_more_reads(&app);
+            change(&mut app.state());
+            app.hub.mark(1);
+        });
+        let out = d.act(&[Step::Invoke { target: save }], true);
+        changes.join().unwrap();
+        assert_eq!(out[0].error, Some(ErrorCode::StaleRef), "{what}: {out:?}");
+        assert!(fake.state().ops.is_empty(), "{what}: {out:?}");
+    }
+}
+
+/// Whoever says what a step may press sees the control as it is after the
+/// wait, and is asked one time.
+#[test]
+fn the_bounds_are_asked_after_the_wait_for_a_disabled_control() {
+    struct Sees(Arc<Fake>, Mutex<Vec<bool>>);
+    impl Bounds for Sees {
+        fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+            panic!("an invoke goes to no point")
+        }
+        fn keyboard(&self) -> Result<()> {
+            panic!("an invoke presses no key")
+        }
+        fn step(&self, _: &Step) -> Result<()> {
+            let enabled = self.0.state().node_mut(1, "Save").enabled;
+            self.1.lock().unwrap().push(enabled);
+            Err(Error::refused("not that one"))
+        }
+    }
+    let fake = save_dialog();
+    let d = fake.desktop();
+    let save = ref_of(&d, "Save");
+    let app = Arc::clone(&fake);
+    let enables = std::thread::spawn(move || {
+        until_two_more_reads(&app);
+        app.state().node_mut(1, "Save").enabled = true;
+        app.hub.mark(1);
+    });
+    let sees = Sees(Arc::clone(&fake), Mutex::new(Vec::new()));
+    let r = d.act_within(&Step::Invoke { target: save }, &sees).unwrap();
+    enables.join().unwrap();
+    assert_eq!(*sees.1.lock().unwrap(), [true], "{r:?}");
+    assert_eq!(r.error, Some(ErrorCode::Refused), "{r:?}");
+    assert!(fake.state().ops.is_empty(), "{r:?}");
 }
 
 #[test]

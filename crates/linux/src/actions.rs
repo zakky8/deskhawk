@@ -40,6 +40,12 @@ mod programs;
 /// dialog may not return until the dialog closes, so a call that runs out
 /// of time is treated as done and left to the settle step.
 const PATTERN_DEADLINE: Duration = Duration::from_millis(1000);
+/// How long a press waits for a control that is disabled to be enabled. A
+/// program often enables a button a moment after what the button depends
+/// on was filled in: the Save button of a GTK 3 file chooser came on a
+/// fraction of a second after the file name was set (seen 2026-12-24 with
+/// Mousepad 0.6.1).
+pub(crate) const ENABLE_WAIT: Duration = Duration::from_millis(1000);
 /// How long a step waits for the person to stop using mouse and keyboard.
 const GUARD_WAIT_MS: u64 = 3000;
 /// `open` may need a while before a window shows.
@@ -1092,6 +1098,10 @@ impl Engine {
             ));
         }
         self.baseline(target.window);
+        let target = match op {
+            ElementOp::Invoke => self.once_enabled(target)?,
+            _ => target,
+        };
         let set = match &op {
             ElementOp::Set(text) => {
                 let before = self.value_of(&target.element.r);
@@ -1140,6 +1150,41 @@ impl Engine {
             }),
             Err(e) => Err(Stop::from_error("pattern", e)),
         }
+    }
+
+    /// Give a control that the last read found disabled up to
+    /// [`ENABLE_WAIT`] to be enabled, reading its window again and again.
+    /// A press that reaches a disabled button of a GTK 3 program is
+    /// answered with yes and does nothing. This comes before the step's
+    /// last looks at what it may press, at the app limit and at the stop,
+    /// so those see the control as it is after the wait, and a stop ends
+    /// the wait. A control that is still disabled then is pressed as before.
+    ///
+    /// The agent named the control as it was when the step began. One that
+    /// has another name or another role after the wait is not that one any
+    /// more, and like one that is gone it is not pressed.
+    fn once_enabled(&self, target: RefTarget) -> std::result::Result<RefTarget, Stop> {
+        const LOOK_EVERY: Duration = Duration::from_millis(50);
+        let r = &target.element.r;
+        let disabled = || self.in_model(r, |e| !e.enabled).unwrap_or(false);
+        if !disabled() {
+            return Ok(target);
+        }
+        let until = Instant::now() + ENABLE_WAIT;
+        while disabled() && Instant::now() < until && self.stopped().is_none() {
+            let seen = self.timeline.seq();
+            self.wait_for_news(seen, (Instant::now() + LOOK_EVERY).min(until));
+            let _ = self.force_read(target.window);
+        }
+        let now = self.resolve_ref(r).map_err(Stop::lost)?;
+        let looks = |t: &RefTarget| (t.element.role.clone(), t.element.name.clone());
+        if looks(&now) != looks(&target) {
+            return Err(Stop::refused(
+                ErrorCode::StaleRef,
+                format!("{r} changed while the step waited for it to be enabled; look again before another try"),
+            ));
+        }
+        Ok(now)
     }
 
     /// The centre of an element, after scrolling it into view and bringing
