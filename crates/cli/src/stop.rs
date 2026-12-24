@@ -221,6 +221,29 @@ impl Heard {
         }
     }
 
+    /// The command's own host says whether it holds the stop key. One that
+    /// does not hold it leaves open whether another one does. One that does
+    /// has stopped already, or there would be no answer. A press then reaches
+    /// other hosts on macOS only, where each host listens for the key by
+    /// itself. On Windows and X11 one program has it, and a press in a host
+    /// that has stopped changes nothing.
+    fn stop_key(&self) -> StopKey {
+        let told = self
+            .answer
+            .as_ref()
+            .filter(|_| self.from_own)
+            .and_then(|a| a["structuredContent"]["capabilities"].as_array());
+        if told.is_some_and(|all| all.iter().any(|c| c == "stop_key")) {
+            if cfg!(target_os = "macos") {
+                StopKey::Active
+            } else {
+                StopKey::HeldByStopped
+            }
+        } else {
+            StopKey::of_this_session()
+        }
+    }
+
     fn nobody(&self) -> bool {
         self.answer.is_none() && self.trouble.is_none()
     }
@@ -321,16 +344,16 @@ impl Stop {
         if let Some(answer) = &heard.answer {
             show(answer, self.json);
         }
+        let key = heard.stop_key();
         if let Some(fail) = heard.trouble {
-            return Err(self.with_the_stop_key(fail));
+            return Err(self.with_the_stop_key(fail, key));
         }
         match recorded {
             Ok(()) => {}
             Err(_) if none_needed => {}
             Err(Unrecorded::Unfinished(why)) => {
-                return Err(self.with_the_stop_key(Fail::Unreachable(format!(
-                    "the stop is not on record: {why}"
-                ))))
+                let fail = Fail::Unreachable(format!("the stop is not on record: {why}"));
+                return Err(self.with_the_stop_key(fail, key));
             }
             Err(Unrecorded::Failed(why)) => {
                 return Err(Fail::Runtime(match (&heard.answer, dir) {
@@ -404,18 +427,62 @@ impl Stop {
     }
 
     /// The person can still do what the command could not.
-    fn with_the_stop_key(&self, fail: Fail) -> Fail {
+    fn with_the_stop_key(&self, fail: Fail, key: StopKey) -> Fail {
         match fail {
-            Fail::Unreachable(why) if !self.fake => Fail::Unreachable(format!(
-                "{why}\nIf an agent still acts, the person at the PC can press the stop key: {}{}.",
-                crate::format::STOP_KEY,
-                if cfg!(target_os = "linux") {
-                    " (there is none on Wayland)"
-                } else {
-                    ""
-                }
-            )),
+            Fail::Unreachable(why) if !self.fake => {
+                Fail::Unreachable(format!("{why}\n{}", key.hint()))
+            }
             fail => fail,
+        }
+    }
+}
+
+/// What is known about the stop key in this session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopKey {
+    Active,
+    /// A host that has stopped holds it, so a press reaches no other one.
+    HeldByStopped,
+    /// On Wayland no program can take a key.
+    #[cfg_attr(not(all(feature = "engine", target_os = "linux")), allow(dead_code))]
+    NoneOnWayland,
+    /// Only the engine host knows it, and it did not say.
+    Unknown,
+}
+
+impl StopKey {
+    /// Of a session without the word of a host. The backend decides in the
+    /// same way whether to take the key at all.
+    fn of_this_session() -> Self {
+        #[cfg(all(feature = "engine", target_os = "linux"))]
+        {
+            use deskhawk_linux::session::{detect_session, SessionKind};
+
+            let var = |name: &str| std::env::var(name).ok();
+            let kind = detect_session(
+                var("XDG_SESSION_TYPE").as_deref(),
+                var("WAYLAND_DISPLAY").as_deref(),
+                var("DISPLAY").as_deref(),
+            );
+            if kind == SessionKind::Wayland {
+                return Self::NoneOnWayland;
+            }
+        }
+        Self::Unknown
+    }
+
+    /// The last line of a stop that may not have arrived.
+    fn hint(self) -> String {
+        let key = crate::format::STOP_KEY;
+        match self {
+            Self::Active => format!(
+                "If an agent still acts, the person at the PC can press the stop key: {key}."
+            ),
+            Self::HeldByStopped => "If an agent still acts, use the stop command again or the stop tool: the stop key belongs to the engine host that has stopped already.".to_string(),
+            Self::NoneOnWayland => "If an agent still acts, use the stop command again or the stop tool: there is no stop key on Wayland.".to_string(),
+            Self::Unknown => format!(
+                "If an agent still acts, the person at the PC can press the stop key, if it is active: {key}."
+            ),
         }
     }
 }
@@ -945,14 +1012,71 @@ mod tests {
     #[test]
     fn a_stop_that_may_not_have_arrived_ends_with_the_stop_key() {
         let fail = || Fail::Unreachable("silent".into());
-        let real = crate::fail_text(&REAL.with_the_stop_key(fail()));
-        let last = real.lines().last().unwrap();
-        let says = "If an agent still acts, the person at the PC can press the stop key: ";
-        assert!(last.starts_with(&format!("{says}{STOP_KEY}")), "{real}");
-        assert_eq!(real.lines().count(), 2);
+        let press = "the person at the PC can press the stop key";
+        for (key, says) in [
+            (StopKey::Active, format!("{press}: {STOP_KEY}.")),
+            (
+                StopKey::Unknown,
+                format!("{press}, if it is active: {STOP_KEY}."),
+            ),
+        ] {
+            assert_eq!(
+                crate::fail_text(&REAL.with_the_stop_key(fail(), key)),
+                format!("silent\nIf an agent still acts, {says}")
+            );
+        }
         // The fake desktop has no stop key.
         let fake = Stop { fake: true, ..REAL };
-        assert_eq!(crate::fail_text(&fake.with_the_stop_key(fail())), "silent");
+        let said = crate::fail_text(&fake.with_the_stop_key(fail(), StopKey::Active));
+        assert_eq!(said, "silent");
+    }
+
+    /// A line that names a key which does nothing would cost the person time
+    /// when it counts.
+    #[test]
+    fn no_stop_key_is_named_where_a_press_does_nothing() {
+        for (key, why) in [
+            (StopKey::NoneOnWayland, "there is no stop key on Wayland"),
+            (
+                StopKey::HeldByStopped,
+                "the stop key belongs to the engine host that has stopped already",
+            ),
+        ] {
+            let fail = Fail::Unreachable("silent".into());
+            let said = crate::fail_text(&REAL.with_the_stop_key(fail, key));
+            assert_eq!(
+                said,
+                format!("silent\nIf an agent still acts, use the stop command again or the stop tool: {why}.")
+            );
+            assert!(!said.contains(STOP_KEY), "{said}");
+        }
+    }
+
+    /// Only the command's own host is taken at its word, and only for a yes:
+    /// when it does not hold the key, another host can. That host has stopped,
+    /// so its key helps against another one on macOS only.
+    #[test]
+    fn a_host_that_holds_the_stop_key_makes_the_hint_certain() {
+        let heard = |capabilities: Value, from_own| {
+            let mut answer = stopped();
+            answer["structuredContent"]["capabilities"] = capabilities;
+            Heard {
+                answer: Some(answer),
+                from_own,
+                trouble: None,
+            }
+        };
+        let here = StopKey::of_this_session();
+        assert_ne!(here, StopKey::Active);
+        let held = if cfg!(target_os = "macos") {
+            StopKey::Active
+        } else {
+            StopKey::HeldByStopped
+        };
+        assert_eq!(heard(json!(["see", "stop_key"]), true).stop_key(), held);
+        assert_eq!(heard(json!(["see", "stop_key"]), false).stop_key(), here);
+        assert_eq!(heard(json!(["see"]), true).stop_key(), here);
+        assert_eq!(Heard::default().stop_key(), here);
     }
 
     /// Later failures are often the same one again. The first is the one of
