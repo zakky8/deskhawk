@@ -54,6 +54,8 @@ An action returns after the screen has been quiet for 120 ms, so that the reply 
 
 All 30 presses landed, and all 30 replies listed the change the press caused.
 
+The README quotes one reply of `deskhawk demo` on the same PC, 2026-12-24: its `type` step of six characters took 256 ms. It is a single run.
+
 ## Picture items
 
 A window with no controls is read from its picture (see [commands.md](commands.md#picture-items)). These numbers come from the repository's painted test window, a window with no controls, on the same PC. They come from a few single runs, not from `bench`, so there are too few for a median. The change times are from a debug build, the click times from the release build. Times are milliseconds.
@@ -75,6 +77,19 @@ Text in the picture is read with the text recogniser built into Windows. Without
 | First connection, including starting the host | 35.678 | | |
 
 ## Size of what an agent reads
+
+What one step gives an agent to read:
+
+| One step | Size | Input tokens |
+|---|---|---|
+| `see` reply for the repository's small test window | 1,099 bytes | about 275 to 370 (estimate) |
+| Average reply in a Calculator run of 4 commands, 2026-12-20 | 1,216 bytes | about 300 to 405 (estimate) |
+| One 1280×800 screenshot | | 1,334 (calculated) |
+| One 1920×1080 screenshot | | 2,691 (calculated) |
+
+The estimates are bytes divided by 4 and by 3; no tokenizer was run. A window with many controls gives a longer reply. The screenshots are a calculation and not a measurement of another tool. Claude 4.7 and later models take a 1920×1080 image at full size. Older models scale it down first, to 1,560 tokens ([Anthropic's vision guide](https://platform.claude.com/docs/en/build-with-claude/vision#evaluate-image-size), read 2026-12-23).
+
+The parts, in bytes:
 
 | Item | Size |
 |---|---|
@@ -105,6 +120,11 @@ A reply carries the same text as the command and is wrapped in one JSON message.
 Nothing is sent twice unless `DESKHAWK_MCP_STRUCTURED=1` asks for the data as JSON next to the text. To repeat the first table, run `deskhawk bench --sizes`. For the second, start `deskhawk mcp`, send it a `tools/call` for `see` and one for `act`, and count the bytes of each line it answers with; your own windows give other numbers.
 
 ## What a whole task costs to read
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/cost-phone-light.png">
+  <img alt="Bars of estimated input tokens. One look at a small window: 275 to 370. The replies of a whole Calculator task: 1,220 to 1,620. The same task with the skill file: 2,840 to 3,790. One 1280×800 screenshot: 1,334, calculated. The commands the agent writes are not counted, and no screenshot tool was run." src="assets/cost-light.png" width="100%">
+</picture>
 
 These are the replies of every command in a task, added up. The command lines the agent writes are not counted, and neither is the skill file above, which is read once.
 

@@ -1,8 +1,12 @@
 # DeskHawk
 
-> DeskHawk is an open-source computer use CLI for AI agents. It lets Claude Code and other coding agents see and control Windows desktop apps as text, not screenshots. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included; each has run against a real calculator app in CI, the Linux one also with more programs on virtual displays, and no person has yet reported using them on their own desktop. Licence: MIT OR Apache-2.0.
+> DeskHawk is an open-source computer use tool for AI agents, run from the command line. It lets Claude Code and other coding agents see and control Windows desktop apps as text. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. Tested on Windows 11. macOS and Linux backends are included; each has run against a real calculator app in CI, the Linux one also with more programs on virtual displays, and no person has yet reported using them on their own desktop. Licence: MIT OR Apache-2.0.
 
 An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`, `deskhawk wait`). A skill file teaches the agent the commands. For apps without a shell there is an optional MCP server, `deskhawk mcp`, on standard input and output with eleven tools; no real MCP app has been tried with it. The engine and the command line open no network connection.
+
+Install on Windows 11, in PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))`. Then open a new terminal and run `deskhawk demo` (no agent and no key), or `deskhawk skill --install claude` for Claude Code. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. The programs are not code-signed.
+
+Tried with one agent, Claude in the Claude desktop app; not with Claude Code in a terminal or with Codex. The assistant mode, where you type or talk to DeskHawk itself, is not released.
 
 ## Start here
 

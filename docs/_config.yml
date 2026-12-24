@@ -1,6 +1,6 @@
 title: DeskHawk
-tagline: Computer use CLI for AI agents on Windows
-description: Open-source computer use CLI for AI agents. Lets coding agents see and control Windows desktop apps as text, not screenshots.
+tagline: Computer use tool for AI agents on Windows
+description: Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.
 url: https://zakky8.github.io
 baseurl: /deskhawk
 lang: en

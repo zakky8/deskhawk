@@ -9,7 +9,7 @@ Last updated: 2026-12-24.
 
 For a coding agent on Windows, the main open-source choices include agent-desktop (command line, skill and MCP), Windows-MCP (MCP server), Cua Driver (MCP and command line) and DeskHawk (command line and skill, and an optional MCP server). This page lists what each one gives the agent, how it connects, and when another tool is the better choice.
 
-Each fact links to that project's own source at a fixed commit, except "no analytics service found", which is the result of a search explained at the end of the page. agent-desktop and Freefall were read on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
+Each fact links to that project's own source at a fixed commit, with two exceptions: OpenAI Skydive is described from OpenAI's own pages, and "no analytics service found" is the result of a search explained at the end of the page. OpenAI's pages were read on 2026-12-24, agent-desktop and Freefall on 2026-12-23, the others on 2026-12-18. These projects change daily, so follow the links for their current state. None of them was run for this page, so nothing here compares speed or quality.
 
 ## What DeskHawk does
 
@@ -53,6 +53,16 @@ Choose it when your agent speaks only MCP (no real MCP app has been tried with D
 - **What the person sees:** amber edges around the screen and a countdown box before the agent takes control ([README](https://github.com/CursorTouch/Windows-MCP/blob/b4733e65edf49b401cb3dd507e6a8ef1daa4284d/README.md), "Desktop control")
 - **Better when:** Your agent has no shell and speaks only MCP
 - **Source read:** [Windows-MCP](https://github.com/CursorTouch/Windows-MCP/tree/b4733e65edf49b401cb3dd507e6a8ef1daa4284d), 2026-12-18
+
+## When to choose OpenAI Skydive instead
+
+Choose it when you have a ChatGPT plan that includes it and want to type or talk to a finished assistant now. DeskHawk's assistant mode is not released.
+
+- **What it works from:** a live video of the whole desktop ([OpenAI](https://openai.com/index/meet-skydive/)).
+- **How you use it:** you type or talk in the ChatGPT desktop app for macOS or Windows ([help page](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)).
+- **How another agent connects:** none of the pages read describes a way.
+- **Who gets it:** ChatGPT Pro outside the European Economic Area, the United Kingdom and Switzerland, and Business with a Premium seat. A trial for Plus (outside the same places) and Business Standard ends on 2 January 2027 ([promo page](https://help.openai.com/en/articles/20001753-skydive-holiday-promo)).
+- **Source read:** OpenAI's own pages, 2026-12-24. It was not run, and the two have not been measured against each other.
 
 ## When to choose Freefall instead
 

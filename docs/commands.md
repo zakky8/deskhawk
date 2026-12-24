@@ -9,6 +9,25 @@ description: Every deskhawk command and option, the steps of act, the conditions
 
 **This page describes version 0.2.1.** The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) says what older versions lack. `deskhawk confirm` is new in 0.2.1. After an upgrade, run `deskhawk serve --shutdown` once and `deskhawk skill --install claude --force`; see [Install](install.md#after-an-upgrade).
 
+## In short
+
+| Command | What it does |
+|---|---|
+| `deskhawk see` | Lists the controls of a window as text: role, name, value, position, state. Starts with what changed since the caller last looked. |
+| `deskhawk windows` | Lists the open windows, front to back. |
+| `deskhawk find TEXT` | Searches controls by text in every window, or in one. |
+| `deskhawk act STEP [then STEP]...` | Runs up to 32 steps in one call: `invoke`, `set`, `toggle`, `select`, `expand`, `collapse`, `click`, `hover`, `drag`, `type`, `key`, `hold`, `scroll`, `focus`, `open`, `wait`, `wait-for`, `paste`. Each step reports what it changed. |
+| `deskhawk act move`, `resize`, `maximize`, `minimize`, `restore` | Steps that place one window; the reply gives its rectangle or state before and after. |
+| `deskhawk act menu WINDOW "File" "Save As"` | A step that opens a path of the window's menu bar and presses the last item. |
+| `deskhawk wait` | Waits on the PC until something changes or a condition holds, then prints what changed. |
+| `deskhawk look` | Prints the rectangle and main colours of a control, a window or a region, and saves a PNG only when asked with `--out`. |
+| `deskhawk displays` | Lists the monitors: number, rectangle and scale. `deskhawk look screen 2` looks at one of them. |
+| `deskhawk status`, `stop`, `resume` | Show the engine's state, stop the engine, and ask the person at the PC to lift a stop. |
+| `deskhawk apps [TEXT]` | Lists the installed programs by their display names, which `open` takes too. |
+| `deskhawk clipboard` | Prints the text on the clipboard once, after a Yes from the person at the PC. |
+| `deskhawk limit` | Lets agents see and use only the apps named. The engine refuses everything else. An agent can narrow the limit; a wider one needs your Yes. |
+| `deskhawk confirm [on \| off]` | Shows or sets whether you are asked before a press that by its name sends, deletes, pays or publishes. Off by default; turning it off again needs your Yes. |
+
 ## Reading the screen
 
 ### `deskhawk see`

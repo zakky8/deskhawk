@@ -11,6 +11,8 @@ Presence is on by default. It works on Windows only for now. On macOS and Linux 
 
 ## What you see
 
+![A frame of the recording: the badge at the top of the screen says by claude, Clicking Equals, and names the stop key. In Calculator, DeskHawk's pointer is on the equals key, which has an outline and a tick, and the display shows 5,842](assets/presence.png)
+
 | Part | What it means |
 |---|---|
 | The badge, at the top of the screen | An eye whose lens is the state, and under it one line: who is acting, what the step does and how it ended, the app limit if one is set (`Chrome only`), and the key that stops everything. While a step is at that place, the badge is at the bottom of the screen. It is almost clear while your mouse is over it |
@@ -55,6 +57,11 @@ The eye, the words and the width of the line change together, within a few frame
 The stop key is at the right end of the line, after a small square that stands for "stop". For the first 8 seconds after the badge appears, and while paused, the word `Stop` is there in place of the square. While nothing runs, and after a stop, no key is there.
 
 ### How a step ended
+
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/outcomes-phone-light.png">
+  <img alt="One button with the five outlines a step can end with. Closed amber and a tick, confirmed: it ran, and the screen changed. White dashes and two bars, no_change: it ran, and nothing changed. Closed white and a ring, unverified: it ran, and the result could not be confirmed. Red corners and a slash, refused: it was held back, for example by a stop. Red with a gap and a cross, failed: it could not run, or only in part." src="assets/outcomes-light.png" width="100%">
+</picture>
 
 | Outline | Sign on its corner, if there is one | The badge says |
 |---|---|---|
@@ -149,3 +156,7 @@ Presence tells you what goes on. It does not hold anything back. A program with 
 - The [audit log](safety.md) gets a line at every start of an engine host, with `"presence"` in it, and one line with `"host":"presence_stopped"` when a host first finds that its drawing has stopped working.
 
 The stop key, the pause while you work and the app limit do not depend on presence. They work the same with it off.
+
+## How the recording was made
+
+The recording in the README was made on Windows 11 on 2026-12-23. It is not sped up and has one cut, between the two scenes. It starts right after the first click: the 1.33 seconds before are trimmed off. A script ran the commands with short pauses between them, one `act` for each key. Each click waited a moment for the pointer. No AI model chose the steps. `by claude` on the screen is only the name that the script gave as its caller. The outline, the pointer and the badge are DeskHawk's own and were let into the recording with `DESKHAWK_PRESENCE=record`.

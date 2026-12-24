@@ -9,7 +9,7 @@ Last updated: 2026-12-24.
 
 ## What is DeskHawk?
 
-DeskHawk is an open-source computer use CLI: a command-line tool that lets AI coding agents see and control desktop apps as text, not screenshots. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. It is tested on Windows 11.
+DeskHawk is an open-source computer use tool, run from the command line. It lets AI agents see and control desktop apps as text. It reads the real controls of a window as short lines of text, reports what changed after every action, and clicks, types and presses keys. It is tested on Windows 11.
 
 ## How do I give Claude Code control of my Windows PC?
 
