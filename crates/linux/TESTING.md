@@ -13,20 +13,22 @@ What ran:
   and the pause on the person's input, for which a second X server around the
   first one stood in. The programs were made with GTK 3, GTK 4, Qt 5 and Qt 6.
   That section says which versions and window managers, and what came of it.
-- On 2026-12-24 `.github/scripts/linux-task-record.sh` ran ten tasks on Ubuntu
-  24.04 in a container, each three times on a virtual X11 display (Xvfb
-  with openbox) and in a headless Wayland session (weston 13), with Mousepad,
-  Thunar, galculator and zenity. On X11 nine of them were carried out in every
-  run. Renaming a folder in Thunar never was, because its icons are not read.
-  On Wayland picking from a short list and filling in a form were carried out in
+- On 2026-12-24 (UTC) `.github/scripts/linux-task-record.sh` ran ten tasks on
+  GitHub's hosted machine, on commit `b611208`: run 51659172447 of
+  `.github/workflows/desktop-linux.yml`, started by hand. The system was Ubuntu
+  24.04, and each task ran three times on a virtual X11 display (Xvfb with
+  openbox) and in a headless Wayland session (weston 13), with Mousepad, Thunar,
+  galculator and zenity. On X11 nine of them were carried out in every run.
+  Renaming a folder in Thunar never was: `find` had no match for the folder. On
+  Wayland picking from a short list and filling in a form were carried out in
   every run. The other eight stop there at `focus`, `menu` or `look`, which are
-  not supported, or at the icons of Thunar. In earlier runs on that day, before
-  `key enter` waited for a disabled default button, opening a letter by its path
-  failed at times on X11, and the form failed once on Wayland, because the
-  program did not answer the first reading in time. Nothing was changed for the
-  second. The script prints every command and its reply. It has not run on
-  GitHub, in a GNOME or KDE session, on another distribution or on a person's
-  own desktop.
+  not supported, or, for Thunar, at the same `find`. The script prints every
+  command and its reply. It has not run in a GNOME or KDE session, on another
+  distribution or on a person's own desktop.
+- Only in a container, not on GitHub: earlier on that day, before `key enter`
+  waited for a disabled default button, opening a letter by its path failed at
+  times on X11, and the form failed once on Wayland, because the program did not
+  answer the first reading in time. Nothing was changed for the second.
 
 Sections 1 to 11 are written as a plan and report no run, but for the notes at
 the end of section 6 and what the ten tasks used of them. So this file tells of
@@ -217,12 +219,17 @@ where the wrong thing happened, with `see --text` output for it. Also
 report any action that worked on screen but printed `Refused` with "the app
 answered that it did not do the action".
 
-Seen on 2026-12-24 on Ubuntu 24.04, on a virtual X11 display (Xvfb with
-openbox) and in a headless Wayland session (weston 13):
+Seen on 2026-12-24 in trials by hand in a container with Ubuntu 24.04, on a
+virtual X11 display (Xvfb with openbox) and in a headless Wayland session
+(weston 13). The run on GitHub that is named above has a part of it only: it
+picks a row of a short GTK 4 list with `select`, and on X11 it saves with
+`invoke` on the Save button and opens a path with `key enter`. What the code does
+is held by the tests named with each point; their programs are pretend ones.
 
 - A row of a GTK 4 list (zenity 4.0.1 with GTK 4.14.5) does not say that it
   can be chosen until the choice in its list has changed once, though its list
   chooses it when asked. Such a row is offered `select` all the same.
+  Test: `a_read_offers_select_on_the_rows_of_a_gtk_4_list`.
 - A GTK 4 list can hold rows that it does not show. A row then tells its place
   among those that are shown, and the list takes it as one among all it holds.
   Without a check, `Item-015` was chosen for `Item-029` among 300 rows in zenity
@@ -231,7 +238,8 @@ openbox) and in a headless Wayland session (weston 13):
   shows, and is refused when there is one. Tried on X11: a list of 4 rows, a
   list box of 6, a flow box and a side bar of 3 give the right one; a list of 300
   rows, at the top and scrolled, a filtered list box and a filtered flow box are
-  refused.
+  refused. Tests: `a_row_of_a_gtk_4_list_with_hidden_rows_is_not_selected`,
+  `a_gtk_4_list_tells_its_places_only_while_it_shows_every_row`.
 - The tabs of a GTK 4.14.5 notebook and of a stack switcher answer for any
   number, also for one that no page has, and pages that are hidden count. The
   tab of a stack switcher is a button, so it is pressed. For the tab of a
@@ -243,7 +251,10 @@ openbox) and in a headless Wayland session (weston 13):
   one hidden the step was refused and the page stayed, but for the one case in
   which no hidden page was before the tab or the page in front: there the right
   page came. In a stack switcher with 4 pages the right one came each time, with
-  none, the first and the third page hidden.
+  none, the first and the third page hidden. Tests:
+  `a_tab_of_a_gtk_4_notebook_is_selected_or_the_page_stays`,
+  `a_hidden_page_in_front_of_the_notebook_leaves_every_tab_alone`,
+  `a_tab_that_is_a_button_is_pressed_whatever_pages_are_hidden`.
 - The Save button of the GTK 3 file chooser (Mousepad 0.6.1) is disabled until
   a fraction of a second after the file name was set, and a GTK 3 button that
   is pressed while it is disabled answers yes and does nothing. `invoke`
@@ -251,7 +262,9 @@ openbox) and in a headless Wayland session (weston 13):
   that stays disabled is pressed afterwards as before, and the answer of the
   program is taken as it comes. A small GTK 3 program that enabled its button
   under another name got no press, with `deskhawk confirm` off and on; under the
-  same name it got one. That ran on X11.
+  same name it got one. That ran on X11. Tests:
+  `a_control_that_stays_disabled_is_pressed_as_before_after_the_wait`,
+  `the_bounds_are_asked_after_the_wait_for_a_disabled_control`.
 - The Open button of the same file chooser comes on as late after a path was
   typed, and is marked as the default button also while it is disabled. So
   `key enter` waits up to a second while the default button of its window is
@@ -260,7 +273,9 @@ openbox) and in a headless Wayland session (weston 13):
   that ctrl+l opens. A path that was typed over the file list, without ctrl+l,
   opened the file in no try, with the wait or without it. In one that was looked
   at, Enter went to the folder `/`. A line break inside a `type` step does not
-  wait.
+  wait. Tests:
+  `enter_waits_for_the_default_button_and_the_bounds_are_asked_after_that`,
+  `only_enter_alone_waits_and_only_for_a_default_button_that_is_disabled`.
 
 - The rows of a GTK 3 list or tree (`GtkTreeView`, GTK 3.24.41). Such a list
   says that it manages its cells itself, and there can be a million of them. So
@@ -269,18 +284,21 @@ openbox) and in a headless Wayland session (weston 13):
   A cell counts when its middle is inside the list and the list names its row
   there; the ones under the column headers do not. The bounds are in
   `crates/linux/src/rows.rs`. On X11 this gave the rows, columns and marks of small
-  programs with a plain list, one of 100,000 rows, one with 20 columns, a tree
+  programs with a plain list, one of 100,000 rows, one with 60 columns, a tree
   and a sorted list, of the list view of Thunar 4.18.8 and of the file chooser of
   Mousepad 0.6.1, also after scrolling. In the Wayland session the rows of a list
-  and of a tree were read, and a click was refused.
+  and of a tree were read, and a click was refused. Tests: those of `rows.rs` and
+  `a_read_holds_the_rows_of_a_gtk_3_list_that_show`.
 - To activate a row of such a list hands that row to the program, and the
   program can take the selected one instead. In the file chooser of Mousepad
   `invoke` on one file opened the file that was selected before, and the step
   was `confirmed`. So `invoke` is refused unless the row is the only one that is
   selected. `click` and then `invoke` opened the right file in every try, and the
-  right folder in Thunar.
+  right folder in Thunar. Test:
+  `only_the_one_selected_row_of_a_gtk_3_list_is_activated`.
 - Clicks and presses on named rows while the list was scrolled, sorted, or lost
-  and got a row: each reached the row that it named or was not done.
+  and got a row: each reached the row that it named or was not done. Test:
+  `a_click_goes_to_a_row_only_while_that_is_still_there`.
 
 A name with a dot in it, such as "window.close" or "clipboard.copy", is a
 command of GTK 4. The engine takes none of those but the two that open and close

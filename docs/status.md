@@ -24,7 +24,7 @@ Built in CI on a macOS runner, where the unit tests and the engine host with the
 
 Built in CI on an Ubuntu runner, where the unit tests and the engine host with the built-in fake desktop pass. On 2026-12-18 a CI job ran the backend against a GTK calculator on a virtual X11 desktop (Xvfb, Ubuntu 22.04): it listed the window, read its buttons, pressed 7 × 6 = through the buttons' own actions, read `42`, sent one real key press and read the window's colours, and it checked the app limit and its question box with a second app open. A second job ran the same calculator in a headless Wayland session (weston): reading and the buttons' own actions worked, and real input and `look` answered `unsupported`, as designed ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-linux.yml)). On 2026-12-20 the X11 job clicked a button with the real pointer (the display went from `17` to `179`), stopped on the stop key and resumed only after a Yes in the resume box. No person has reported using it on their own Linux desktop, and a full desktop environment and `open` are untested. A turn of the wheel and the pause on physical input were tried by hand on 2026-12-23, see [Monitors, windows and menus](#monitors-windows-and-menus). `hover`, `drag`, `hold` and `click --with` have only been tested with a pretend desktop.
 
-On 2026-12-24 a script ran ten everyday tasks on the code after 0.2.1, three times each and with no model, in a container with Ubuntu 24.04: on a virtual X11 display (Xvfb with openbox) and in a headless Wayland session (weston). Each result was checked outside DeskHawk, for example by the file on disk.
+On 2026-12-24 (UTC) a job on GitHub's hosted machine ran ten everyday tasks on the code after 0.2.1 (commit `b611208`), three times each and with no model: on Ubuntu 24.04, on a virtual X11 display (Xvfb with openbox) and in a headless Wayland session (weston). It was started by hand, [run 51659172447](https://github.com/zakky8/deskhawk/actions/runs/51659172447). Each result was checked outside DeskHawk, for example by the file on disk.
 
 | Task | X11 | Wayland |
 |---|---|---|
@@ -32,14 +32,16 @@ On 2026-12-24 a script ran ten everyday tasks on the code after 0.2.1, three tim
 | Open a letter by its path in Mousepad, replace a word and save it | yes | no: `focus` |
 | Make a text upper case through the menus of Mousepad and save it | yes | no: `menu` |
 | Make a folder in Thunar | yes | no: `menu` |
-| Rename a folder in Thunar | no: its icons are not read | no: its icons are not read |
+| Rename a folder in Thunar | no: `find` | no: `find` |
 | Work out 7 times 6 in galculator and copy the result | yes | no: `menu` |
 | Pick an entry in a short list of zenity | yes | yes |
 | Fill in a form of zenity | yes | yes |
 | Turn on line numbers in the settings of Mousepad | yes | no: `menu` |
 | Save a picture of the window of galculator | yes | no: `look` |
 
-"Yes" means in each of the three runs, and "no" in none of them. On Wayland `focus`, `menu` and `look` answer `unsupported`, and a task ends at the first of them. The steps after it were not tried there. Earlier on the same day, before `key enter` waited for a button that is still disabled, opening the letter by its path failed in some runs on X11. The form failed once on Wayland, because the program did not answer in time; nothing was changed for that. The script is `.github/scripts/linux-task-record.sh`. It writes `task-record-linux.json` and `task-record-linux.md`; the files of this run are not in the repository. It has not run on GitHub's machines, in a GNOME or KDE session or on a person's own desktop.
+"Yes" means in each of the three runs, and "no" in none of them. On Wayland `focus`, `menu` and `look` answer `unsupported`, and a task ends at the first of them. The steps after it were not tried there. The script is `.github/scripts/linux-task-record.sh`. It writes `task-record-linux.json` and `task-record-linux.md`; the files of this run are not in the repository. It has not run in a GNOME or KDE session or on a person's own desktop.
+
+In Thunar `find` answered `no matches` for the folder, on both screens, and named a table whose rows were not read. Why the folder is not found was looked at apart from that run, in a container on another machine: that table is the side pane with the places, and the folder is in the icon view, which tells of no items and names nothing at any point. Since then the rows of such a table are read as far as they show. That does not help this task, which failed there with that change too. Thunar's list view is such a table, and there a folder was found, clicked and renamed in a trial by hand.
 
 ## Engine host transport
 
