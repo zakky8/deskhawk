@@ -14,12 +14,14 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use crate::private;
 
 /// The reading half of a connection.
 pub struct Reader(UnixStream);
@@ -468,12 +470,9 @@ fn lock_path(name: &str) -> PathBuf {
 
 /// Take the host's lock. `None` when a living host holds it.
 fn try_lock(path: &Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
+    // A named pipe in its place would hold the host here before it listens.
+    let mut options = OpenOptions::new();
+    let file = private::open_in_place(options.create(true).truncate(false).write(true), path)?;
     // SAFETY: the descriptor is open for the life of `file`; the call only
     // takes or fails to take an advisory lock on it.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -820,6 +819,30 @@ mod tests {
         };
         drop(again);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The lock file is only ever a regular file. A named pipe there held the
+    /// host before it listened, so every command gave up and left one behind.
+    #[test]
+    fn a_lock_that_is_no_file_is_refused_at_once() {
+        for linked in [false, true] {
+            let (dir, name) = test_name(&format!("no-lock-{linked}"));
+            let (lock, pipe) = (lock_path(&name), dir.join("pipe"));
+            let place = if linked { &pipe } else { &lock };
+            crate::record::tests::named_pipe(place);
+            if linked {
+                std::os::unix::fs::symlink(&pipe, &lock).expect("a link");
+            }
+            let said = crate::record::tests::soon("bind", move || match Listener::bind(&name) {
+                Err(BindError::Os(e)) => e.to_string(),
+                Err(BindError::Taken) => "taken".into(),
+                Ok(_) => "bound".into(),
+            });
+            let why = ["is not a regular file", "is a link"][usize::from(linked)];
+            assert!(said.contains(why), "{said}");
+            assert!(said.contains(".lock"), "{said}");
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]

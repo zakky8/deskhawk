@@ -111,19 +111,19 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
         options
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let not_regular = || io::Error::other(format!("{} is not a regular file", path.display()));
         let file = options.open(path).map_err(|e| match e.raw_os_error() {
             Some(libc::ELOOP) => io::Error::other(format!(
                 "{} is a link, and nothing is written through one",
                 path.display()
             )),
+            // A named pipe that nobody reads, and a socket.
+            Some(libc::ENXIO | libc::EOPNOTSUPP) => not_regular(),
             _ => e,
         })?;
         let now = file.metadata()?;
         if !now.is_file() {
-            return Err(io::Error::other(format!(
-                "{} is not a regular file",
-                path.display()
-            )));
+            return Err(not_regular());
         }
         if now.mode() & 0o777 != 0o600 {
             match file.set_permissions(only_the_user(0o600)) {

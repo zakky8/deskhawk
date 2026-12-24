@@ -7,6 +7,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+#[cfg(unix)]
+pub(crate) use places::{named_pipe, soon};
+
 use super::in_the_way;
 use crate::confirm::{self, Confirm};
 use crate::limit::{read_limit, write_limit, Allowed, LIMIT_FILE};
