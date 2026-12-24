@@ -1,0 +1,80 @@
+---
+title: Use DeskHawk from your agent program
+description: One page per agent program on how to plug DeskHawk in, by shell commands, a skill or instruction file, or MCP, with what was tested on which date.
+---
+
+# Use DeskHawk from your agent program
+
+Last updated: 2026-12-24.
+
+DeskHawk gives an agent eyes and hands for desktop apps. It has three ways in, and an agent program needs only one of them:
+
+- **Shell commands.** An agent that can run a terminal command can run `deskhawk see` and `deskhawk act`. Nothing has to be set up in the agent program.
+- **A skill or instruction file.** A short text that teaches the agent those commands. `deskhawk skill` prints it and can install it.
+- **MCP.** `deskhawk mcp` is an MCP server on standard input and output with eleven tools, for a program without a shell. It costs more tokens than the commands.
+
+**What is tested:** on 2026-12-24, on one Linux system, six of the programs below were given `deskhawk mcp` exactly as their pages say. All six started it and finished the MCP handshake, one of them only under a condition that its page names. Three of the six, Claude Code, Codex and GitHub Copilot CLI, also listed its eleven tools. **What is not:** a model using DeskHawk through any of them. No model key was used and nobody signed in, so no model called a tool in these tests. The one program that has used DeskHawk on a real desktop is still Claude Code in its desktop app on Windows 11, through the skill: see [test status](status.md).
+
+## The programs
+
+| Program | Shell commands | Instruction or skill file | MCP | Tested how and when |
+|---|---|---|---|---|
+| [Claude Code](agents/claude-code.md) | Yes | `deskhawk skill --install claude`: `~/.claude/skills/`, with `--prefer` a line in `~/.claude/CLAUDE.md` | `claude mcp add --scope user deskhawk -- deskhawk mcp` | 2026-12-24, version 2.1.358, Linux: server connected, eleven tools listed, skill listed. Windows 11: the desktop app's Code tab has used the skill |
+| [Claude Desktop](agents/claude-desktop.md) | No | None on disk | `claude_desktop_config.json`, opened from the app's settings | Not tested |
+| [Codex](agents/codex.md) | Yes. On Linux its default sandbox blocks them | `deskhawk skill --install codex`: `~/.agents/skills/`, with `--prefer` a line in `~/.codex/AGENTS.md` | `codex mcp add deskhawk -- deskhawk mcp` | 2026-12-24, version 0.180.0, Linux: server added, eleven tools listed, skill listed, sandbox checked |
+| [Gemini CLI](agents/gemini-cli.md) | Yes | `deskhawk skill --install gemini`: `~/.gemini/skills/`, with `--prefer` a line in `~/.gemini/GEMINI.md` | `gemini mcp add --scope user deskhawk deskhawk mcp` | 2026-12-24, version 0.74.1, Linux: server connected, skill listed. Its tool list: not tested |
+| [GitHub Copilot CLI](agents/copilot-cli.md) | Yes | `deskhawk skill --install copilot`: `~/.copilot/skills/`, with `--prefer` a line in `~/.copilot/copilot-instructions.md` | `copilot mcp add deskhawk -- deskhawk mcp` | 2026-12-24, version 1.0.129, Linux: server connected, eleven tools listed, skill and instructions listed. See its page for one condition |
+| [VS Code with GitHub Copilot](agents/vscode-copilot.md) | Yes | The same two files as Copilot CLI | `~/.copilot/mcp-config.json`, or `.mcp.json` in a project | Not tested in VS Code |
+| [Cursor](agents/cursor.md) | Yes | `AGENTS.md` in a project | `~/.cursor/mcp.json` | Not tested |
+| [Windsurf (Devin Desktop)](agents/windsurf.md) | Yes | `AGENTS.md` in a project, not confirmed | `mcp_config.json`, opened from the app | Not tested |
+| [Cline](agents/cline.md) | Yes | `~/.cline/skills/`, or `deskhawk skill --install agents` | The file behind **Configure MCP Servers**, or `cline mcp add deskhawk --yes -- deskhawk mcp` | Not tested |
+| [Continue](agents/continue.md) | Yes, in agent mode | A file in `.continue/rules/` of a project | `~/.continue/config.yaml` | Not tested |
+| [Zed](agents/zed.md) | Yes. Its sandbox may block them | `deskhawk skill --install agents`: `~/.agents/skills/` | `context_servers` in `settings.json` | Not tested |
+| [goose](agents/goose.md) | Yes | `deskhawk skill --install agents`: `~/.agents/skills/` | `goose session --with-extension "deskhawk mcp"`, or `~/.config/goose/config.yaml` | Not tested |
+| [opencode](agents/opencode.md) | Yes | `deskhawk skill --install agents`: `~/.agents/skills/` | `opencode mcp add deskhawk --global -- deskhawk mcp` | 2026-12-24, version 2.6.7, Linux: server connected. Its tool list and the skill: not tested |
+| [Qwen Code](agents/qwen-code.md) | Yes | `deskhawk skill --install agents`: `~/.agents/skills/` | `qwen mcp add deskhawk deskhawk mcp` | 2026-12-24, version 0.31.0, Linux: server connected. Its tool list and the skill: not tested |
+
+The words `gemini`, `copilot` and `agents` of `deskhawk skill --install` are new after version 0.2.1. With 0.2.1, `deskhawk skill --dir FOLDER` with the folder of the row writes the same file.
+
+Every test ran on Ubuntu 24.04 (x86-64) with DeskHawk 0.2.1 in a debug build from source, in front of the built-in fake desktop, which has a few made-up windows and no real app. "Connected" means that the program started `deskhawk mcp` and finished the MCP handshake with it. "Tools listed" means that the program itself showed the names of the eleven tools. Each page has the commands that were run and the lines they printed.
+
+## What the tests found
+
+- **Codex on Linux:** with Codex's default sandbox a `deskhawk` command cannot reach the engine host. Starting the host in another terminal does not help. The MCP way was not affected. [Details](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands).
+- **GitHub Copilot CLI:** it starts an MCP server with a temporary folder of its own. On a system without `XDG_RUNTIME_DIR` the server then looks for the engine host in the wrong place. [Details and a way around it](agents/copilot-cli.md#the-temporary-folder).
+- **opencode:** `opencode mcp list` says that no server is configured for a few seconds after a server was added.
+
+Neither of the first two is fixed in DeskHawk. Both come from where the engine host keeps its socket on Linux and macOS, which is part of how DeskHawk keeps other users out, so it is not changed in passing.
+
+## Any other agent
+
+If the program can run terminal commands, it needs nothing but the text of the skill:
+
+- `deskhawk skill` prints it. Put it where the program reads its standing instructions.
+- `deskhawk skill --install agents` writes it to `~/.agents/skills/deskhawk/SKILL.md`. That folder is shared: the documentation of Codex, Gemini CLI, GitHub Copilot CLI, Zed, goose, opencode and Qwen Code names it as a place they read personal skills from, and the first three found the skill there in the tests of 2026-12-24.
+- `deskhawk skill --dir FOLDER` writes `FOLDER/deskhawk/SKILL.md`.
+
+None of these replaces a different file that is already there unless you add `--force`. More: [the command reference](commands.md#skill).
+
+If the program has no shell, add `deskhawk mcp` as a local MCP server over stdio. The entry most programs take is on [the MCP page](mcp.md#set-it-up).
+
+## Two test clients
+
+Two programs that are made for testing MCP servers have talked to `deskhawk mcp` too, on the same system:
+
+- The official MCP client for Python, package `mcp` 2.4.1, through the script [mcp_conformance.py](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py): on 2026-12-24 all its 200 checks passed, twice, on the code of version 0.2.1. More: [the check with the official client](mcp.md#has-it-been-checked-with-an-official-mcp-client).
+- The MCP Inspector 2.20.0, in its command line mode: it listed the eleven tools and called `status`, `windows` and `see`. Its check of the tool schemas gave no error and one warning: the argument `target` of the tool `look` says in its description what it takes, but names no type, because it takes either a word or an object.
+
+## Programs without a page
+
+These were looked at on 2026-12-24 and left out, because the vendor's documentation could not be read from the test machine or was not clear enough to print lines from:
+
+- **Roo Code:** its README says that the extension was shut down on May 15th ([notice](https://github.com/RooCodeInc/Roo-Code#readme)).
+- **Amazon Q Developer CLI:** its README says that the open source project is no longer actively maintained and that the program is now Kiro CLI, a closed-source product ([notice](https://github.com/aws/amazon-q-developer-cli#readme)). Kiro's documentation could not be read.
+- **JetBrains AI Assistant and Junie, LM Studio, Amp:** their documentation sites could not be read, and what their repositories say about MCP over stdio was too little or too old.
+- **Antigravity CLI:** named in Gemini CLI's README as the program for plans other than enterprise ones. Its documentation was not read.
+- **The Grok Build terminal program and Devin CLI:** relatives of Cursor and Windsurf. Their packages were not installed, because the pages that would tie the packages to their vendors could not be read.
+
+## Tell us how it went
+
+If you try one of these programs, please [open an issue](https://github.com/zakky8/deskhawk/issues) with the program, its version, your system and what happened, also when it worked. That is how a "not tested" on this page turns into a date.
