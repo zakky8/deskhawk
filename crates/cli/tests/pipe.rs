@@ -1842,7 +1842,9 @@ fn ending_a_host_does_not_wait_for_the_one_of_a_session() {
 }
 
 /// A host that a door starts is told which name the door waits on, when
-/// neither variable names one.
+/// neither variable names one. It is told in its arguments: a variable would
+/// go on to every program that the host opens, and `deskhawk --fake` typed in
+/// a terminal among them would reach this host.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_started_host_is_told_the_name_its_door_waits_on() {
@@ -1861,13 +1863,20 @@ fn a_started_host_is_told_the_name_its_door_waits_on() {
     bed.autostarted = Some(pid as u32);
     let place = data["host_listens_on"].as_str().expect("a place");
     assert!(place.ends_with("/fake-main.sock"), "{place}");
-    let given = std::fs::read(format!("/proc/{pid}/environ")).expect("its variables");
-    let given: Vec<_> = given
-        .split(|b| *b == 0)
-        .map(String::from_utf8_lossy)
-        .filter(|v| v.starts_with("DESKHAWK_PIPE="))
-        .collect();
-    assert_eq!(given, ["DESKHAWK_PIPE=fake-main"]);
+    let of_the_host = |file: &str| -> Vec<String> {
+        let all = std::fs::read(format!("/proc/{pid}/{file}")).expect("a file about the host");
+        let parts = all.split(|b| *b == 0);
+        parts.map(|b| String::from_utf8_lossy(b).into()).collect()
+    };
+    let mut variables = of_the_host("environ");
+    assert!(variables.iter().any(|v| v == "DESKHAWK_IDLE_EXIT_S=30"));
+    variables.retain(|v| v.starts_with("DESKHAWK_PIPE="));
+    assert!(variables.is_empty(), "{variables:?}");
+    let arguments = of_the_host("cmdline");
+    assert!(
+        arguments.ends_with(&["--pipe-name", "fake-main", ""].map(String::from)),
+        "{arguments:?}"
+    );
     let (code, _, err) = bed.run(&["--fake", "serve", "--shutdown"]);
     assert_eq!(code, 0, "{err}");
     bed.autostarted = None;
