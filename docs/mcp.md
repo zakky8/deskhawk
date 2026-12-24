@@ -1,6 +1,6 @@
 ---
 title: MCP server for Windows desktop control
-description: How to connect Claude Desktop, Cursor, Windsurf or Cline to DeskHawk over MCP, when the command line is the better choice, and what has been tested.
+description: How to connect an app such as Claude Desktop, Cursor, Windsurf or Cline to DeskHawk over MCP, when the command line is the better choice, and what has been tested.
 last_modified_at: 2026-12-24
 ---
 
@@ -10,7 +10,7 @@ Last updated: 2026-12-24.
 
 `deskhawk mcp` is an MCP server on standard input and output. It lets an app that has no shell see and use Windows desktop apps through DeskHawk. It is optional: the command line and the skill do the same work for fewer tokens.
 
-**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-24. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. The official MCP client for Python has talked to it too, on Linux only and with the same fake desktop: see [the check with the official client](#has-it-been-checked-with-an-official-mcp-client). **What is not:** the official client on Windows, macOS or a real desktop, and any real MCP app, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
+**What is tested:** an automatic test suite starts the program, talks to it over standard input and output as an MCP client does, and checks its replies against a built-in fake desktop. All 22 tests passed on Windows 11 on 2026-12-24. More tests connect it to a running engine host, also with the fake desktop, and check the stop, the app limit, the questions to the person and the audit log. The official MCP client for Python has talked to it too, on Linux only and with the same fake desktop: see [the check with the official client](#has-it-been-checked-with-an-official-mcp-client). On 2026-12-24 six agent programs started the server on the same Linux system and three of them listed its tools, with no model behind them: see [agent programs](agents.md). **What is not:** the official client on Windows, macOS or a real desktop, a model using the tools through any real app, and the desktop apps on this page, so neither Claude Desktop nor Cursor, Windsurf or Cline. The settings below come from each app's own documentation, and nobody has reported using DeskHawk from any of them.
 
 ## Should I use MCP or the command line?
 
@@ -72,6 +72,8 @@ Text read from the screen is marked as untrusted, but a page or document can sti
 ## Set it up
 
 If your coding app lets its agent run terminal commands, try the [skill text](install.md#any-other-agent) first: it costs fewer tokens. That is untested in these apps too.
+
+Every agent program has a page of its own with the exact lines for it, and with what was tested: [agent programs](agents.md).
 
 1. [Install DeskHawk](install.md) and check it with `deskhawk status` in a new terminal.
 2. Add the entry below to your app's settings file. If the file already has `mcpServers`, add only the `deskhawk` part inside it.
@@ -166,7 +168,7 @@ Leave `autoApprove` empty, so that Cline asks you before each call.
 
 ## Has it been checked with an official MCP client?
 
-Yes, on 2026-12-23, on one system: Ubuntu 24.04 (x86-64), in a debug build from source, against the built-in fake desktop. The client was the MCP Python SDK, version 2.4.1 of the package `mcp`. The script is [mcp_conformance.py](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py). It is run by hand and not in CI, and all its 200 checks passed. It reaches the server in two ways: by itself, and in front of an engine host as an app does.
+Yes, on 2026-12-23 and again on 2026-12-24, on one system: Ubuntu 24.04 (x86-64), in a debug build from source, against the built-in fake desktop. The client was the MCP Python SDK, version 2.4.1 of the package `mcp`. The script is [mcp_conformance.py](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/mcp_conformance.py). It is run by hand and not in CI, and all its 200 checks passed. It reaches the server in two ways: by itself, and in front of an engine host as an app does.
 
 **What passed:**
 
@@ -178,7 +180,7 @@ Yes, on 2026-12-23, on one system: Ubuntu 24.04 (x86-64), in a debug build from 
 
 The command line mode of the MCP Inspector, version 2.20.0, also listed the tools and called six of them on the same system.
 
-The check found five places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are neither a string nor an integer, tool arguments that are not an object, and errors that did not say which request they were for. They are fixed. Automated tests of the fixes passed on Windows 11 on 2026-12-24. The script has been run on Linux only, and on these fixes before they were joined with the code of version 0.2.0, not since.
+The check found five places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are neither a string nor an integer, tool arguments that are not an object, and errors that did not say which request they were for. They are fixed. Automated tests of the fixes passed on Windows 11 on 2026-12-24. On 2026-12-23 the script ran on these fixes before they were joined with the code of version 0.2.0. On 2026-12-24 it ran again, twice, on the joined code of version 0.2.1 (the commit `f8ae66a`), with the same client version and Python 3.13: all 200 checks passed both times and no new fault showed. The script has been run on Linux only.
 
 **What the server does where the protocol leaves a choice:**
 
@@ -187,7 +189,7 @@ The check found five places where the server did not follow the protocol: the nu
 - Tool arguments that are not an object are a protocol error, -32602, so the model may not see it. A mistake inside the arguments is a tool result with `isError`, which the model does see.
 - `"arguments": null` counts as no arguments.
 
-**Still untested:** a real desktop behind the official client, the official client on Windows and macOS, a large `see` reply through it, and every real MCP app.
+**Still untested:** a real desktop behind the official client, the official client on Windows and macOS, a large `see` reply through it, and a model using the tools through a real MCP app.
 
 ## Tell us how it went
 

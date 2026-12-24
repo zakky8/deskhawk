@@ -52,10 +52,12 @@ DeskHawk is a command: there is no DeskHawk window to open. The programs are not
 
 | Your agent | Set it up | Status |
 |---|---|---|
-| Claude Code | `deskhawk skill --install claude` | Tested with Claude in the Claude desktop app (Code tab). Not tested in a terminal |
-| Codex | `deskhawk skill --install codex` | Not tested yet |
-| Another agent that can run commands | Give it the text of `deskhawk skill` | Not tested yet |
-| An app over MCP | Add [`deskhawk mcp`](docs/mcp.md) to its settings | Automatic tests only, no real app tried |
+| Claude Code | `deskhawk skill --install claude` | Tested with Claude in the Claude desktop app (Code tab). In a terminal set up on Linux only, without a model |
+| Codex | `deskhawk skill --install codex` | Set up on Linux only, without a model. [Its default sandbox there blocks the commands](docs/agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands) |
+| Another agent that can run commands | Give it the text of `deskhawk skill` | No model has used it. Four more programs were set up on Linux |
+| An app over MCP | Add [`deskhawk mcp`](docs/mcp.md) to its settings | Automatic tests. Six agent programs started it on Linux, without a model. No desktop app tried |
+
+Every agent program has a page of its own, with what was tested and when: [docs/agents.md](docs/agents.md).
 
 Type the command in a terminal. The `--install` ones print `wrote` and the path of the skill. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. Start a new session (in the desktop app, in the Code tab) and say: "Use deskhawk to open Calculator and work out 127 times 46." Calculator should open, and the answer is 5,842. Name DeskHawk, or Claude may pick its own tool. The skill lets Claude click and type [without asking you each time](docs/claude-code-windows.md#does-claude-ask-me-before-each-step).
 
@@ -151,8 +153,8 @@ CI means automatic runs on GitHub's computers.
 | Windows 10 | Not tested |
 | macOS | CI only. No person has reported using it |
 | Linux | CI and virtual displays. No person has reported using it |
-| Agents | Claude in the Claude desktop app (Code tab) finished a Calculator task. No other agent tried |
-| MCP | Automatic tests. No real app tried |
+| Agents | Claude in the Claude desktop app (Code tab) finished a Calculator task. No other agent has used it with a model; six programs were [set up on Linux without one](docs/agents.md) |
+| MCP | Automatic tests. Six agent programs started the server on Linux and three listed its tools, without a model. No desktop app tried |
 | Voice pilot | Local stand-ins only, never a live provider |
 | Stop key | CI jobs pressed it. No person has in a test |
 | Pause while you use the PC | Automatic tests, one CI job on macOS, and a run by hand on a virtual Linux display. Not confirmed by a person at a real PC |

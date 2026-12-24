@@ -81,7 +81,7 @@ Without a text recogniser on the PC, these items have no names. [The question be
 
 ## Is there an MCP server?
 
-Yes, as an option for apps without a shell, such as Claude Desktop: `deskhawk mcp`. The app starts it, and its eleven tools do what the commands do. It adds 8,929 bytes to a session. No real MCP app has been tried with it yet. See [DeskHawk over MCP](mcp.md) for the setup and for what is untested.
+Yes, as an option for apps without a shell, such as Claude Desktop: `deskhawk mcp`. The app starts it, and its eleven tools do what the commands do. It adds 8,929 bytes to a session. Six agent programs have started it on Linux, with no model behind them, and no model has used it through a real app yet. See [DeskHawk over MCP](mcp.md) for the setup and for what is untested.
 
 ## Why are the command line and the skill the first choice?
 
