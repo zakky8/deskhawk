@@ -1,6 +1,6 @@
 {
     "version": "0.2.1",
-    "description": "Live eyes and hands on the desktop for AI coding agents, through shell commands.",
+    "description": "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.",
     "homepage": "https://github.com/zakky8/deskhawk",
     "license": "MIT|Apache-2.0",
     "architecture": {

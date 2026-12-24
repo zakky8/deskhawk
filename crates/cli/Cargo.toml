@@ -1,6 +1,6 @@
 [package]
 name = "deskhawk"
-description = "DeskHawk: live eyes and hands for AI on the desktop. Engine host, command line, skill and bench."
+description = "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
