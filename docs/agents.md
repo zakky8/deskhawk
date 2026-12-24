@@ -1,6 +1,7 @@
 ---
 title: Use DeskHawk from your agent program
 description: One page per agent program on how to plug DeskHawk in, by shell commands, a skill or instruction file, or MCP, with what was tested on which date.
+last_modified_at: 2026-12-24
 ---
 
 # Use DeskHawk from your agent program

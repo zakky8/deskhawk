@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Zed
 description: How to add DeskHawk to the Zed editor's agent as an MCP server or as a skill, what its sandbox means for the commands, and what is not tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Zed

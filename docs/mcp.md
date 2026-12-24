@@ -180,7 +180,7 @@ Yes, on 2026-12-23 and again on 2026-12-24, on one system: Ubuntu 24.04 (x86-64)
 
 The command line mode of the MCP Inspector, version 2.20.0, also listed the tools and called six of them on the same system.
 
-The check found five places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are neither a string nor an integer, tool arguments that are not an object, and errors that did not say which request they were for. They are fixed. Automated tests of the fixes passed on Windows 11 on 2026-12-24. On 2026-12-23 the script ran on these fixes before they were joined with the code of version 0.2.0. On 2026-12-24 it ran again, twice, on the joined code of version 0.2.1 (the commit `f8ae66a`), with the same client version and Python 3.13: all 200 checks passed both times and no new fault showed. The script has been run on Linux only.
+The check found five places where the server did not follow the protocol: the number of an error code, a null id in some errors, ids that are neither a string nor an integer, tool arguments that are not an object, and errors that did not say which request they were for. They are fixed. Automated tests of the fixes passed on Windows 11 on 2026-12-24. On 2026-12-23 the script ran on these fixes before they were joined with the code of version 0.2.0. On 2026-12-24 it ran again, twice, on the joined code of version 0.2.1 (the code of the commit `44c19b7`), with the same client version and Python 3.13: all 200 checks passed both times and no new fault showed. The script has been run on Linux only.
 
 **What the server does where the protocol leaves a choice:**
 

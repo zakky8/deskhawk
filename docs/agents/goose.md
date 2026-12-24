@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in goose
 description: How to add DeskHawk to goose as an extension over MCP or as a skill, and what is not tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in goose
