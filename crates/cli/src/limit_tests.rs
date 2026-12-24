@@ -484,6 +484,39 @@ fn an_old_limit_that_cannot_be_changed_still_holds_and_the_reply_says_so() {
     }
 }
 
+/// A link in the place of the old limit can lead to a file of the person's own.
+/// To write the wider limit there would replace what that file holds.
+#[test]
+fn an_old_limit_behind_a_link_is_not_written_and_the_reply_says_so() {
+    let [own, old] = ["own", "old"].map(|n| scratch(&format!("linked-{n}")));
+    fs::create_dir_all(&old).unwrap();
+    let (link, target) = (old.join(LIMIT_FILE), old.join("target"));
+    if crate::record::tests::link_file(&link, &target) {
+        on_record(&own, &["fakeedit"]);
+        fs::copy(own.join(LIMIT_FILE), &target).unwrap();
+        let before = fs::read_to_string(&target).unwrap();
+        let store = LimitStore::new(Some(own.clone()), None).with_old(Some(old.clone()));
+        let desktop = FakeDesktop::new();
+        let wider = json!({ "apps": ["fakeedit", "fakenotes"] });
+        let reply = answer(&store, &desktop, &wider, &|_, _| Ok(true), None);
+        assert_eq!(reply["isError"], true, "{reply}");
+        assert!(text(&reply).contains("was not widened"), "{reply}");
+        assert!(text(&reply).contains("not a regular file"), "{reply}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), before);
+        assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
+        // To take the limit away takes the link away and not its target.
+        store.pace.forget();
+        let off = json!({ "off": true });
+        let reply = answer(&store, &desktop, &off, &|_, _| Ok(true), None);
+        assert_eq!(reply["isError"], false, "{reply}");
+        assert!(fs::symlink_metadata(&link).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), before);
+    }
+    for dir in [own, old] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 /// The `limit` lines of an audit log folder, in order.
 fn limit_lines(audit_dir: &Path) -> Vec<Value> {
     let Ok(days) = fs::read_dir(audit_dir) else {
