@@ -28,6 +28,7 @@ From 0.1.5 on, every release archive has signed build provenance. `gh attestatio
 ### After an upgrade
 
 - Run `deskhawk serve --shutdown` once. An engine host of the old version that is still running does not know the new commands and refuses them, `deskhawk confirm` with `Method not found`. On Windows the install script ends it by itself.
+- On macOS and Linux, from 0.2.1 or older to a later version: a host that was started with other values of `XDG_RUNTIME_DIR` or `TMPDIR` than the system's is not found by the new `deskhawk serve --shutdown`, which then says `no engine host is running`. Run it before the upgrade, where those values are set, or close the programs that run its MCP server; it then ends by itself after ten minutes.
 - Run `deskhawk skill --install claude --force` (or the word you installed with) to get the new skill file. `--force` replaces a skill file that you have edited.
 - Update `deskhawk` and `deskhawk-pilot` together.
 - From 0.1.6 or older on Windows: the records have moved to `%USERPROFILE%\.deskhawk`. A stop or an app limit in the old folder still holds ([details](privacy.md#what-it-keeps-on-your-pc)).
@@ -95,7 +96,7 @@ An agent can still reach for its own desktop tool first unless the request names
 deskhawk skill --install codex
 ```
 
-This writes `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox. On Linux its default sandbox stops a command from reaching the engine host, also one that runs in another terminal; what to do is on [the Codex page](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands). On Windows and macOS this is not tested: if a command ends with exit code 3 there, its message says what to do.
+This writes `~/.agents/skills/deskhawk/SKILL.md`. Codex runs shell commands in a sandbox. On Linux its default sandbox stops a command from reaching the engine host, also one that runs in another terminal; what to do is on [the Codex page](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands). On Windows and macOS this is not tested: if a command ends with exit code 3 there, read its message; where it says to run `deskhawk serve`, do that in a normal terminal, leave it open, and try again.
 
 ### Gemini CLI and GitHub Copilot CLI
 
