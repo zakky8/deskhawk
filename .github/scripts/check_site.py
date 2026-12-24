@@ -9,14 +9,17 @@ site itself must lead to a file, and to an anchor on that page, that exist in
 FOLDER. The links read are the href of a and link and the src of img and
 script; other places that can hold an address (srcset, meta tags) are not
 read. Links to other sites are not followed: nothing here uses the network.
+A link to a numbered line of a Markdown file on GitHub must have ?plain=1:
+GitHub shows such a file rendered and ignores the line without it.
 
 Exit code: 0 when all is well, 1 with one line per problem, 2 on wrong use.
 """
 
 import os
+import re
 import sys
 from html.parser import HTMLParser
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 LINKS = {"a": "href", "link": "href", "img": "src", "script": "src"}
 
@@ -84,6 +87,17 @@ def file_for(path, files):
     return next((c for c in candidates if c in files), None)
 
 
+def misses_its_line(target):
+    """Whether GitHub opens this address at the top of a rendered page."""
+    return (
+        target.netloc.lower() in ("github.com", "www.github.com")
+        and "/blob/" in target.path
+        and target.path.lower().endswith((".md", ".markdown", ".mdx"))
+        and re.match(r"L\d", target.fragment) is not None
+        and "1" not in parse_qs(target.query).get("plain", [])
+    )
+
+
 def problems(folder, site_url):
     files, pages = read_site(folder)
     if not pages:
@@ -106,6 +120,8 @@ def problems(folder, site_url):
             except ValueError as e:
                 found.append("%s: %s" % (where, e))
                 continue
+            if misses_its_line(target):
+                found.append("%s: a line of a Markdown file needs ?plain=1 before the #" % where)
             if target.scheme not in ("http", "https") or target.netloc.lower() != site.netloc.lower():
                 continue
             if target.path + "/" == site.path:
