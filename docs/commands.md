@@ -466,13 +466,13 @@ This is your choice; nothing adds it unasked. The rest of the file is left as it
 
 | Word | Skill file | Instructions file for `--prefer` | The program's own variable |
 |---|---|---|---|
-| `claude` | `~/.claude/skills/deskhawk/SKILL.md` | `~/.claude/CLAUDE.md` | |
+| `claude` | `~/.claude/skills/deskhawk/SKILL.md` | `~/.claude/CLAUDE.md` | `CLAUDE_CONFIG_DIR` in place of `~/.claude`, for the instructions file only |
 | `codex` | `~/.agents/skills/deskhawk/SKILL.md` | `~/.codex/AGENTS.md` | `CODEX_HOME` in place of `~/.codex` |
 | `gemini` | `~/.gemini/skills/deskhawk/SKILL.md` | `~/.gemini/GEMINI.md` | `GEMINI_CLI_HOME` in place of the home folder, for both files |
 | `copilot` | `~/.copilot/skills/deskhawk/SKILL.md` | `~/.copilot/copilot-instructions.md` | `COPILOT_HOME` in place of `~/.copilot`, for both files |
 | `agents` | `~/.agents/skills/deskhawk/SKILL.md` | None: `--prefer` is refused, and nothing is written | |
 
-`gemini`, `copilot` and `agents` are new after version 0.2.1. `agents` is for the programs that read the shared folder `~/.agents/skills/`; it writes the same file as `codex` and belongs to no one program, so it has no instructions file. Each place is the one that the program's own documentation names, with one exception: when `CLAUDE_CONFIG_DIR` is set, Claude Code's documentation names `CLAUDE.md` in that folder, but `--install claude --prefer` still writes to `~/.claude/CLAUDE.md`, so in that case add the block to the `CLAUDE.md` in that folder by hand. The sources, and which programs found the file in a test, are on the pages under [agent programs](agents.md). `--install` and `--dir` never replace a different file that is already there unless you add `--force`.
+`gemini`, `copilot` and `agents` are new after version 0.2.1, and so is the use of `CLAUDE_CONFIG_DIR`. `agents` is for the programs that read the shared folder `~/.agents/skills/`; it writes the same file as `codex` and belongs to no one program, so it has no instructions file. Each place is the one that the program's own documentation names. The sources, and which programs found the file in a test, are on the pages under [agent programs](agents.md). `--install` and `--dir` never replace a different file that is already there unless you add `--force`.
 
 If the instructions file is a link, as in a dotfiles setup, the file it points to is edited and the link stays. For Codex, the folder that `CODEX_HOME` names is used in place of `~/.codex` when it is set. Codex reads `AGENTS.override.md` in place of `AGENTS.md` while that file is there and not empty; `--prefer` then says so, and does not touch the override file.
 

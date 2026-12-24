@@ -786,31 +786,31 @@ fn skill_prints_the_file_and_installs_it_only_where_told() {
 fn skill_goes_where_each_programs_own_variable_says() {
     let bed = Bed::new("skill-vars");
     let shared = ".agents/skills/deskhawk/SKILL.md";
-    let variables = ["CODEX_HOME", "GEMINI_CLI_HOME", "COPILOT_HOME"];
+    let variables = [
+        "CODEX_HOME",
+        "GEMINI_CLI_HOME",
+        "COPILOT_HOME",
+        "CLAUDE_CONFIG_DIR",
+    ];
     // The skill and the instructions, in the home folder and in the folder
     // that the variable names.
     for (word, own, at_home, moved) in [
         (
             "claude",
-            None,
+            3,
             [".claude/skills/deskhawk/SKILL.md", ".claude/CLAUDE.md"],
-            ["", ""],
+            ["", "CLAUDE.md"],
         ),
-        (
-            "codex",
-            Some(0),
-            [shared, ".codex/AGENTS.md"],
-            ["", "AGENTS.md"],
-        ),
+        ("codex", 0, [shared, ".codex/AGENTS.md"], ["", "AGENTS.md"]),
         (
             "gemini",
-            Some(1),
+            1,
             [".gemini/skills/deskhawk/SKILL.md", ".gemini/GEMINI.md"],
             [".gemini/skills/deskhawk/SKILL.md", ".gemini/GEMINI.md"],
         ),
         (
             "copilot",
-            Some(2),
+            2,
             [
                 ".copilot/skills/deskhawk/SKILL.md",
                 ".copilot/copilot-instructions.md",
@@ -824,7 +824,7 @@ fn skill_goes_where_each_programs_own_variable_says() {
             let mut command = bed.command(&["skill", "--install", word, "--prefer"]);
             command.env("HOME", &home).env("USERPROFILE", &home);
             for (of, variable) in variables.into_iter().enumerate() {
-                match (set, own == Some(of)) {
+                match (set, own == of) {
                     ("own", true) | ("others", false) => command.env(variable, folder(of)),
                     ("empty", true) => command.env(variable, ""),
                     _ => command.env_remove(variable),
@@ -833,9 +833,10 @@ fn skill_goes_where_each_programs_own_variable_says() {
             let (code, out, err) = finish(command.output().expect("the program runs"));
             assert_eq!((code, err.as_str()), (0, ""), "{word}, {set}");
             for (home_file, moved_file) in at_home.into_iter().zip(moved) {
-                let file = match (set, own) {
-                    ("own", Some(of)) if !moved_file.is_empty() => folder(of).join(moved_file),
-                    _ => home.join(home_file),
+                let file = if set == "own" && !moved_file.is_empty() {
+                    folder(own).join(moved_file)
+                } else {
+                    home.join(home_file)
                 };
                 assert!(file.is_file(), "{word}, {set}: no {file:?}\n{out}");
             }
@@ -855,7 +856,12 @@ fn prefer_names_the_file_that_codex_reads_in_place_of_its_own() {
     let run = |word: &str, option: &str| {
         let mut command = bed.command(&["skill", "--install", word, option]);
         command.env("HOME", &bed.dir).env("USERPROFILE", &bed.dir);
-        for variable in ["CODEX_HOME", "GEMINI_CLI_HOME", "COPILOT_HOME"] {
+        for variable in [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "GEMINI_CLI_HOME",
+            "COPILOT_HOME",
+        ] {
             command.env_remove(variable);
         }
         // The same file beside the instructions of the others means nothing.

@@ -66,15 +66,17 @@ impl Place {
     }
 
     /// The environment variable with which the program itself lets a
-    /// person move its folder: `CODEX_HOME` is used in place of `~/.codex`,
-    /// `COPILOT_HOME` in place of `~/.copilot`, and Gemini CLI makes its
-    /// `.gemini` folder inside `GEMINI_CLI_HOME`.
+    /// person move its folder: `CLAUDE_CONFIG_DIR` is used in place of
+    /// `~/.claude`, `CODEX_HOME` in place of `~/.codex`, `COPILOT_HOME` in
+    /// place of `~/.copilot`, and Gemini CLI makes its `.gemini` folder
+    /// inside `GEMINI_CLI_HOME`.
     pub fn home_variable(&self) -> Option<&'static str> {
         match self {
+            Place::Claude => Some("CLAUDE_CONFIG_DIR"),
             Place::Codex => Some("CODEX_HOME"),
             Place::Gemini => Some("GEMINI_CLI_HOME"),
             Place::Copilot => Some("COPILOT_HOME"),
-            Place::Claude | Place::Agents | Place::Dir(_) => None,
+            Place::Agents | Place::Dir(_) => None,
         }
     }
 }
@@ -114,6 +116,8 @@ pub fn destination(
             .ok_or_else(|| format!("{NO_HOME}; use --dir PATH"))
     };
     let skills = match place {
+        // Claude Code's documentation names this folder for personal skills
+        // and no variable that moves it.
         Place::Claude => under_home(".claude")?,
         // Codex keeps its skills in the shared folder, not under CODEX_HOME.
         Place::Codex | Place::Agents => under_home(".agents")?,
@@ -186,7 +190,10 @@ pub fn prefer_file(
             .ok_or_else(|| NO_HOME.to_string())
     };
     match place {
-        Place::Claude => under_home(".claude", "CLAUDE.md"),
+        Place::Claude => match own_home {
+            Some(folder) => Ok(folder.join("CLAUDE.md")),
+            None => under_home(".claude", "CLAUDE.md"),
+        },
         Place::Codex => match own_home {
             Some(folder) => Ok(folder.join("AGENTS.md")),
             None => under_home(".codex", "AGENTS.md"),
@@ -621,10 +628,11 @@ mod tests {
         assert_eq!(Place::from_word("emacs"), None);
         assert_eq!(Place::from_word("Claude"), None);
         assert_eq!(Place::Dir("x".into()).word(), None);
+        assert_eq!(Place::Claude.home_variable(), Some("CLAUDE_CONFIG_DIR"));
         assert_eq!(Place::Codex.home_variable(), Some("CODEX_HOME"));
         assert_eq!(Place::Gemini.home_variable(), Some("GEMINI_CLI_HOME"));
         assert_eq!(Place::Copilot.home_variable(), Some("COPILOT_HOME"));
-        for place in [Place::Claude, Place::Agents, Place::Dir("x".into())] {
+        for place in [Place::Agents, Place::Dir("x".into())] {
             assert_eq!(place.home_variable(), None);
         }
     }
@@ -663,15 +671,20 @@ mod tests {
             home.join(".codex").join("AGENTS.md")
         );
         assert!(prefer_file(&Place::Dir("D:/x".into()), Some(home), None).is_err());
-        // Codex's own folder setting wins over the home folder, for Codex only.
-        let other = Path::new("/somewhere/codex");
+        // The folder that the program's own variable names wins over the
+        // home folder, and then no home folder is needed.
+        let other = Path::new("/somewhere/else");
         assert_eq!(
             prefer_file(&Place::Codex, Some(home), Some(other)).unwrap(),
             other.join("AGENTS.md")
         );
         assert_eq!(
             prefer_file(&Place::Claude, Some(home), Some(other)).unwrap(),
-            home.join(".claude").join("CLAUDE.md")
+            other.join("CLAUDE.md")
+        );
+        assert_eq!(
+            prefer_file(&Place::Claude, None, Some(other)).unwrap(),
+            other.join("CLAUDE.md")
         );
         assert!(prefer_file(&Place::Claude, None, None)
             .unwrap_err()

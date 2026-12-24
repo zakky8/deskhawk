@@ -23,7 +23,7 @@ Claude Code has a shell, so the skill is the main way in. It costs fewer tokens 
 deskhawk skill --install claude
 ```
 
-This writes `~/.claude/skills/deskhawk/SKILL.md`, the folder Claude Code reads personal skills from ([skills](https://code.claude.com/docs/en/skills), read 2026-12-24). A different file already there is kept unless you add `--force`. Add `--prefer` to put one marked line into `~/.claude/CLAUDE.md` that tells Claude to use the skill for desktop apps; `--no-prefer` takes it out again. The skill's `allowed-tools` list lets the reading and acting commands run without a question each time; Claude Code treats that list as approval ahead, not as a limit ([skills](https://code.claude.com/docs/en/skills)). More: [Claude Code on Windows](../claude-code-windows.md).
+This writes `~/.claude/skills/deskhawk/SKILL.md`, the folder Claude Code reads personal skills from ([skills](https://code.claude.com/docs/en/skills), read 2026-12-24). A different file already there is kept unless you add `--force`. Add `--prefer` to put one marked line into `~/.claude/CLAUDE.md` that tells Claude to use the skill for desktop apps; `--no-prefer` takes it out again. When `CLAUDE_CONFIG_DIR` is set, the file is `CLAUDE.md` in that folder, as [Claude Code's page on memory](https://code.claude.com/docs/en/memory) says (read 2026-12-24); DeskHawk 0.2.1 does not follow that variable yet. The skill's `allowed-tools` list lets the reading and acting commands run without a question each time; Claude Code treats that list as approval ahead, not as a limit ([skills](https://code.claude.com/docs/en/skills)). More: [Claude Code on Windows](../claude-code-windows.md).
 
 ## MCP
 
