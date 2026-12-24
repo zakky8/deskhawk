@@ -1950,6 +1950,15 @@ fn a_stop_reaches_an_older_host_in_the_folder_that_the_variables_name() {
         assert_eq!(call["params"]["name"], "status");
         assert_eq!(call["params"]["arguments"]["stop"], true);
         assert_eq!(call["params"]["arguments"]["reason"], "the test");
+        // Nobody was at the command's own place, so the next host there is to
+        // start stopped, whatever another one answered.
+        let record = bed.state().join("stopped");
+        let on_record = std::fs::read_to_string(&record);
+        assert!(
+            on_record.as_ref().is_ok_and(|r| r.contains("the test")),
+            "{variable}: {on_record:?}"
+        );
+        std::fs::remove_file(&record).expect("no record for the next round");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

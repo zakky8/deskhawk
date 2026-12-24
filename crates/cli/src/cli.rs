@@ -574,6 +574,12 @@ fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let own = client::pipe_name(common.fake);
     let own_place = own.as_ref().ok().cloned();
     stopping.ask(own.and_then(|place| Door::existing_at(&name, &place)))?;
+    if stopping.answer.is_none() && stopping.trouble.is_none() {
+        // The next host here is to start stopped, whatever another place
+        // answers. Without any answer it is written again below, where a
+        // failure is told.
+        let _ = record_stop(stopping.dir.as_deref(), stopping.reason);
+    }
     let (places, failed) = client::other_places(common.fake, own_place.as_deref())?;
     for place in places {
         stopping.ask(Door::existing_elsewhere(&name, &place))?;
