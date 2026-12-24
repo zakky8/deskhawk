@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 #[cfg(unix)]
@@ -23,6 +23,32 @@ fn folder(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Make `link` lead to the file `target`. Windows can refuse that to this
+/// account. Then this is false, and it says that the test is skipped.
+pub(crate) fn link_file(link: &Path, target: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    match made {
+        Ok(()) => true,
+        Err(e) if cfg!(windows) => {
+            skipped(&format!("no link could be made: {e}"));
+            false
+        }
+        Err(e) => panic!("no link could be made: {e}"),
+    }
+}
+
+/// Say that this test, or the rest of it, did not run. Written to stderr
+/// itself, because what `eprintln` prints is not shown when a test passes.
+fn skipped(why: &str) {
+    use std::io::Write as _;
+    let test = std::thread::current();
+    let name = test.name().unwrap_or("a test");
+    let _ = writeln!(std::io::stderr(), "SKIPPED (in part) {name}: {why}");
 }
 
 /// A record is read to a bound only, and one that is longer counts as one
@@ -167,6 +193,8 @@ fn a_place_that_can_be_no_folder_is_a_stop_and_allows_nothing() {
     let mut dirs = vec![file.clone(), file.join("one").join("two")];
     if linked {
         dirs.extend([link.clone(), link.join("one")]);
+    } else {
+        skipped("no link to a folder could be made");
     }
     let now = SystemTime::now();
     for dir in &dirs {
@@ -200,9 +228,7 @@ fn a_link_to_a_named_pipe_of_windows_holds_nobody() {
     let Ok(_pipe) = crate::pipe::Listener::bind(&name) else {
         panic!("no pipe was made");
     };
-    let link = |file: &str| std::os::windows::fs::symlink_file(&name, dir.join(file));
-    // Windows can refuse to make a link.
-    if link(STOP_FILE).is_ok() {
+    if link_file(&dir.join(STOP_FILE), Path::new(&name)) {
         let of = dir.clone();
         let (done, wait) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(read_stop(&of)));
@@ -219,7 +245,6 @@ mod places {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
     use std::os::unix::net::UnixListener;
-    use std::path::Path;
     use std::sync::mpsc;
     use std::time::Duration;
 

@@ -600,7 +600,6 @@ impl Pace {
         let path = folder.join(name);
         // Refused, the file would leave each program with its own questions
         // only, and the pause would not hold in the others.
-        #[cfg(unix)]
         private::clear_the_place(&path);
         private::open_in_place(&mut options, &path).inspect_err(|e| {
             let meaning = "the pause after a question may not hold in other programs";

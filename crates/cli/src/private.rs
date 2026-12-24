@@ -101,9 +101,15 @@ fn only_the_user(mode: u32) -> fs::Permissions {
 /// Open a file that is written in its place, the log or the list of questions,
 /// with these `options`. On macOS and Linux only the user can read it: a new
 /// file is made that way, and one of an older version loses its wider rights
-/// before anything is written. A link at that place is refused there, and so is
-/// all else that is not a regular file.
+/// before anything is written. All that is not a regular file is refused there.
+/// A link at that place is refused on every system.
 pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::Result<fs::File> {
+    let is_a_link = || {
+        io::Error::other(format!(
+            "{} is a link, and nothing is written through one",
+            path.display()
+        ))
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -113,10 +119,7 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         let not_regular = || io::Error::other(format!("{} is not a regular file", path.display()));
         let file = options.open(path).map_err(|e| match e.raw_os_error() {
-            Some(libc::ELOOP) => io::Error::other(format!(
-                "{} is a link, and nothing is written through one",
-                path.display()
-            )),
+            Some(libc::ELOOP) => is_a_link(),
             // A named pipe that nobody reads, and a socket.
             Some(libc::ENXIO | libc::EOPNOTSUPP) => not_regular(),
             _ => e,
@@ -137,13 +140,17 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
         Ok(file)
     }
     #[cfg(not(unix))]
-    options.open(path)
+    {
+        if fs::symlink_metadata(path).is_ok_and(|now| now.file_type().is_symlink()) {
+            return Err(is_a_link());
+        }
+        options.open(path)
+    }
 }
 
 /// Take away a link, a named pipe or the like from the place of a file that is
 /// to be opened with [`open_in_place`]. What a link leads to stays as it is.
 /// When it cannot be taken away, the opening is refused.
-#[cfg(unix)]
 pub(crate) fn clear_the_place(path: &Path) {
     if fs::symlink_metadata(path).is_ok_and(|now| !now.is_file() && !now.is_dir()) {
         let _ = fs::remove_file(path);
@@ -200,6 +207,7 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::tests::link_file;
 
     /// A new folder of this test.
     fn folder(name: &str) -> std::path::PathBuf {
@@ -525,16 +533,16 @@ mod tests {
 
     /// The list of questions is written over in its place, so a link there
     /// would empty the file it leads to.
-    #[cfg(unix)]
     #[test]
     fn the_list_of_questions_is_not_written_through_a_link() {
         let base = folder("private-questions");
         let target = base.join("target");
         fs::write(&target, "mine").unwrap();
         let link = base.join(crate::question::FILE);
-        std::os::unix::fs::symlink(&target, &link).unwrap();
         let open = base.join(crate::question::OPEN_FILE);
-        std::os::unix::fs::symlink(&target, &open).unwrap();
+        if !link_file(&link, &target) || !link_file(&open, &target) {
+            return;
+        }
         let pace = || crate::question::Pace::new(Some(base.clone()));
         assert_eq!(pace().ask("a title", || Ok(false)), Ok(false));
         assert_eq!(fs::read_to_string(&target).unwrap(), "mine");
@@ -571,14 +579,9 @@ mod tests {
     #[test]
     fn a_link_to_nothing_in_the_place_of_a_stop_is_a_stop() {
         use crate::state::{read_stop, write_stop};
-        #[cfg(unix)]
-        use std::os::unix::fs::symlink;
-        #[cfg(windows)]
-        use std::os::windows::fs::symlink_file as symlink;
         let base = folder("private-stop-link");
         let path = base.join("stopped");
-        // Windows can refuse to make a link.
-        if symlink(base.join("nothing"), &path).is_ok() {
+        if link_file(&path, &base.join("nothing")) {
             let now = std::time::SystemTime::now();
             assert!(read_stop(&base).is_some());
             take_names(&base, "stopped");
