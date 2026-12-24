@@ -40,12 +40,16 @@ Every test ran on Ubuntu 24.04 (x86-64) with DeskHawk 0.2.1 in a debug build fro
 
 ## What the tests found
 
-- **Codex on Linux, the commands:** with Codex's default sandbox a `deskhawk` command cannot reach the engine host. The sandbox refuses every connection to a socket file, so starting the host in another terminal does not help. [Details](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands).
-- **Codex on Linux, MCP:** Codex hands an MCP server neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`, which DeskHawk uses to find the engine host of a desktop session. One line in the entry hands them on. [Details](agents/codex.md#on-a-linux-desktop-add-one-line).
-- **GitHub Copilot CLI:** when the terminal has no `TMPDIR`, it starts an MCP server with a temporary folder of its own. On a system without `XDG_RUNTIME_DIR` the server then looks for the engine host in the wrong place. [Details and a way around it](agents/copilot-cli.md#the-temporary-folder).
+- **Codex on Linux, the commands:** with Codex's default sandbox a `deskhawk` command cannot reach the engine host, and that includes `deskhawk stop`. The sandbox refuses every connection to a socket file, so starting the host in another terminal does not help. [Details](agents/codex.md#on-linux-the-default-sandbox-blocks-the-commands).
+- **Codex on Linux, MCP:** Codex hands an MCP server neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`, which DeskHawk 0.2.1 uses to find the engine host of a desktop session. [Details](agents/codex.md#on-a-linux-desktop).
+- **GitHub Copilot CLI:** when the terminal has no `TMPDIR`, it starts an MCP server with a temporary folder of its own. On a system without `XDG_RUNTIME_DIR`, a server of DeskHawk 0.2.1 then looks for the engine host in the wrong place. [Details and a way around it](agents/copilot-cli.md#the-temporary-folder).
 - **opencode:** `opencode mcp list` says that no server is configured for a few seconds after a server was added.
 
-None of the first three is fixed in DeskHawk. The second and the third come from the fact that DeskHawk works out the place of the engine host's socket on Linux and macOS from variables that a program can change or leave out. That place is part of how DeskHawk keeps other users out, so it is not changed in passing. The first is the sandbox doing what it is for, and DeskHawk will not go around it.
+The second and the third come from the fact that DeskHawk 0.2.1 works out the place of the engine host's socket on Linux and macOS from variables that a program can change or leave out. The code after 0.2.1 (not released yet) takes the place from the system: with a build of it, the same day and on the same system, Copilot CLI connected in the case that had failed, and a server that Codex started reached the host of a terminal's session. The folder is still checked as before: a real directory, owned by this user, closed to everyone else. Not tested with that code: macOS, where it compiles and has not run, and a real desktop.
+
+The first is the sandbox doing what it is for, and DeskHawk will not go around it. The code after 0.2.1 changes only the message: it names the sandbox and the socket's path, where 0.2.1 tells you to run `deskhawk serve`.
+
+One case is still open. A process that was told its login session does not look for a host that a process without one started under the name `main`. When an MCP server from Codex starts the host first and a terminal comes second, there are two hosts, as with 0.2.1.
 
 ## Any other agent
 
