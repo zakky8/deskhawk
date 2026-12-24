@@ -21,7 +21,7 @@ The latest release is 0.2.1, from 2026-12-24. An agent uses it through the comma
 | Windows | Used on one Windows 11 PC, and in automatic jobs on hosted Windows Server machines. Windows 10 is not tested |
 | macOS | Ran in automatic jobs on hosted machines, with Calculator. Scrolling, `hover`, `drag`, `hold`, window steps, menus, paste and `open` have not run on a Mac. No person has reported using it on their own Mac |
 | Linux | Ran on virtual X11 displays; `hover`, `drag`, `hold`, paste and `open` have not run there. On a virtual Wayland display, reading and pressing buttons ran; real mouse and keyboard input and pictures are not supported there. No person has reported using it on their own desktop |
-| Agents | Claude in the Claude desktop app has done a Calculator task when the request named DeskHawk. Claude Code in a terminal, Codex and Cursor are not tested. No real MCP app has used the server yet |
+| Agents | Claude in the Claude desktop app has done a Calculator task when the request named DeskHawk. No other agent has used it with a model. Six agent programs were [set up on Linux without one](agents.md) and started the MCP server. Cursor is not tested |
 | Stop key | Automatic jobs have pressed it on Windows, macOS and Linux with X11. No person has in a test. There is no stop key on Wayland |
 | [Question before a risky press](safety.md#the-question-before-a-risky-press) | New in 0.2.1 and off by default. On a real desktop it has run in one automatic job, on one button |
 | Badge and pointer | [On Windows](presence.md). Not on macOS or Linux |
@@ -35,6 +35,8 @@ These changes are in the source on `main` and not in a release yet. The [changel
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time. In 0.2.1 it ends with 0.
 - The install scripts end by naming a demo: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop. In the 0.2.1 source their last line names `deskhawk status`. The one-line install takes the scripts from `main`, so it has this already. `install.ps1` also leaves names such as `%USERPROFILE%` in your PATH as they are.
 - `deskhawk --fake pilot` starts nothing and says so. In 0.2.1 it drops `--fake`, the switch for the pretend desktop, and starts the voice pilot on the real one.
+- `deskhawk skill --install` also takes `gemini`, `copilot` and `agents` ([the words](commands.md#skill)).
+- On macOS and Linux the engine host's socket has its place from the system, so a command or MCP server that was started with other folder variables looks in the same place ([where it is](architecture.md#the-engine-host-and-its-transport)).
 
 ## Now
 

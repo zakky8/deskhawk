@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Claude Desktop
 description: How to add DeskHawk to the Claude desktop app as an MCP server, one request to try, and what is not tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Claude Desktop

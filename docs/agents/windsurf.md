@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Windsurf (Devin Desktop)
 description: How to add DeskHawk to Windsurf, now called Devin Desktop, as an MCP server, and what could not be confirmed or tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Windsurf (Devin Desktop)

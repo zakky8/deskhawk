@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in VS Code with GitHub Copilot
 description: How to add DeskHawk to GitHub Copilot's agent in Visual Studio Code as a skill or as an MCP server, and what is not tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in VS Code with GitHub Copilot

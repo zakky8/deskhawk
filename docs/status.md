@@ -26,7 +26,7 @@ Built in CI on an Ubuntu runner, where the unit tests and the engine host with t
 
 ## Engine host transport
 
-Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop).
+Per-user named pipe on Windows (tested). Unix domain socket on macOS and Linux (tested in CI with the fake desktop). Its folder changes after 0.2.1 (not released yet): where it is and what has run is on [the architecture page](architecture.md#the-engine-host-and-its-transport).
 
 ## Presence
 

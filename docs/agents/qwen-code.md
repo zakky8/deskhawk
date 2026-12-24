@@ -1,6 +1,7 @@
 ---
 title: DeskHawk in Qwen Code
 description: How to add DeskHawk to Qwen Code as an MCP server or as a skill, one request to try, and what was tested.
+last_modified_at: 2026-12-24
 ---
 
 # DeskHawk in Qwen Code
