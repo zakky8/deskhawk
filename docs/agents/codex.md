@@ -28,7 +28,7 @@ Codex runs shell commands in a sandbox. With its default settings on Linux, a `d
 
 ```
 $ codex sandbox -- deskhawk status
-deskhawk: cannot reach the engine host: the system does not permit a connection to /tmp/deskhawk-0/main.sock (Operation not permitted (os error 1)). A sandbox around this command does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it.
+deskhawk: cannot reach the engine host: the system does not permit a connection to /tmp/deskhawk-0/main.sock (Operation not permitted (os error 1)). A sandbox around this command usually does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it.
 ```
 
 That is the message of the code after 0.2.1 (not released yet). DeskHawk 0.2.1 and older say `cannot reach the engine host (Operation not permitted (os error 1))` and then tell you to run `deskhawk serve`, which is the wrong advice here. The exit code is 3 with both. `deskhawk stop` was refused in the same way in the test: inside this sandbox a command cannot stop the engine. The stop key is not a command and does not pass through the sandbox.
