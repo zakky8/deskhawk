@@ -18,6 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The reading half of a connection.
@@ -237,8 +238,14 @@ fn suffix_in(dir: &Path, session: Option<&str>, fake: bool) -> String {
     if !matches!(probe(dir, &main), Err(ConnectError::Absent)) {
         return main;
     }
-    let mut answering = sessions_in(dir, fake).unwrap_or_default();
-    answering.retain(|suffix| probe(dir, suffix).is_ok());
+    let sessions = sessions_in(dir, fake).unwrap_or_default();
+    // All at once: together they take no longer than one.
+    let looks: Vec<_> = sessions.iter().map(|s| Probe::begin(dir, s)).collect();
+    let mut answering: Vec<String> = sessions
+        .into_iter()
+        .zip(looks)
+        .filter_map(|(suffix, look)| look.end().is_ok().then_some(suffix))
+        .collect();
     if answering.len() == 1 {
         answering.remove(0)
     } else {
@@ -333,7 +340,9 @@ pub fn other_places(chosen: Option<&str>, fake: bool, own: Option<&str>) -> Plac
 
 /// In each private folder: the chosen name, else the one of the session,
 /// else `main`. A process that was told neither cannot say which session it
-/// means, so where nothing is at `main` it gets every session there.
+/// means, so where nothing is at `main` it gets every session there. Where
+/// the look at `main` does not end, it gets that one and every session: a
+/// stop is for a host that may be there, and for those that surely are.
 fn places_in(
     folders: &[PathBuf],
     chosen: Option<&str>,
@@ -350,6 +359,9 @@ fn places_in(
     let own = own.map(Path::new);
     let own_folder = own.and_then(Path::parent).and_then(identity);
     let mut seen = Vec::new();
+    let kind = if fake { "fake-" } else { "" };
+    let main = format!("{kind}main");
+    let mut looks = Vec::new();
     for folder in folders {
         if let Err(e) = check_private(folder) {
             let nobody_there = e.raw_os_error().is_none()
@@ -368,20 +380,27 @@ fn places_in(
             continue;
         }
         seen.push(this);
-        let kind = if fake { "fake-" } else { "" };
-        let suffixes = match (chosen, session) {
-            (Some(chosen), _) => vec![chosen.to_string()],
-            (None, Some(session)) => vec![format!("{kind}session-{session}")],
-            (None, None) => {
-                let main = format!("{kind}main");
-                if matches!(probe(folder, &main), Err(ConnectError::Absent)) {
-                    sessions_in(folder, fake).unwrap_or_else(|e| {
+        // All at once: one that does not end keeps no other folder waiting.
+        let look = (chosen, session) == (None, None);
+        looks.push((folder, this, look.then(|| Probe::begin(folder, &main))));
+    }
+    for (folder, this, look) in looks {
+        let suffixes = match (chosen, session, look.map(Probe::end)) {
+            (Some(chosen), _, _) => vec![chosen.to_string()],
+            (None, Some(session), _) => vec![format!("{kind}session-{session}")],
+            (None, None, at_main) => {
+                let nobody = matches!(at_main, Some(Err(ConnectError::Absent)));
+                let mut there = Vec::new();
+                if nobody || matches!(&at_main, Some(Err(e)) if took_too_long(e)) {
+                    there = sessions_in(folder, fake).unwrap_or_else(|e| {
                         places.failed.push((folder.clone(), e));
                         Vec::new()
-                    })
-                } else {
-                    vec![main]
+                    });
                 }
+                if !nobody {
+                    there.insert(0, main.clone());
+                }
+                there
             }
         };
         for suffix in suffixes {
@@ -396,13 +415,51 @@ fn places_in(
     places
 }
 
+/// How long one [`probe`] may take. The system connects to a host at once,
+/// also while the host works or is frozen, as long as its queue has room.
+/// With a full queue the call does not return on Linux.
+const PROBE_WAIT: Duration = Duration::from_secs(1);
+
 /// Connect to the socket for `suffix` in `dir`, say nothing and close: the
 /// check that [`exists`] makes. Only a socket of this user in a private
-/// folder is ever connected to.
+/// folder is ever connected to. One that does not take the connection within
+/// [`PROBE_WAIT`] is an error of the kind `TimedOut`, not a missing host.
 fn probe(dir: &Path, suffix: &str) -> Result<(), ConnectError> {
-    let path = dir.join(format!("{suffix}.sock"));
-    let name = path.to_str().ok_or(ConnectError::Absent)?;
-    connect(name).map(|_| ())
+    Probe::begin(dir, suffix).end()
+}
+
+/// A [`probe`] under way, in a thread of its own that nobody waits for once
+/// its time is over.
+struct Probe {
+    met: mpsc::Receiver<Result<(), ConnectError>>,
+    until: Instant,
+}
+
+impl Probe {
+    fn begin(dir: &Path, suffix: &str) -> Self {
+        let path = dir.join(format!("{suffix}.sock"));
+        let (tell, met) = mpsc::channel();
+        let look = move || {
+            let name = path.to_str().ok_or(ConnectError::Absent);
+            let _ = tell.send(name.and_then(connect).map(|_| ()));
+        };
+        // Without a thread `tell` is gone, and nothing is known either.
+        let _ = std::thread::Builder::new().spawn(look);
+        Self {
+            met,
+            until: Instant::now() + PROBE_WAIT,
+        }
+    }
+
+    fn end(self) -> Result<(), ConnectError> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        let too_long = |_| Err(ConnectError::Os(io::ErrorKind::TimedOut.into()));
+        self.met.recv_timeout(left).unwrap_or_else(too_long)
+    }
+}
+
+fn took_too_long(e: &ConnectError) -> bool {
+    matches!(e, ConnectError::Os(e) if e.kind() == io::ErrorKind::TimedOut)
 }
 
 fn lock_path(name: &str) -> PathBuf {
@@ -1088,6 +1145,57 @@ mod tests {
         assert_eq!(places.failed[0].0, hidden);
         assert!(system_refused(&places.failed[0].1));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A socket on `suffix` in `dir` whose queue is full. The system neither
+    /// takes nor refuses another connection to it. macOS refuses one there.
+    #[cfg(target_os = "linux")]
+    fn full_queue(dir: &Path, suffix: &str) -> (UnixListener, UnixStream) {
+        let path = dir.join(format!("{suffix}.sock"));
+        let listener = UnixListener::bind(&path).expect("a socket");
+        // SAFETY: a plain call on a socket that is open for all of it.
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+        let first = UnixStream::connect(&path).expect("the one that fits");
+        (listener, first)
+    }
+
+    /// Finding the name of a host must not hang on one socket, for no
+    /// command and least of all for a stop.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_that_takes_no_connection_holds_up_no_look() {
+        let (dir, _) = test_name("full-queue");
+        let (other, _) = test_name("full-queue-too");
+        let begun = Instant::now();
+        let _three = host_on(&dir, "session-3");
+        let _five = full_queue(&dir, "session-5");
+        let _six = full_queue(&dir, "session-6");
+        // The one session whose host answers is taken.
+        assert_eq!(suffix_in(&dir, None, false), "session-3");
+
+        // Something is at `main`, and nobody can say what: the name stays.
+        let _main = full_queue(&dir, "main");
+        let _main_too = full_queue(&other, "main");
+        assert!(matches!(probe(&dir, "main"), Err(e) if took_too_long(&e)));
+        assert_eq!(suffix_in(&dir, None, false), "main");
+        // A stop is for that one and for every session beside it.
+        let folders = [dir.clone(), other.clone()];
+        let asked = Instant::now();
+        let places = places_in(&folders, None, None, false, None);
+        let took = asked.elapsed();
+        assert!(took < Duration::from_millis(1_800), "{took:?} for both");
+        let mut names: Vec<_> = places.names.iter().filter_map(|n| suffix_of(n)).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["main", "main", "session-3", "session-5", "session-6"]
+        );
+        assert!(places.failed.is_empty());
+        // Four looks of one second each, however many sockets each has.
+        let took = begun.elapsed();
+        assert!(took < Duration::from_millis(5_500), "{took:?}");
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(other);
     }
 
     /// Without a name to ask for, a stop needs the list of what is in a
