@@ -12,6 +12,7 @@ use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
+use deskhawk_core::background::Choice;
 use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
@@ -232,19 +233,45 @@ fn steps_from_json(source: &str) -> Result<Vec<Value>, Fail> {
 }
 
 fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+    match act_arguments(rest, &mut common)? {
+        Some(arguments) => call(&common, "act", arguments),
+        None => help(),
+    }
+}
+
+/// What `act` sends to the host. `None` when the help is asked for.
+fn act_arguments(rest: &[String], common: &mut Common) -> Result<Option<Value>, Fail> {
     const OUTER: Outer = Outer {
         valued: &["--client", "--changes", "--json"],
-        flags: &["--keep-going", "--as-json", "--fake", "--help", "-h"],
+        flags: &[
+            "--keep-going",
+            "--background",
+            "--foreground",
+            "--as-json",
+            "--fake",
+            "--help",
+            "-h",
+        ],
     };
     if wants_help(rest) {
-        return help();
+        return Ok(None);
     }
     let (mut list, found) = shorthand::act(rest, &OUTER).map_err(usage)?;
     let mut keep_going = false;
+    let mut choice = Choice::Unsaid;
     let mut file: Option<String> = None;
     for (name, value) in found {
         match (name.as_str(), value) {
             ("--keep-going", _) => keep_going = true,
+            ("--background" | "--foreground", _) => {
+                let said = Choice::from_field(Some(name == "--background"));
+                if choice != Choice::Unsaid && choice != said {
+                    return Err(usage(
+                        "act: give --background or --foreground, not both: the choice is for the whole call",
+                    ));
+                }
+                choice = said;
+            }
             ("--json", Some(source)) => {
                 if file.replace(source).is_some() {
                     return Err(usage("--json is given twice"));
@@ -257,7 +284,7 @@ fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         }
     }
     if common.help {
-        return help();
+        return Ok(None);
     }
     if let Some(source) = file {
         if !list.is_empty() {
@@ -272,11 +299,12 @@ fn act(rest: &[String], mut common: Common) -> Result<i32, Fail> {
             "act needs at least one step, for example: deskhawk act click e12 then key enter",
         ));
     }
-    call(
-        &common,
-        "act",
-        json!({ "steps": list, "stop_on_error": !keep_going }),
-    )
+    let mut arguments = json!({ "steps": list, "stop_on_error": !keep_going });
+    // Only when it is said, so that every other call is what it always was.
+    if let Some(background) = choice.field() {
+        arguments["background"] = json!(background);
+    }
+    Ok(Some(arguments))
 }
 
 fn wait(rest: &[String], mut common: Common) -> Result<i32, Fail> {
@@ -956,6 +984,38 @@ mod tests {
         assert_eq!(decode_text(&utf16[..utf16.len() - 1]), None);
         assert_eq!(decode_text(&[0xC3, 0x28]), None);
         assert_eq!(decode_text(b"").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn act_takes_one_way_for_the_whole_call_and_never_both() {
+        let arguments = |line: &str| {
+            let rest: Vec<String> = line.split(' ').map(str::to_string).collect();
+            act_arguments(&rest, &mut Common::default())
+        };
+        for (line, background) in [
+            ("invoke e1", None),
+            ("--background invoke e1", Some(true)),
+            ("invoke e1 then invoke e2 --background", Some(true)),
+            ("--foreground invoke e1 --foreground", Some(false)),
+        ] {
+            let sent = arguments(line).ok().flatten().expect(line);
+            // Left out, not null: an older host takes the call then.
+            assert_eq!(sent.get("background"), background.map(Value::from).as_ref());
+            assert_eq!(sent["steps"][0], json!({ "invoke": "e1" }));
+        }
+        for line in [
+            "--background --foreground invoke e1",
+            "--foreground invoke e1 --background",
+        ] {
+            assert!(matches!(arguments(line), Err(Fail::Usage(_))), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_help_does_not_name_the_choice_yet() {
+        let text = crate::help_text(&crate::COMING);
+        assert!(text.contains("--keep-going"));
+        assert!(!text.contains("--background") && !text.contains("--foreground"));
     }
 
     #[test]

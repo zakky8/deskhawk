@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use deskhawk_core::background::Choice;
 use deskhawk_core::ErrorCode;
 use deskhawk_core::{
     Change, ChangeKind, Desktop, Effect, Element, Error, LookTarget, Query, Rect, RunState, Scope,
@@ -1361,6 +1362,27 @@ impl Session {
 
     fn act(&mut self, a: &Map<String, Value>) -> Result<ToolReply, ArgError> {
         const EX: &str = r#"{"steps":[{"invoke":"e3"}]}"#;
+        // The way of the steps. No text names the field before the background
+        // route is there, so it is taken out before the others are looked at.
+        let choice = match steps::opt(a, "background") {
+            Some(v) => Choice::from_field(Some(steps::boolean(
+                v,
+                "background",
+                r#"{"steps":[{"invoke":"e3"}],"background":true}"#,
+            )?)),
+            None => Choice::Unsaid,
+        };
+        let others: Map<String, Value>;
+        let a = if a.contains_key("background") {
+            others = a
+                .iter()
+                .filter(|(name, _)| *name != "background")
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            &others
+        } else {
+            a
+        };
         steps::only_keys(a, "", "act", &["steps", "stop_on_error", "since"], EX)?;
         let list = steps::steps(a.get("steps"))?;
         let stop_on_error = match steps::opt(a, "stop_on_error") {
@@ -1379,8 +1401,8 @@ impl Session {
         // Under a limit each step is checked as it runs; the results keep
         // every change, and the reply counts what it leaves out.
         let results = match &self.limited {
-            Some(limited) => limited.act_raw(&list, stop_on_error),
-            None => self.desktop.act(&list, stop_on_error),
+            Some(limited) => limited.act_by(&list, stop_on_error, choice),
+            None => self.desktop.act_routed(&list, stop_on_error, choice),
         };
         locked(&self.audit).record(&client_now(), &results);
 
@@ -1719,6 +1741,8 @@ impl Session {
             text.push('\n');
             data.insert("confirm".into(), json!(true));
         }
+        let confirm = self.limited.as_ref().map(|limited| limited.confirm());
+        crate::confirm::status_extra(confirm).add_to(&mut text, &mut data);
         ToolReply::new(text, data, false)
     }
 }
@@ -3286,6 +3310,101 @@ hint: that control is gone; call see or find again for fresh refs"
         let session =
             Session::new(limited.clone(), Audit::off(), Instant::now()).with_limit(limited);
         (session, desktop, dir)
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn the_server_instructions_hold_the_one_rules_text() {
+        assert!(INSTRUCTIONS.contains(deskhawk_core::rules::SCREEN_IS_DATA));
+    }
+
+    #[test]
+    fn act_with_the_word_for_the_background_is_refused_and_runs_no_step() {
+        for apps in [None, Some(&["fakeedit"][..])] {
+            let (mut s, desktop, dir) = limited_session("background", apps);
+            let steps = json!([{"invoke": "e1"}, {"wait": 1}, {"set": "e6", "text": "hunter2"}]);
+            let r = call(
+                &mut s,
+                "act",
+                json!({"steps": steps, "background": true, "stop_on_error": false}),
+            );
+            assert!(r.is_error);
+            assert_eq!(desktop.status().seq, 0, "a step ran");
+            let told = r.structured["steps"].as_array().unwrap();
+            assert_eq!(told.len(), 3);
+            for step in told {
+                assert_eq!(step["effect"], "refused");
+                assert_eq!(step["error"], "needs_foreground");
+                assert_eq!(step["route"], "background");
+            }
+            let text = untimed(r.text());
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(
+                text.contains("1. invoke e1 -> refused (background, N ms): needs_foreground: "),
+                "{text}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        // A session with no limit of its own refuses it too.
+        let mut s = session();
+        let args = json!({"steps": [{"invoke": "e1"}], "background": true});
+        let r = call(&mut s, "act", args);
+        assert_eq!(r.structured["steps"][0]["error"], "needs_foreground");
+        assert_eq!(s.desktop.status().seq, 0);
+    }
+
+    #[test]
+    fn act_for_the_front_or_with_no_word_answers_as_ever() {
+        let reply = |more: Value| {
+            let mut args = json!({"steps": [{"invoke": "e1"}, {"invoke": "e99"}]});
+            for (key, value) in more.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            let r = call(&mut session(), "act", args);
+            let json = strip_ms(&r.structured.to_string());
+            (untimed(r.text()), json)
+        };
+        let as_ever = reply(json!({}));
+        assert!(as_ever.0.contains("1. invoke e1 -> confirmed"));
+        assert_eq!(reply(json!({"background": false})), as_ever);
+        assert_eq!(reply(json!({"background": null})), as_ever);
+    }
+
+    #[test]
+    fn a_mistake_in_the_word_for_the_background_runs_nothing() {
+        let mut s = session();
+        for wrong in [json!("yes"), json!(1), json!([true])] {
+            let args = json!({"steps": [{"invoke": "e1"}], "background": wrong});
+            let r = call(&mut s, "act", args);
+            assert!(
+                r.is_error && r.text().contains("background"),
+                "{}",
+                r.text()
+            );
+        }
+        assert_eq!(s.desktop.status().seq, 0);
+    }
+
+    /// The choice is known and not shown anywhere before package 3.5.
+    #[test]
+    fn nothing_tells_of_the_choice_yet() {
+        #[cfg(feature = "mcp")]
+        assert!(!definitions().to_string().contains("background"));
+        let steps = json!([{"invoke": "e1"}]);
+        for args in [
+            json!({"steps": steps, "bakcground": true}),
+            json!({"steps": steps, "background": true, "bakcground": true}),
+        ] {
+            let mut s = session();
+            let r = call(&mut s, "act", args);
+            assert!(
+                r.text()
+                    .contains("is not a field of act; it takes: steps, stop_on_error, since"),
+                "{}",
+                r.text()
+            );
+            assert_eq!(s.desktop.status().seq, 0);
+        }
     }
 
     /// The notes window's text changes, outside any call.

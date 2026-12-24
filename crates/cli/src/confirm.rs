@@ -72,6 +72,37 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// ------------------------------------------------------------------- the status
+
+/// What `status` says besides what it always does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusExtra {
+    /// Each without its line end.
+    pub lines: Vec<String>,
+    pub data: Map<String, Value>,
+}
+
+impl StatusExtra {
+    /// Put the lines at the end and the fields beside the others. A field that
+    /// is there already stays as it is.
+    pub fn add_to(self, text: &mut String, data: &mut Map<String, Value>) {
+        for line in self.lines {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        for (name, value) in self.data {
+            data.entry(name).or_insert(value);
+        }
+    }
+}
+
+/// The one place that `status` asks for extra lines and fields about how the
+/// person is asked. `confirm` is that of the host, where there is one. There
+/// are none today.
+pub fn status_extra(_confirm: Option<&Confirm>) -> StatusExtra {
+    StatusExtra::default()
+}
+
 // ----------------------------------------------------------------- the setting
 
 /// Is it on in this folder? What cannot be looked at counts as on.

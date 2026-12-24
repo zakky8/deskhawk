@@ -2714,3 +2714,32 @@ fn a_space_and_a_line_break_in_a_text_press_and_a_tab_does_not() {
     assert!(!presses(&paste));
     assert!(presses(&drag(SEND, SEND)));
 }
+
+#[test]
+fn status_gets_no_extra_line_from_here_today() {
+    let trial = Trial::new("extra", |_| Ok(true));
+    for confirm in [None, Some(&trial.store.confirm)] {
+        assert_eq!(status_extra(confirm), StatusExtra::default());
+    }
+}
+
+#[test]
+fn an_extra_line_of_status_comes_last_and_changes_no_field_that_is_there() {
+    let extra = StatusExtra {
+        lines: vec!["test build".into(), "assistive input counts".into()],
+        data: json!({ "test_build": true, "state": "other" })
+            .as_object()
+            .cloned()
+            .unwrap(),
+    };
+    let mut text = String::from("ready\n");
+    let mut data = json!({ "state": "ready" }).as_object().cloned().unwrap();
+    StatusExtra::default().add_to(&mut text, &mut data);
+    assert_eq!((text.as_str(), data.len()), ("ready\n", 1));
+    extra.add_to(&mut text, &mut data);
+    assert_eq!(text, "ready\ntest build\nassistive input counts\n");
+    assert_eq!(
+        Value::Object(data),
+        json!({ "state": "ready", "test_build": true })
+    );
+}
