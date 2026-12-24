@@ -24,19 +24,103 @@ pub enum Place {
     Claude,
     /// Codex: `~/.agents/skills/deskhawk/SKILL.md`.
     Codex,
+    /// Gemini CLI: `~/.gemini/skills/deskhawk/SKILL.md`.
+    Gemini,
+    /// GitHub Copilot CLI: `~/.copilot/skills/deskhawk/SKILL.md`.
+    Copilot,
+    /// The folder several programs share, with no program's own
+    /// instructions file: `~/.agents/skills/deskhawk/SKILL.md`.
+    Agents,
     /// `<dir>/deskhawk/SKILL.md`.
     Dir(PathBuf),
 }
 
-/// The file `place` stands for. `home` is the person's home folder.
-pub fn destination(place: &Place, home: Option<&Path>) -> Result<PathBuf, String> {
+/// The words `--install` takes, as an error message lists them.
+pub const INSTALL_WORDS: &str = "claude, codex, gemini, copilot or agents";
+/// The words `--install` takes that have an instructions file for `--prefer`.
+pub const PREFER_WORDS: &str = "claude, codex, gemini or copilot";
+
+impl Place {
+    /// The place the word after `--install` names.
+    pub fn from_word(word: &str) -> Option<Place> {
+        Some(match word {
+            "claude" => Place::Claude,
+            "codex" => Place::Codex,
+            "gemini" => Place::Gemini,
+            "copilot" => Place::Copilot,
+            "agents" => Place::Agents,
+            _ => return None,
+        })
+    }
+
+    /// The word after `--install` that names this place.
+    pub fn word(&self) -> Option<&'static str> {
+        Some(match self {
+            Place::Claude => "claude",
+            Place::Codex => "codex",
+            Place::Gemini => "gemini",
+            Place::Copilot => "copilot",
+            Place::Agents => "agents",
+            Place::Dir(_) => return None,
+        })
+    }
+
+    /// The environment variable with which the program itself lets a
+    /// person move its folder: `CODEX_HOME` is used in place of `~/.codex`,
+    /// `COPILOT_HOME` in place of `~/.copilot`, and Gemini CLI makes its
+    /// `.gemini` folder inside `GEMINI_CLI_HOME`.
+    pub fn home_variable(&self) -> Option<&'static str> {
+        match self {
+            Place::Codex => Some("CODEX_HOME"),
+            Place::Gemini => Some("GEMINI_CLI_HOME"),
+            Place::Copilot => Some("COPILOT_HOME"),
+            Place::Claude | Place::Agents | Place::Dir(_) => None,
+        }
+    }
+}
+
+const NO_HOME: &str = "cannot find your home folder";
+
+/// The program's own folder: `~/.gemini` or `~/.copilot`. `own_home` is
+/// the folder that the variable of `Place::home_variable` names.
+fn own_folder(
+    place: &Place,
+    home: Option<&Path>,
+    own_home: Option<&Path>,
+) -> Option<Result<PathBuf, String>> {
+    let under_home = |folder: &str| {
+        home.map(|h| h.join(folder))
+            .ok_or_else(|| NO_HOME.to_string())
+    };
+    Some(match (place, own_home) {
+        (Place::Gemini, Some(moved)) => Ok(moved.join(".gemini")),
+        (Place::Gemini, None) => under_home(".gemini"),
+        (Place::Copilot, Some(moved)) => Ok(moved.to_path_buf()),
+        (Place::Copilot, None) => under_home(".copilot"),
+        _ => return None,
+    })
+}
+
+/// The file `place` stands for. `home` is the person's home folder and
+/// `own_home` the folder that the variable of `Place::home_variable`
+/// names, when it is set.
+pub fn destination(
+    place: &Place,
+    home: Option<&Path>,
+    own_home: Option<&Path>,
+) -> Result<PathBuf, String> {
     let under_home = |folder: &str| {
         home.map(|h| h.join(folder).join("skills"))
-            .ok_or_else(|| "cannot find your home folder; use --dir PATH".to_string())
+            .ok_or_else(|| format!("{NO_HOME}; use --dir PATH"))
     };
     let skills = match place {
         Place::Claude => under_home(".claude")?,
-        Place::Codex => under_home(".agents")?,
+        // Codex keeps its skills in the shared folder, not under CODEX_HOME.
+        Place::Codex | Place::Agents => under_home(".agents")?,
+        Place::Gemini | Place::Copilot => own_folder(place, home, own_home)
+            .expect("a program with its own folder")
+            .map_err(|e| format!("{e}; use --dir PATH"))?
+            .join("skills"),
         Place::Dir(dir) => dir.clone(),
     };
     Ok(skills.join("deskhawk").join("SKILL.md"))
@@ -86,26 +170,41 @@ const PREFER_START: &str = "<!-- deskhawk:prefer -->";
 const PREFER_END: &str = "<!-- /deskhawk:prefer -->";
 
 /// The agent's own standing instructions file, which `--prefer` edits:
-/// Claude Code's `~/.claude/CLAUDE.md`, Codex's `~/.codex/AGENTS.md`.
-/// `codex_home` is the folder `CODEX_HOME` names, which Codex uses in
-/// place of `~/.codex` when it is set.
+/// Claude Code's `~/.claude/CLAUDE.md`, Codex's `~/.codex/AGENTS.md`,
+/// Gemini CLI's `~/.gemini/GEMINI.md` and Copilot CLI's
+/// `~/.copilot/copilot-instructions.md`. `own_home` is the folder that the
+/// variable of `Place::home_variable` names, when it is set. The shared
+/// folder of `--install agents` belongs to no one program, so it has no
+/// such file.
 pub fn prefer_file(
     place: &Place,
     home: Option<&Path>,
-    codex_home: Option<&Path>,
+    own_home: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let (folder, file) = match place {
-        Place::Claude => (".claude", "CLAUDE.md"),
-        Place::Codex => match codex_home {
-            Some(folder) => return Ok(folder.join("AGENTS.md")),
-            None => (".codex", "AGENTS.md"),
-        },
-        Place::Dir(_) => {
-            return Err("--prefer goes with --install claude or --install codex".to_string())
-        }
+    let under_home = |folder: &str, file: &str| {
+        home.map(|h| h.join(folder).join(file))
+            .ok_or_else(|| NO_HOME.to_string())
     };
-    home.map(|h| h.join(folder).join(file))
-        .ok_or_else(|| "cannot find your home folder".to_string())
+    match place {
+        Place::Claude => under_home(".claude", "CLAUDE.md"),
+        Place::Codex => match own_home {
+            Some(folder) => Ok(folder.join("AGENTS.md")),
+            None => under_home(".codex", "AGENTS.md"),
+        },
+        Place::Gemini | Place::Copilot => {
+            let file = if *place == Place::Gemini {
+                "GEMINI.md"
+            } else {
+                "copilot-instructions.md"
+            };
+            own_folder(place, home, own_home)
+                .expect("a program with its own folder")
+                .map(|folder| folder.join(file))
+        }
+        Place::Agents | Place::Dir(_) => {
+            Err(format!("--prefer goes with --install {PREFER_WORDS}"))
+        }
+    }
 }
 
 /// The file Codex reads in place of `AGENTS.md` in the same folder, when
@@ -434,32 +533,106 @@ mod tests {
     fn where_it_goes() {
         let home = Path::new("H:/home/someone");
         assert_eq!(
-            destination(&Place::Claude, Some(home)).unwrap(),
+            destination(&Place::Claude, Some(home), None).unwrap(),
             home.join(".claude")
                 .join("skills")
                 .join("deskhawk")
                 .join("SKILL.md")
         );
         assert_eq!(
-            destination(&Place::Codex, Some(home)).unwrap(),
+            destination(&Place::Codex, Some(home), None).unwrap(),
             home.join(".agents")
                 .join("skills")
                 .join("deskhawk")
                 .join("SKILL.md")
         );
         assert_eq!(
-            destination(&Place::Dir("D:/x".into()), None).unwrap(),
+            destination(&Place::Dir("D:/x".into()), None, None).unwrap(),
             Path::new("D:/x").join("deskhawk").join("SKILL.md")
         );
-        assert!(destination(&Place::Claude, None)
+        assert!(destination(&Place::Claude, None, None)
             .unwrap_err()
             .contains("--dir"));
     }
 
     #[test]
+    fn where_it_goes_for_gemini_copilot_and_the_shared_folder() {
+        let home = Path::new("H:/home/someone");
+        let skill = |folder: PathBuf| folder.join("skills").join("deskhawk").join("SKILL.md");
+        assert_eq!(
+            destination(&Place::Gemini, Some(home), None).unwrap(),
+            skill(home.join(".gemini"))
+        );
+        assert_eq!(
+            destination(&Place::Copilot, Some(home), None).unwrap(),
+            skill(home.join(".copilot"))
+        );
+        // The shared folder is the one `--install codex` writes to.
+        assert_eq!(
+            destination(&Place::Agents, Some(home), None).unwrap(),
+            destination(&Place::Codex, Some(home), None).unwrap()
+        );
+        // Each program's own variable moves its own folder and no other:
+        // Gemini CLI makes `.gemini` inside the folder named, Copilot CLI
+        // uses the folder named as it is.
+        let moved = Path::new("/somewhere/else");
+        assert_eq!(
+            destination(&Place::Gemini, Some(home), Some(moved)).unwrap(),
+            skill(moved.join(".gemini"))
+        );
+        assert_eq!(
+            destination(&Place::Copilot, Some(home), Some(moved)).unwrap(),
+            skill(moved.to_path_buf())
+        );
+        for place in [Place::Claude, Place::Codex, Place::Agents] {
+            assert_eq!(
+                destination(&place, Some(home), Some(moved)).unwrap(),
+                destination(&place, Some(home), None).unwrap(),
+                "{place:?}"
+            );
+        }
+        // With its own variable set a program needs no home folder;
+        // without both there is nowhere to write.
+        assert!(destination(&Place::Gemini, None, Some(moved)).is_ok());
+        assert!(destination(&Place::Copilot, None, Some(moved)).is_ok());
+        for place in [Place::Gemini, Place::Copilot, Place::Agents] {
+            assert!(
+                destination(&place, None, None)
+                    .unwrap_err()
+                    .contains("--dir"),
+                "{place:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_words_of_install() {
+        for word in ["claude", "codex", "gemini", "copilot", "agents"] {
+            let place = Place::from_word(word).unwrap();
+            assert_eq!(place.word(), Some(word));
+            assert!(INSTALL_WORDS.contains(word));
+            // A word is listed for --prefer exactly when it has a file.
+            assert_eq!(
+                PREFER_WORDS.contains(word),
+                prefer_file(&place, Some(Path::new("/h")), None).is_ok(),
+                "{word}"
+            );
+        }
+        assert_eq!(Place::from_word("emacs"), None);
+        assert_eq!(Place::from_word("Claude"), None);
+        assert_eq!(Place::Dir("x".into()).word(), None);
+        assert_eq!(Place::Codex.home_variable(), Some("CODEX_HOME"));
+        assert_eq!(Place::Gemini.home_variable(), Some("GEMINI_CLI_HOME"));
+        assert_eq!(Place::Copilot.home_variable(), Some("COPILOT_HOME"));
+        for place in [Place::Claude, Place::Agents, Place::Dir("x".into())] {
+            assert_eq!(place.home_variable(), None);
+        }
+    }
+
+    #[test]
     fn install_writes_once_and_never_replaces_a_different_file_unasked() {
         let dir = scratch("install");
-        let path = destination(&Place::Dir(dir.clone()), None).unwrap();
+        let path = destination(&Place::Dir(dir.clone()), None, None).unwrap();
         assert_eq!(install(&path, false), Ok(Installed::Written));
         assert_eq!(fs::read_to_string(&path).unwrap(), TEXT);
         assert_eq!(install(&path, false), Ok(Installed::Unchanged));
@@ -503,6 +676,42 @@ mod tests {
         assert!(prefer_file(&Place::Claude, None, None)
             .unwrap_err()
             .contains("home folder"));
+    }
+
+    #[test]
+    fn the_prefer_line_for_gemini_and_copilot_and_none_for_the_shared_folder() {
+        let home = Path::new("H:/home/someone");
+        assert_eq!(
+            prefer_file(&Place::Gemini, Some(home), None).unwrap(),
+            home.join(".gemini").join("GEMINI.md")
+        );
+        assert_eq!(
+            prefer_file(&Place::Copilot, Some(home), None).unwrap(),
+            home.join(".copilot").join("copilot-instructions.md")
+        );
+        let moved = Path::new("/somewhere/else");
+        assert_eq!(
+            prefer_file(&Place::Gemini, Some(home), Some(moved)).unwrap(),
+            moved.join(".gemini").join("GEMINI.md")
+        );
+        assert_eq!(
+            prefer_file(&Place::Copilot, None, Some(moved)).unwrap(),
+            moved.join("copilot-instructions.md")
+        );
+        for place in [Place::Gemini, Place::Copilot] {
+            assert!(
+                prefer_file(&place, None, None)
+                    .unwrap_err()
+                    .contains("home folder"),
+                "{place:?}"
+            );
+        }
+        // The shared folder belongs to no one program: no file to edit.
+        let refused = prefer_file(&Place::Agents, Some(home), None).unwrap_err();
+        assert_eq!(
+            refused,
+            "--prefer goes with --install claude, codex, gemini or copilot"
+        );
     }
 
     #[test]
