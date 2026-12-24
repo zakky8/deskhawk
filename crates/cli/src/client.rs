@@ -20,12 +20,18 @@ pub const PIPE_OPTION: &str = "--pipe-name";
 pub const NO_AUTOSTART_VAR: &str = "DESKHAWK_NO_AUTOSTART";
 /// How long a door waits for a host it has just started.
 const START_WAIT: Duration = Duration::from_secs(5);
-/// The longest line taken from a host, so that a program that sends one
-/// without end cannot fill the memory. The longest real one holds a picture:
-/// 64 million pixels of four bytes each are 342 million letters in base64.
+/// The longest line that a command or a program with a `Door` takes from a
+/// host, so that one without end cannot fill the memory. It is far above the
+/// longest real one: a picture has at most 2048 pixels on a side, and a list
+/// at most 2000 controls, whose texts have limits of their own.
 const MAX_ANSWER: usize = 512 * 1024 * 1024;
 /// The same for a few words about the host itself.
 const MAX_WORD: usize = crate::server::MAX_LINE;
+/// The same for a line that the MCP door passes on. The longest real one is
+/// the answer to `look`: 2048 by 2048 pixels of three bytes that cannot be
+/// packed are 17 million letters in base64. Texts are cut short there.
+#[cfg(feature = "mcp")]
+const MAX_PASSED: usize = 64 * 1024 * 1024;
 
 /// The program whose `serve` command is the engine host, when it is not
 /// this program.
@@ -412,19 +418,7 @@ impl Door {
             .map_err(|e| format!("the engine host closed the connection: {e}"))?;
         let mut text = Vec::new();
         loop {
-            text.clear();
-            let read = (&mut self.reader)
-                .take(max as u64 + 1)
-                .read_until(b'\n', &mut text)
-                .map_err(|e| format!("the engine host's answer could not be read: {e}"))?;
-            if read == 0 {
-                return Err("the engine host closed the connection".into());
-            }
-            if read > max {
-                return Err(format!(
-                    "the engine host sent a line of more than {max} bytes"
-                ));
-            }
+            host_line(&mut self.reader, &mut text, max).map_err(|e| e.to_string())?;
             let Ok(mut message) = serde_json::from_slice::<Value>(&text) else {
                 return Err("the engine host sent a line that is not JSON".into());
             };
@@ -510,6 +504,41 @@ fn passage(line: &[u8]) -> Passage {
     }
 }
 
+/// Why there is no line from a host.
+enum NoLine {
+    Closed,
+    Broken(std::io::Error),
+    /// It has more bytes than this.
+    TooLong(usize),
+}
+
+impl std::fmt::Display for NoLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Closed => f.write_str("the engine host closed the connection"),
+            Self::Broken(e) => write!(f, "the engine host's answer could not be read: {e}"),
+            Self::TooLong(max) => {
+                write!(f, "the engine host sent a line of more than {max} bytes")
+            }
+        }
+    }
+}
+
+/// Read the next line of a host into `line`, with its line feed. No more
+/// than `max` bytes are taken, the line feed among them.
+fn host_line(from: &mut impl BufRead, line: &mut Vec<u8>, max: usize) -> Result<(), NoLine> {
+    line.clear();
+    let read = from
+        .take(max as u64)
+        .read_until(b'\n', line)
+        .map_err(NoLine::Broken)?;
+    match read {
+        0 => Err(NoLine::Closed),
+        _ if read == max && !line.ends_with(b"\n") => Err(NoLine::TooLong(max)),
+        _ => Ok(()),
+    }
+}
+
 /// Write one whole line to stdout, so lines from two threads never mix.
 #[cfg(feature = "mcp")]
 fn put_line(line: &[u8]) -> std::io::Result<()> {
@@ -533,7 +562,9 @@ pub fn proxy(fake: bool) -> Result<i32, Fail> {
     use crate::server::{line_too_long, read_line, Line, BYE, MAX_LINE};
 
     let stream = connect_or_start(fake)?;
-    let (mut from_host, mut to_host) = stream.split().map_err(|e| unreachable(&e.to_string()))?;
+    let (from_host, mut to_host) = stream.split().map_err(|e| unreachable(&e.to_string()))?;
+    let mut from_host = BufReader::new(from_host);
+    let mut line = Vec::new();
     if crate::mcp_structured() {
         // The host knows nothing of this process's environment: tell it,
         // and keep its one-line answer out of the client's sight.
@@ -541,14 +572,7 @@ pub fn proxy(fake: bool) -> Result<i32, Fail> {
         to_host
             .write_all(format!("{ask}\n").as_bytes())
             .map_err(|e| unreachable(&e.to_string()))?;
-        let mut byte = [0_u8; 1];
-        loop {
-            match from_host.read(&mut byte) {
-                Ok(1) if byte[0] == b'\n' => break,
-                Ok(1) => {}
-                _ => return Err(unreachable("it closed the connection")),
-            }
-        }
+        host_line(&mut from_host, &mut line, MAX_WORD).map_err(|e| unreachable(&e.to_string()))?;
     }
     let input_ended = Arc::new(AtomicBool::new(false));
     let ended = input_ended.clone();
@@ -589,13 +613,12 @@ pub fn proxy(fake: bool) -> Result<i32, Fail> {
     }
     // Whole lines, so an answer the proxy gives itself never lands inside
     // one of the host's.
-    let mut from_host = BufReader::new(from_host);
-    let mut line = Vec::new();
     loop {
-        line.clear();
-        match from_host.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
+        match host_line(&mut from_host, &mut line, MAX_PASSED) {
+            Err(NoLine::Closed | NoLine::Broken(_)) => break,
+            // Nothing of it was passed on, and what follows is its rest.
+            Err(e @ NoLine::TooLong(_)) => return Err(Fail::Unreachable(e.to_string())),
+            Ok(()) => {
                 if put_line(&line).is_err() {
                     // The client has gone: nothing more to do.
                     return Ok(0);
@@ -743,6 +766,108 @@ mod long_lines {
         assert!(why.contains(&says), "{why}");
         drop(door);
         host.join().unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "mcp"))]
+mod long_lines_to_mcp {
+    use super::*;
+
+    const THIS: &str =
+        "client::long_lines_to_mcp::the_mcp_door_takes_a_picture_and_no_endless_line";
+    /// Set in the process that is the door.
+    const AGAIN: &str = "DESKHAWK_TEST_MCP_DOOR";
+
+    /// `deskhawk mcp` in a process of its own, because it reads that
+    /// process's input and variables, in front of a stand-in for a host.
+    #[test]
+    fn the_mcp_door_takes_a_picture_and_no_endless_line() {
+        if std::env::var_os(AGAIN).is_some() {
+            let code = match proxy(true) {
+                Ok(code) => code,
+                Err(Fail::Unreachable(why)) => {
+                    eprintln!("{why}");
+                    3
+                }
+                Err(_) => 9,
+            };
+            std::process::exit(code);
+        }
+        // The largest picture there is, when it cannot be packed.
+        let side = crate::tools::LOOK_PX_CAP as usize;
+        let data = "A".repeat((side * side * 3 + side + 1024).div_ceil(3) * 4);
+        let content = json!([{ "type": "image", "data": data, "mimeType": "image/png" }]);
+        let picture =
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "content": content } }).to_string();
+
+        // With the variable, the first line of the host answers the door.
+        for (structured, max) in [("0", MAX_PASSED), ("1", MAX_WORD)] {
+            let suffix = format!("test-mcp-long-{structured}-{}", std::process::id());
+            let mut listener = pipe::Listener::bind(&pipe::name_for(&suffix).unwrap()).unwrap();
+            let mut door = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", THIS, "--nocapture"])
+                .env(AGAIN, "1")
+                .env(PIPE_VAR, &suffix)
+                .env(NO_AUTOSTART_VAR, "1")
+                .env(crate::MCP_STRUCTURED_VAR, structured)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let (ended, wait) = std::sync::mpsc::channel::<()>();
+            let first = (structured == "0").then(|| format!("{picture}\n"));
+            let host = std::thread::spawn(move || {
+                let stream = listener.accept(20_000).unwrap().expect("the door");
+                let (_reader, mut writer) = stream.split().unwrap();
+                if let Some(first) = first {
+                    writer.write_all(first.as_bytes()).unwrap();
+                }
+                // Half as much again as the door may take, and no line feed.
+                let part = vec![b'x'; 1024 * 1024];
+                for _ in 0..max / part.len() * 3 / 2 {
+                    if writer.write_all(&part).is_err() {
+                        break;
+                    }
+                }
+                // The connection stays open: only the limit can end the door.
+                let _ = wait.recv_timeout(Duration::from_secs(60));
+            });
+            let mut stdout = door.stdout.take().unwrap();
+            let said = std::thread::spawn(move || {
+                let mut said = Vec::new();
+                let _ = stdout.read_to_end(&mut said);
+                said
+            });
+            let begun = Instant::now();
+            let code = loop {
+                if let Some(status) = door.try_wait().unwrap() {
+                    break status.code();
+                }
+                if begun.elapsed() > Duration::from_secs(40) {
+                    // This test's own child, through its handle.
+                    let _ = door.kill();
+                    let _ = door.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let _ = ended.send(());
+            host.join().unwrap();
+            assert_eq!(code, Some(3), "the door did not give up by itself");
+            let mut why = String::new();
+            door.stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut why)
+                .unwrap();
+            let says = format!("the engine host sent a line of more than {max} bytes");
+            assert!(why.contains(&says), "{why}");
+            // The picture came through whole, and nothing of the long line.
+            let said = String::from_utf8(said.join().unwrap()).unwrap();
+            assert_eq!(said.contains(&picture), structured == "0");
+            assert!(!said.contains("xxxx"), "a part of the long line");
+        }
     }
 }
 
