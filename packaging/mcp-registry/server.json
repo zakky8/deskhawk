@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.zakky8/deskhawk",
+  "title": "DeskHawk",
+  "description": "Computer use on Windows: reads apps as text, clicks and types, and reports what changed.",
+  "version": "0.2.1",
+  "websiteUrl": "https://zakky8.github.io/deskhawk/mcp.html",
+  "repository": {
+    "url": "https://github.com/zakky8/deskhawk",
+    "source": "github",
+    "id": "1501952451",
+    "subfolder": "crates/cli"
+  },
+  "icons": [
+    {
+      "src": "https://zakky8.github.io/deskhawk/assets/brand/icon-256.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"]
+    }
+  ]
+}
