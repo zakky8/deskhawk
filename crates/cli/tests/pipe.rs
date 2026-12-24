@@ -1963,6 +1963,186 @@ fn a_stop_reaches_an_older_host_in_the_folder_that_the_variables_name() {
     }
 }
 
+/// A folder where a host of 0.2.1 could be that was started with this
+/// `TMPDIR`, and the path of the socket of `bed`'s name in it.
+#[cfg(unix)]
+fn older_folder(bed: &Bed, tag: &str) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::MetadataExt;
+
+    let user = std::fs::metadata(&bed.dir).expect("the folder").uid();
+    let base = std::env::temp_dir().join(format!("dh-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    private_folder(&base);
+    let folder = base.join(format!("deskhawk-{user}"));
+    private_folder(&folder);
+    (base, folder.join(format!("{}.sock", bed.pipe)))
+}
+
+/// `stop the test` where `TMPDIR` is `base`, and how long it took.
+#[cfg(unix)]
+fn stop_with(bed: &Bed, base: &std::path::Path) -> (i32, String, String, Duration) {
+    let mut stop = bed.command(&["--fake", "stop", "the", "test"]);
+    stop.env_remove("XDG_RUNTIME_DIR").env("TMPDIR", base);
+    stopped(stop)
+}
+
+/// The same with the test's own command.
+#[cfg(unix)]
+fn stopped(mut stop: Command) -> (i32, String, String, Duration) {
+    let begun = Instant::now();
+    let mut child = stop
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the program starts");
+    // A stop that hangs is ended, and has no exit code of its own.
+    while child.try_wait().expect("a child").is_none() && begun.elapsed() < STOP_LIMIT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let took = begun.elapsed();
+    let _ = child.kill();
+    assert!(took < STOP_LIMIT, "the stop hangs");
+    let (code, out, err) = finish(child.wait_with_output().expect("the program ran"));
+    (code, out, err, took)
+}
+
+/// More than a stop may take: it waits 5 s for its own host and then 5 s for
+/// all the others together.
+#[cfg(unix)]
+const STOP_LIMIT: Duration = Duration::from_secs(14);
+
+/// Any program of this user can put a socket where an older host could be.
+/// Whatever it does there, the stop ends, and its own host has stopped.
+#[cfg(unix)]
+#[test]
+fn nothing_in_another_folder_holds_a_stop_up() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let mut bed = Bed::new("held");
+    bed.pipe = format!("h{}", std::process::id());
+    bed.start_host(&[]);
+    let bed = &bed;
+    let message = r#"{"jsonrpc":"2.0","method":"x"}"#.to_string() + "\n";
+    std::thread::scope(|scope| {
+        // It says nothing, a byte now and then, or messages without end.
+        for (tag, says) in [("silent", ""), ("bytes", " "), ("messages", &message)] {
+            scope.spawn(move || {
+                let (base, socket) = older_folder(bed, tag);
+                let listener = UnixListener::bind(socket).expect("a socket");
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let (mut stream, _) = listener.accept().expect("a client");
+                        if says.is_empty() {
+                            let _ = stream.read_to_end(&mut Vec::new());
+                        }
+                        while stream.write_all(says.as_bytes()).is_ok() && !says.is_empty() {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    });
+                    held_up(bed, &base, tag);
+                });
+                let _ = std::fs::remove_dir_all(&base);
+            });
+        }
+        // It takes no connection at all. macOS refuses one there at once.
+        if cfg!(target_os = "linux") {
+            scope.spawn(move || {
+                let (base, socket) = older_folder(bed, "full");
+                let listener = UnixListener::bind(&socket).expect("a socket");
+                // SAFETY: a plain call on a socket that is open for all of it.
+                assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+                let _first = UnixStream::connect(&socket).expect("the one that fits");
+                held_up(bed, &base, "full");
+                let _ = std::fs::remove_dir_all(&base);
+            });
+        }
+    });
+    assert_eq!(state_of(bed, &bed.pipe).expect("a host").1, "stopped");
+}
+
+/// Without the variables a stop looks for the hosts of all sessions in the
+/// other folders. Neither several that are silent nor one that holds up the
+/// look itself makes it longer, or hides what its own host answered.
+#[cfg(unix)]
+#[test]
+fn many_silent_places_hold_a_stop_up_no_longer_than_one() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let _alone = default_names();
+    let mut bed = Bed::new("many");
+    let (_, place) = named_host(&mut bed, "fake-main");
+    let stop = |base: &std::path::Path, whom: &str| {
+        let mut stop = by_default_name(&bed, &["--fake", "stop", "the", "test"], None);
+        stop.env_remove("XDG_RUNTIME_DIR").env("TMPDIR", base);
+        let (code, out, err, took) = stopped(stop);
+        assert_eq!(code, 3, "after {took:?}: {err}");
+        assert!(out.contains("stopped"), "{out}");
+        assert!(err.contains(whom), "{err}");
+        assert!(err.contains(" did not answer within 5 s"), "{err}");
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let (base, socket) = older_folder(&bed, "many");
+            let listen =
+                |n| UnixListener::bind(socket.with_file_name(format!("fake-session-{n}.sock")));
+            let _silent = [listen(1), listen(2), listen(3)].map(|l| l.expect("a socket"));
+            stop(&base, "the engine host on ");
+            let _ = std::fs::remove_dir_all(&base);
+        });
+        if cfg!(target_os = "linux") {
+            scope.spawn(|| {
+                let (base, socket) = older_folder(&bed, "look");
+                let main = socket.with_file_name("fake-main.sock");
+                let listener = UnixListener::bind(&main).expect("a socket");
+                // SAFETY: a plain call on a socket that is open for all of it.
+                assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+                let _first = UnixStream::connect(&main).expect("the one that fits");
+                stop(&base, "an engine host ");
+                let _ = std::fs::remove_dir_all(&base);
+            });
+        }
+    });
+    bed.kill_host();
+    remove_socket(&place);
+}
+
+/// A stop that its own host answered and another place did not.
+#[cfg(unix)]
+fn held_up(bed: &Bed, base: &std::path::Path, tag: &str) {
+    let (code, out, err, took) = stop_with(bed, base);
+    assert_eq!(code, 3, "{tag}, after {took:?}: {err}");
+    assert!(out.contains("stopped"), "{tag}: {out}");
+    assert!(err.contains(" did not answer within 5 s"), "{tag}: {err}");
+}
+
+/// A host that is alive and does nothing, for example one that was frozen,
+/// cannot be told to stop. The stop goes on record for it and the next one,
+/// and every other place is still asked.
+#[cfg(unix)]
+#[test]
+fn a_frozen_host_holds_no_stop_up_and_the_others_are_asked() {
+    let mut bed = Bed::new("frozen");
+    bed.pipe = format!("f{}", std::process::id());
+    let pid = libc::pid_t::try_from(bed.start_host(&[])).expect("a process id");
+    let (base, socket) = older_folder(&bed, "frozen");
+    let (listener, serve) = stand_in(&socket);
+    let other = serve(listener);
+    // SAFETY: a plain call; the process is a child that is not yet waited for.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let (code, out, err, took) = stop_with(&bed, &base);
+    assert_eq!(code, 3, "after {took:?}: {err}");
+    assert_eq!(out, "the older host is stopped\n");
+    assert!(err.contains("deskhawk: the stop is on record in "), "{err}");
+    assert!(err.contains(" did not answer within 5 s"), "{err}");
+    let record = std::fs::read_to_string(bed.state().join("stopped")).expect("the record");
+    assert!(record.contains("the test"), "{record}");
+    assert_eq!(other.join().expect("the stand-in").len(), 2);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_stop_does_not_connect_in_a_folder_that_is_open_to_others() {
