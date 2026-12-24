@@ -697,7 +697,10 @@ fn skill_prints_the_file_and_installs_it_only_where_told() {
         .replace("\r\n", "\n");
     let (code, out, err) = bed.run(&["skill"]);
     assert_eq!((code, err.as_str()), (0, ""));
-    assert_eq!(out, text);
+    assert_eq!(
+        out, text,
+        "copy skills/deskhawk/SKILL.md over crates/cli/assets/SKILL.md"
+    );
     assert!(out.starts_with("---\nname: deskhawk\ndescription: "));
     // Reading and acting are approved ahead; the commands listed below are
     // not, and neither is every command at once.

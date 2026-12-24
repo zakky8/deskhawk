@@ -4,8 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// `skills/deskhawk/SKILL.md`, built into the program.
-pub const TEXT: &str = include_str!("../../../skills/deskhawk/SKILL.md");
+/// `skills/deskhawk/SKILL.md`, built into the program. It is read from a copy
+/// in this crate, because a published package holds only files of its own
+/// folder. The test of `deskhawk skill` in `tests/pipe.rs` fails when the two
+/// differ.
+pub const TEXT: &str = include_str!("../assets/SKILL.md");
 
 /// The `description:` line of the frontmatter. An agent reads it in every
 /// session to decide whether to load the skill, so it is kept short.
