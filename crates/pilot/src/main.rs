@@ -104,10 +104,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut overlay = true;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{name} needs a value"))
+        // `--fake` in the place of a value means that the value was forgotten:
+        // taken as the value, it would leave the pilot on the real desktop.
+        let mut value = |name: &str| match it.next().map(String::as_str) {
+            None => Err(format!("{name} needs a value")),
+            Some("--fake") => Err(format!(
+                "{name} needs a value, not --fake; the pretend desktop is --desktop fake"
+            )),
+            Some(v) => Ok(v.to_string()),
         };
         match arg.as_str() {
             "--backend" => {
@@ -699,6 +703,47 @@ mod tests {
             .unwrap()
             .contains("--client"));
         assert!(args(&["--backend", "mock", "--client", &"x".repeat(65)]).is_err());
+    }
+
+    /// `--fake` is the pretend desktop of the `deskhawk` command. Taken as a
+    /// forgotten value, it would leave the pilot on the real desktop.
+    #[test]
+    fn a_fake_in_the_place_of_a_value_is_a_mistake() {
+        let mut wrong = Vec::new();
+        for option in [
+            "--backend",
+            "--goal",
+            "--timeout-s",
+            "--model",
+            "--desktop",
+            "--client",
+        ] {
+            let want = format!(
+                "{option} needs a value, not --fake; the pretend desktop is --desktop fake"
+            );
+            for list in [
+                &["--backend", "mock", option, "--fake"][..],
+                &[option, "--fake", "--backend", "mock", "--text"],
+            ] {
+                let got = args(list).err();
+                if got.as_ref() != Some(&want) {
+                    wrong.push(format!("{list:?}: {got:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+        // As an option of its own it is unknown, also after a whole pair.
+        for list in [
+            &["--backend", "mock", "--fake"][..],
+            &["--backend", "mock", "--goal", "press Add", "--fake"],
+        ] {
+            assert_eq!(args(list).err().unwrap(), "unknown argument \"--fake\"");
+        }
+        // Only the bare word is refused: a goal may speak of it.
+        let goal = "run deskhawk --fake status";
+        let a = args(&["--backend", "mock", "--goal", goal]).unwrap();
+        assert_eq!(a.goal.as_deref(), Some(goal));
     }
 
     #[test]
