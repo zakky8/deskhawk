@@ -780,6 +780,20 @@ fn skill_prints_the_file_and_installs_it_only_where_told() {
     );
 }
 
+/// With no host and no record the stop is nowhere, and that is no success.
+#[test]
+fn a_stop_that_nobody_hears_and_that_is_not_on_record_is_an_error() {
+    let bed = Bed::new("nowhere");
+    // No folder can be made there.
+    std::fs::write(bed.state(), "a file").expect("a file");
+    for args in [&["--fake", "stop"][..], &["--fake", "stop", "--json"]] {
+        let (code, out, err) = bed.run(args);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        let says = "deskhawk: cannot record the stop in ";
+        assert!(err.starts_with(says), "{err}");
+    }
+}
+
 // ------------------------------------------------------------ with a host
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -2010,6 +2024,29 @@ fn stopped(mut stop: Command) -> (i32, String, String, Duration) {
 /// all the others together.
 #[cfg(unix)]
 const STOP_LIMIT: Duration = Duration::from_secs(14);
+
+/// The host elsewhere stops, but the next one here would not start stopped.
+#[cfg(unix)]
+#[test]
+fn a_stop_that_is_not_on_record_is_no_success_when_another_host_answers() {
+    let mut bed = Bed::new("norecord");
+    bed.pipe = format!("n{}", std::process::id());
+    let (base, socket) = older_folder(&bed, "norecord");
+    let (listener, serve) = stand_in(&socket);
+    let host = serve(listener);
+    // No folder can be made there.
+    std::fs::write(bed.state(), "a file").expect("a file");
+    let (code, out, err, _) = stop_with(&bed, &base);
+    assert_eq!(
+        (code, out.as_str()),
+        (1, "the older host is stopped\n"),
+        "{err}"
+    );
+    let says = "deskhawk: another engine host was stopped, but the stop is not on record: ";
+    assert!(err.starts_with(says), "{err}");
+    assert_eq!(host.join().expect("the stand-in").len(), 2);
+    let _ = std::fs::remove_dir_all(&base);
+}
 
 /// Any program of this user can put a socket where an older host could be.
 /// Whatever it does there, the stop ends, and its own host has stopped.

@@ -636,11 +636,11 @@ fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
     let own = own_place(fake);
     let known = own.as_ref().ok().cloned();
     stopping.hear(ask_own(own))?;
+    let mut unrecorded = None;
     if stopping.answer.is_none() && stopping.trouble.is_none() {
         // The next host here is to start stopped, whatever another place
-        // answers. Without any answer it is written again below, where a
-        // failure is told.
-        let _ = record_stop(stopping.dir.as_deref(), reason);
+        // answers.
+        unrecorded = record_stop(stopping.dir.as_deref(), reason).err();
     }
     let others = Asked::new("an engine host".into(), move || {
         client::other_places(fake, known.as_deref())
@@ -661,12 +661,14 @@ fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         stopping.failed(fail);
     }
     if stopping.answer.is_none() && stopping.trouble.is_none() {
-        record_stop(stopping.dir.as_deref(), reason).map_err(|why| {
-            Fail::Runtime(match stopping.dir {
+        // Tried once more, because nothing else holds this stop.
+        unrecorded = record_stop(stopping.dir.as_deref(), reason).err();
+        if let Some(why) = unrecorded.take() {
+            return Err(Fail::Runtime(match stopping.dir {
                 Some(_) => why,
                 None => format!("no engine host is running, and {why}"),
-            })
-        })?;
+            }));
+        }
         // A host may have come up in between, too late to read the record.
         stopping.hear(ask_own(own_place(fake)))?;
     }
@@ -674,7 +676,13 @@ fn stop(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         return Err(stopping.end_in_trouble(fail, common.json));
     }
     if let Some(answer) = &stopping.answer {
-        return Ok(show(answer, common.json));
+        let code = show(answer, common.json);
+        return match unrecorded {
+            None => Ok(code),
+            Some(why) => Err(Fail::Runtime(format!(
+                "another engine host was stopped, but the stop is not on record: {why}"
+            ))),
+        };
     }
     if common.json {
         print(&format!(
