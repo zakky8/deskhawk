@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: zakky8.DeskHawk
+PackageVersion: 0.2.0
+PackageLocale: en-US
+Publisher: zakky8
+PublisherUrl: https://github.com/zakky8
+PublisherSupportUrl: https://github.com/zakky8/deskhawk/issues
+PrivacyUrl: https://zakky8.github.io/deskhawk/privacy.html
+PackageName: DeskHawk
+PackageUrl: https://zakky8.github.io/deskhawk/
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/zakky8/deskhawk/blob/main/LICENSE-MIT
+Copyright: Copyright (c) 2026 DeskHawk contributors
+ShortDescription: A computer use CLI that lets AI agents see and control desktop apps as text.
+Description: >-
+  DeskHawk reads the buttons, fields and text of a window through the accessibility API of the
+  system, prints them as short lines of text, and clicks, types and presses keys. Every reply
+  says what changed. It has a stop key, an app limit and no telemetry. The package holds two
+  programs: deskhawk, and deskhawk-pilot, an experimental voice pilot.
+Moniker: deskhawk
+Tags:
+- accessibility
+- ai-agents
+- automation
+- cli
+- computer-use
+- mcp
+- ui-automation
+ReleaseNotesUrl: https://github.com/zakky8/deskhawk/releases/tag/v0.2.0
+Documentations:
+- DocumentLabel: Install
+  DocumentUrl: https://zakky8.github.io/deskhawk/install.html
+- DocumentLabel: Commands
+  DocumentUrl: https://zakky8.github.io/deskhawk/commands.html
+- DocumentLabel: Safety model
+  DocumentUrl: https://zakky8.github.io/deskhawk/safety.html
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0
