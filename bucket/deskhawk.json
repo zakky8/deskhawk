@@ -1,13 +1,13 @@
 {
-    "version": "0.1.6",
+    "version": "0.2.0",
     "description": "Live eyes and hands on the desktop for AI coding agents, through shell commands.",
     "homepage": "https://github.com/zakky8/deskhawk",
     "license": "MIT|Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/zakky8/deskhawk/releases/download/v0.1.6/deskhawk-0.1.6-windows-x64.zip",
-            "hash": "aa454a5a6da163025d0ffc9a3ffce66e6009b5d569c115e1c00f443854112d20",
-            "extract_dir": "deskhawk-0.1.6-windows-x64"
+            "url": "https://github.com/zakky8/deskhawk/releases/download/v0.2.0/deskhawk-0.2.0-windows-x64.zip",
+            "hash": "b4e2c3e4327115bc0162a034d06534c21b983e8466e13eb641974ecc8bd77fcc",
+            "extract_dir": "deskhawk-0.2.0-windows-x64"
         }
     },
     "bin": [
