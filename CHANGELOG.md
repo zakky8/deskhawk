@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `deskhawk skill --install gemini` and `--install copilot` write the skill where Gemini CLI and GitHub Copilot CLI read personal skills (`~/.gemini/skills/`, `~/.copilot/skills/`), and with `--prefer` add the one line to that program's own instructions file (`~/.gemini/GEMINI.md`, `~/.copilot/copilot-instructions.md`). `GEMINI_CLI_HOME` and `COPILOT_HOME` are followed as the two programs follow them.
+- `deskhawk skill --install agents` writes the skill to `~/.agents/skills/`, the folder that several agent programs share. It has no instructions file, so `--prefer` is refused with it before anything is written.
+- Documentation: a page for each of fourteen agent programs with the lines to add, one request to try and what was tested, and an index of them ([agent programs](https://zakky8.github.io/deskhawk/agents.html)).
+
+### Changed
+
+- The messages for a wrong `--install` word and for `--prefer` without a fitting `--install` list the new words.
+
+### Known
+
+- With Codex's default sandbox on Linux a `deskhawk` command cannot reach the engine host. GitHub Copilot CLI starts an MCP server with a temporary folder of its own, so on a system without `XDG_RUNTIME_DIR` the server does not find the engine host that a terminal started. Both are described, with a way around each, on the pages of the two programs. Neither is changed in DeskHawk yet.
+
 ## [0.2.1] - 2026-12-24
 
 You can have DeskHawk ask you before a press that by its name sends, deletes, pays or publishes something. This is off until you turn it on. Five faults of the MCP server are fixed.

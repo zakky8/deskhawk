@@ -132,11 +132,16 @@ Usage:
       on (the default), off, or record, which screen recordings show too.
       With --pace follow or slow a step that has a place on screen waits,
       for a bounded time, until the pointer is there.
-  deskhawk skill [--install claude|codex [--prefer | --no-prefer]] [--dir PATH] [--force]
-      Print the skill file that teaches an agent these commands, or install it.
+  deskhawk skill [--install claude|codex|gemini|copilot|agents [--prefer | --no-prefer]]
+                 [--dir PATH] [--force]
+      Print the skill file that teaches an agent these commands, or install it:
+      for Claude Code, Codex, Gemini CLI or GitHub Copilot CLI, or with agents
+      into ~/.agents/skills, the folder several agent programs share.
       --prefer also adds, if you want it, one line to the agent's own
-      instructions file (~/.claude/CLAUDE.md or ~/.codex/AGENTS.md) that tells
+      instructions file (~/.claude/CLAUDE.md, ~/.codex/AGENTS.md,
+      ~/.gemini/GEMINI.md or ~/.copilot/copilot-instructions.md) that tells
       it to use the skill for desktop apps; --no-prefer takes it out again.
+      The shared folder has no such file, so agents takes neither.
   deskhawk bench [--runs N] [--fixture PATH] [--sizes] [--json]
       Measure calls through the engine host on this PC. Prints numbers only,
       never a title or other text from the screen. With --fixture it starts
@@ -613,13 +618,17 @@ fn skill_command(rest: &[String], common: &mut Common) -> Result<i32, Fail> {
     // Every mistake in the command line is caught above, before the home
     // folder is looked up.
     let mut out = String::new();
-    let codex_home = std::env::var_os("CODEX_HOME")
+    // The folder a program's own variable names, such as CODEX_HOME.
+    let own_home = request
+        .place
+        .home_variable()
+        .and_then(std::env::var_os)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let done = skill_install(
         &request,
         home_dir().as_deref(),
-        codex_home.as_deref(),
+        own_home.as_deref(),
         &mut out,
     );
     print(&out);
@@ -654,14 +663,30 @@ fn skill_request(p: &Parsed) -> Result<Option<SkillRequest>, Fail> {
         (Some(_), Some(_)) => {
             return Err(usage("skill takes one of --install and --dir, not both"))
         }
-        (Some("claude"), None) => skill::Place::Claude,
-        (Some("codex"), None) => skill::Place::Codex,
-        (Some(_), None) => return Err(usage("--install: must be claude or codex")),
+        (Some(word), None) => {
+            let Some(place) = skill::Place::from_word(word) else {
+                return Err(usage(format!(
+                    "--install: must be {}",
+                    skill::INSTALL_WORDS
+                )));
+            };
+            // Refused here, before anything is written: the shared folder
+            // has no instructions file of its own.
+            if let (skill::Place::Agents, Some(on)) = (&place, prefer) {
+                let option = if on { "--prefer" } else { "--no-prefer" };
+                return Err(usage(format!(
+                    "{option} goes with --install {}, not with --install agents",
+                    skill::PREFER_WORDS
+                )));
+            }
+            place
+        }
         (None, dir) => {
             if let Some(on) = prefer {
                 let option = if on { "--prefer" } else { "--no-prefer" };
                 return Err(usage(format!(
-                    "{option} goes with --install claude or --install codex, not alone or with --dir"
+                    "{option} goes with --install {}, not alone or with --dir",
+                    skill::PREFER_WORDS
                 )));
             }
             match dir {
@@ -678,15 +703,16 @@ fn skill_request(p: &Parsed) -> Result<Option<SkillRequest>, Fail> {
 }
 
 /// Install the skill for `request`, with `home` as the home folder and
-/// `codex_home` as what `CODEX_HOME` names, and add or remove the prefer
-/// line. What to print goes into `out`, also when a later step fails.
+/// `own_home` as the folder the program's own variable names (such as
+/// `CODEX_HOME`), and add or remove the prefer line. What to print goes
+/// into `out`, also when a later step fails.
 fn skill_install(
     request: &SkillRequest,
     home: Option<&Path>,
-    codex_home: Option<&Path>,
+    own_home: Option<&Path>,
     out: &mut String,
 ) -> Result<(), Fail> {
-    let path = skill::destination(&request.place, home).map_err(Fail::Runtime)?;
+    let path = skill::destination(&request.place, home, own_home).map_err(Fail::Runtime)?;
     let done = skill::install(&path, request.force).map_err(Fail::Runtime)?;
     out.push_str(&format!(
         "{} {}\n",
@@ -700,12 +726,9 @@ fn skill_install(
     let Some(on) = request.prefer else {
         return Ok(());
     };
-    let file = skill::prefer_file(&request.place, home, codex_home).map_err(Fail::Runtime)?;
+    let file = skill::prefer_file(&request.place, home, own_home).map_err(Fail::Runtime)?;
     let shown = file.display();
-    let agent = match request.place {
-        skill::Place::Codex => "codex",
-        _ => "claude",
-    };
+    let agent = request.place.word().unwrap_or("claude");
     out.push_str(&match skill::set_prefer(&file, on).map_err(Fail::Runtime)? {
         skill::Preferred::Added => format!(
             "added to {shown}:\n  {}\nTo take it out: deskhawk skill --install {agent} --no-prefer\n",
@@ -1074,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn prefer_goes_only_with_install_claude_or_codex() {
+    fn prefer_goes_only_with_an_install_that_has_an_instructions_file() {
         assert_eq!(skill_words(&[]), Ok(None));
         assert_eq!(
             skill_words(&["--install", "codex", "--prefer"]),
@@ -1101,16 +1124,219 @@ mod tests {
             }))
         );
         for (args, says) in [
-            (&["--prefer"][..], "--prefer goes with --install claude or --install codex, not alone or with --dir"),
-            (&["--no-prefer"], "--no-prefer goes with --install claude or --install codex, not alone or with --dir"),
-            (&["--dir", "x", "--prefer"], "--prefer goes with --install claude or --install codex, not alone or with --dir"),
-            (&["--dir", "x", "--no-prefer"], "--no-prefer goes with --install claude or --install codex, not alone or with --dir"),
+            (&["--prefer"][..], "--prefer goes with --install claude, codex, gemini or copilot, not alone or with --dir"),
+            (&["--no-prefer"], "--no-prefer goes with --install claude, codex, gemini or copilot, not alone or with --dir"),
+            (&["--dir", "x", "--prefer"], "--prefer goes with --install claude, codex, gemini or copilot, not alone or with --dir"),
+            (&["--dir", "x", "--no-prefer"], "--no-prefer goes with --install claude, codex, gemini or copilot, not alone or with --dir"),
+            (&["--install", "agents", "--prefer"], "--prefer goes with --install claude, codex, gemini or copilot, not with --install agents"),
+            (&["--install", "agents", "--no-prefer"], "--no-prefer goes with --install claude, codex, gemini or copilot, not with --install agents"),
             (&["--install", "claude", "--prefer", "--no-prefer"], "skill takes one of --prefer and --no-prefer, not both"),
-            (&["--install", "emacs", "--prefer"], "--install: must be claude or codex"),
+            (&["--install", "emacs", "--prefer"], "--install: must be claude, codex, gemini, copilot or agents"),
+            (&["--install", "Gemini"], "--install: must be claude, codex, gemini, copilot or agents"),
             (&["--install", "claude", "--dir", "x", "--prefer"], "skill takes one of --install and --dir, not both"),
         ] {
             assert_eq!(skill_words(args), Err(says.to_string()), "{args:?}");
         }
+    }
+
+    #[test]
+    fn install_takes_gemini_copilot_and_agents() {
+        for word in ["gemini", "copilot", "agents"] {
+            assert!(
+                matches!(skill_words(&["--install", word]), Ok(Some(_))),
+                "--install {word}"
+            );
+        }
+        assert_eq!(
+            skill_words(&["--install", "gemini", "--prefer"]),
+            Ok(Some(SkillRequest {
+                place: skill::Place::Gemini,
+                force: false,
+                prefer: Some(true),
+            }))
+        );
+        assert_eq!(
+            skill_words(&["--install=copilot", "--no-prefer", "--force"]),
+            Ok(Some(SkillRequest {
+                place: skill::Place::Copilot,
+                force: true,
+                prefer: Some(false),
+            }))
+        );
+        assert_eq!(
+            skill_words(&["--install", "agents"]),
+            Ok(Some(SkillRequest {
+                place: skill::Place::Agents,
+                force: false,
+                prefer: None,
+            }))
+        );
+    }
+
+    /// The whole command for the places added after Claude Code and Codex,
+    /// against a home folder of this test: each writes only its own two
+    /// files, and never over a person's own text without --force.
+    #[test]
+    fn gemini_copilot_and_agents_write_only_where_each_program_reads() {
+        let home = scratch_home("more-places");
+        let run = |place: skill::Place, prefer: Option<bool>, force: bool, own: Option<&Path>| {
+            let mut out = String::new();
+            let request = SkillRequest {
+                place,
+                force,
+                prefer,
+            };
+            let done = skill_install(&request, Some(&home), own, &mut out);
+            (done.map_err(|f| fail_text(&f)), out)
+        };
+        fn files_under(dir: &Path, base: &Path, found: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    files_under(&path, base, found);
+                } else {
+                    let rel = path.strip_prefix(base).unwrap();
+                    found.push(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let all_files = |base: &Path| {
+            let mut found = Vec::new();
+            files_under(base, base, &mut found);
+            found.sort();
+            found
+        };
+        let line = skill::PREFER_LINE;
+
+        // Gemini CLI: its skills folder and its GEMINI.md, nothing else.
+        let gemini_md = home.join(".gemini").join("GEMINI.md");
+        std::fs::create_dir_all(gemini_md.parent().unwrap()).unwrap();
+        std::fs::write(&gemini_md, "My own notes.\n").unwrap();
+        let (done, out) = run(skill::Place::Gemini, Some(true), false, None);
+        assert_eq!(done, Ok(()));
+        assert!(
+            out.ends_with(&format!(
+            "added to {}:\n  {line}\nTo take it out: deskhawk skill --install gemini --no-prefer\n",
+            gemini_md.display()
+        )),
+            "{out}"
+        );
+        assert_eq!(
+            all_files(&home),
+            [".gemini/GEMINI.md", ".gemini/skills/deskhawk/SKILL.md"]
+        );
+        // The person's own text is kept, and comes back byte for byte.
+        let with_line = std::fs::read_to_string(&gemini_md).unwrap();
+        assert!(with_line.starts_with("My own notes.\n") && with_line.contains(line));
+        assert_eq!(
+            run(skill::Place::Gemini, Some(false), false, None).0,
+            Ok(())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&gemini_md).unwrap(),
+            "My own notes.\n"
+        );
+
+        // Copilot CLI: its skills folder and its copilot-instructions.md.
+        let (done, out) = run(skill::Place::Copilot, Some(true), false, None);
+        assert_eq!(done, Ok(()));
+        let copilot_md = home.join(".copilot").join("copilot-instructions.md");
+        assert!(out.ends_with(&format!(
+            "added to {}:\n  {line}\nTo take it out: deskhawk skill --install copilot --no-prefer\n",
+            copilot_md.display()
+        )), "{out}");
+        assert_eq!(
+            all_files(&home),
+            [
+                ".copilot/copilot-instructions.md",
+                ".copilot/skills/deskhawk/SKILL.md",
+                ".gemini/GEMINI.md",
+                ".gemini/skills/deskhawk/SKILL.md",
+            ]
+        );
+
+        // The shared folder: one file, and no instructions file is touched.
+        let (done, out) = run(skill::Place::Agents, None, false, None);
+        let shared = home
+            .join(".agents")
+            .join("skills")
+            .join("deskhawk")
+            .join("SKILL.md");
+        assert_eq!(
+            (done, out),
+            (Ok(()), format!("wrote {}\n", shared.display()))
+        );
+        assert_eq!(all_files(&home).len(), 5);
+        assert!(!home.join(".codex").exists());
+
+        // A person's own file in any of the three places is never replaced
+        // without --force, and then nothing else is done either.
+        for (place, file) in [
+            (
+                skill::Place::Gemini,
+                home.join(".gemini")
+                    .join("skills")
+                    .join("deskhawk")
+                    .join("SKILL.md"),
+            ),
+            (
+                skill::Place::Copilot,
+                home.join(".copilot")
+                    .join("skills")
+                    .join("deskhawk")
+                    .join("SKILL.md"),
+            ),
+            (skill::Place::Agents, shared.clone()),
+        ] {
+            std::fs::write(&file, "the person's own skill").unwrap();
+            let before = all_files(&home);
+            let prefer = (place != skill::Place::Agents).then_some(true);
+            let (done, out) = run(place.clone(), prefer, false, None);
+            assert!(
+                done.unwrap_err().contains("exists and is different"),
+                "{place:?}"
+            );
+            assert_eq!(out, "", "{place:?}");
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                "the person's own skill"
+            );
+            assert_eq!(all_files(&home), before, "{place:?}");
+            let (done, out) = run(place.clone(), None, true, None);
+            assert_eq!(
+                (done, out),
+                (Ok(()), format!("replaced {}\n", file.display()))
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), skill::TEXT);
+        }
+
+        // Each program's own variable moves its files, and then nothing new
+        // is written under the home folder.
+        let before = all_files(&home);
+        let moved = scratch_home("more-places-moved");
+        assert_eq!(
+            run(skill::Place::Gemini, Some(true), false, Some(&moved)).0,
+            Ok(())
+        );
+        assert_eq!(
+            all_files(&moved),
+            [".gemini/GEMINI.md", ".gemini/skills/deskhawk/SKILL.md"]
+        );
+        let _ = std::fs::remove_dir_all(&moved);
+        assert_eq!(
+            run(skill::Place::Copilot, Some(true), false, Some(&moved)).0,
+            Ok(())
+        );
+        assert_eq!(
+            all_files(&moved),
+            ["copilot-instructions.md", "skills/deskhawk/SKILL.md"]
+        );
+        assert_eq!(all_files(&home), before);
+        let _ = std::fs::remove_dir_all(&moved);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     fn scratch_home(name: &str) -> PathBuf {
@@ -1223,8 +1449,21 @@ mod tests {
     #[test]
     fn the_help_shows_prefer() {
         assert!(HELP.contains(
-            "deskhawk skill [--install claude|codex [--prefer | --no-prefer]] [--dir PATH] [--force]"
+            "deskhawk skill [--install claude|codex|gemini|copilot|agents [--prefer | --no-prefer]]\n"
         ));
+        // Every word --install takes is in the help, with its file.
+        for word in ["claude", "codex", "gemini", "copilot", "agents"] {
+            assert!(skill::Place::from_word(word).is_some(), "{word}");
+        }
+        for file in [
+            "~/.claude/CLAUDE.md",
+            "~/.codex/AGENTS.md",
+            "~/.gemini/GEMINI.md",
+            "~/.copilot/copilot-instructions.md",
+            "~/.agents/skills",
+        ] {
+            assert!(HELP.contains(file), "{file}");
+        }
         assert!(HELP.contains("--no-prefer takes it out"));
     }
 }
