@@ -179,5 +179,107 @@ class SkillPlaces(unittest.TestCase):
         self.assertEqual(self.part(wrong)[2], 1)
 
 
+class TwoHosts(unittest.TestCase):
+    """The rule that a wrong state, host or exit code makes the run fail."""
+
+    def part(self, wrong=None, taken=False):
+        """Run the part with stand-ins for the hosts. `wrong` can change an answer."""
+        listening = {}  # the host's name for others: the host
+
+        class StandIn:
+            def __init__(self, record, name, pipe=True):
+                self.record, self.name = record, name
+                self.state = record.work / name / "state"
+                self.pipe = name if pipe else "main"
+                self.process, self.stopped = None, False
+
+            def stop_on_record(self):
+                self.state.mkdir(parents=True, exist_ok=True)
+                (self.state / "stopped").write_text("made up", encoding="utf-8")
+
+            def ask(self, *args):
+                return 0 if taken else 3
+
+            def start(self):
+                self.process = types.SimpleNamespace(pid=100 + ord(self.name))
+                self.stopped = (self.state / "stopped").is_file()
+                listening[self.pipe] = self
+
+            def shut_down(self):
+                listening.pop(self.pipe)
+
+            def end(self):
+                if listening.get(self.pipe) is self:
+                    self.shut_down()
+
+            def run(self, *args):
+                host, word = listening.get(self.pipe), args[0]
+                if word == "stop":
+                    self.stop_on_record()
+                    if host:
+                        host.stopped = True
+                        host.stop_on_record()
+                done = self.answer(word, host)
+                return wrong(self.name, word, listening, done) or done if wrong else done
+
+            def answer(self, word, host):
+                if word == "serve":
+                    return "deskhawk: already running", 0
+                if word == "resume":
+                    says = "still stopped: the person was not asked: nobody"
+                    return says if host.stopped else "deskhawk is not stopped: nothing", 0
+                if not host:
+                    says = "no engine host was found; the stop is on record and the next"
+                    return (says, 0) if word == "stop" else ("cannot reach the engine host (x)", 3)
+                state = "stopped (test)" if host.stopped else "ready"
+                return (f"deskhawk 0 on fake: {state}\nstate folder: {host.state}\n"
+                        f"engine host: process {host.process.pid}"), 0
+
+        with tempfile.TemporaryDirectory() as folder:
+            record = records.Record(pathlib.Path(folder).resolve())
+            with mock.patch.object(records, "Host", StandIn):
+                records.part_hosts(record)
+        return record.odd
+
+    def test_hosts_that_do_as_documented_are_a_good_run(self):
+        self.assertEqual(self.part(), [])
+
+    def test_a_stop_that_reaches_the_wrong_host_fails_the_run(self):
+        def wrong(name, word, listening, done):
+            if (name, word) == ("a", "stop"):
+                listening["a"].stopped, listening["b"].stopped = False, True
+
+        odd = self.part(wrong)
+        self.assertIn("host a after a stop from A: stopped: ready", odd)
+        self.assertIn("host b after a stop from A: ready: stopped", odd)
+
+    def test_a_host_that_comes_up_ready_after_a_stop_fails_the_run(self):
+        started = []
+
+        def wrong(name, word, listening, done):
+            if (name, word) == ("a", "status") and not listening.get("a"):
+                started.append(name)
+            elif (name, word) == ("a", "status") and started:
+                return done[0].replace("stopped (test)", "ready"), done[1]
+
+        self.assertEqual(self.part(wrong), ["host a after a restart: stopped: ready"])
+
+    def test_every_answer_counts(self):
+        """Each command in turn ends with another code, or says nothing."""
+        calls = []
+        self.part(lambda *call: calls.append(call[:2]))
+        self.assertGreater(len(calls), 20)
+        for bad in (lambda done: (done[0], 9), lambda done: ("", done[1])):
+            for turn in range(len(calls)):
+                left = iter(range(len(calls)))
+                odd = self.part(lambda *call: bad(call[3]) if next(left) == turn else None)
+                self.assertNotEqual(odd, [], (turn, calls[turn]))
+
+    def test_a_default_name_that_is_taken_fails_the_run(self):
+        """That half of the part is then left out, so not every part ran."""
+        odd = self.part(taken=True)
+        self.assertEqual(odd, ["no other pretend host has the default name: this half was left out"])
+
+
 if __name__ == "__main__":
     unittest.main()

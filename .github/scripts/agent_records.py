@@ -15,7 +15,7 @@ command with its whole output to OUT_FILE:
 - The client of the official MCP Python SDK against `deskhawk mcp`, and then
   mcp_conformance.py.
 - Two engine hosts with two state folders: `status`, `stop` and `resume` from
-  each.
+  each, every answer and exit code held against the one that is right.
 
 It only ever starts the pretend desktop (`--fake`), and stops no engine that is
 in use. Every command of the four parts gets an environment made for it, with a
@@ -427,6 +427,7 @@ class Host:
     def __init__(self, record, name, pipe=True):
         base = record.work / "hosts" / name
         self.record = record
+        self.name = name
         self.state = base / "state"
         base.mkdir(parents=True, exist_ok=True)
         # Never start an engine by itself: that one would be real.
@@ -438,7 +439,8 @@ class Host:
     def ask(self, *args):
         """Run a command quietly, for its exit code alone."""
         env = self.record.env({k: str(v) for k, v in self.env.items()})
-        return subprocess.run(["deskhawk", "--fake", *args], env=env, capture_output=True).returncode
+        command = ["deskhawk", "--fake", *args]
+        return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True).returncode
 
     def start(self):
         env = {k: str(v) for k, v in self.env.items()}
@@ -460,6 +462,15 @@ class Host:
 
     def run(self, *args):
         return self.record.run(["deskhawk", "--fake", *args], self.env)
+
+    def shut_down(self):
+        """End the host as a person would, and hold that against the record."""
+        done = self.run("serve", "--shutdown")
+        try:
+            code = self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            code = "none, it still runs after 10 seconds"
+        self.record.expect(f"host {self.name}: `serve --shutdown` ends it", (done[1], code) == (0, 0), code)
 
     def end(self):
         if self.process and self.process.poll() is None:
@@ -611,6 +622,39 @@ def state_of(out):
     return (re.search(r"on fake: (\w+)", out) or [None, "?"])[1]
 
 
+def answered(record, what, done, state, host):
+    """`status` or `stop` ended with 0, and that host answered, in that state."""
+    out, code = done
+    seen = state_of(out)
+    record.expect(f"{what}: exit code 0", code == 0, code)
+    record.expect(f"{what}: {state}", seen == state, seen)
+    its_own = [f"engine host: process {host.process.pid}", f"state folder: {host.state}"]
+    lines = out.splitlines()
+    record.expect(f"{what}: answered by host {host.name}", all(line in lines for line in its_own), out)
+    return seen
+
+
+def said(record, what, done, words, wanted=0):
+    """A command ended with the code `wanted` and said `words`."""
+    out, code = done
+    record.expect(f"{what}: exit code {wanted}", code == wanted, code)
+    record.expect(f"{what}: says {words!r}", words in out, out)
+    return code
+
+
+def on_record(record, when, stopped, others=()):
+    """The stop is in the state folders `stopped` and in none of the `others`."""
+    for host in (*stopped, *others):
+        there, wanted = (host.state / "stopped").is_file(), host in stopped
+        what = f"{when}: {'a' if wanted else 'no'} stop on record in the folder of {host.name}"
+        record.expect(what, there == wanted, there)
+
+
+# What `resume` says. Nobody can be asked on the pretend desktop.
+STILL_STOPPED = "still stopped: the person was not asked"
+NOT_STOPPED = "deskhawk is not stopped"
+
+
 def part_hosts(record):
     record.say("## Two engine hosts, two state folders", "")
     seen = {}
@@ -627,60 +671,83 @@ def part_hosts(record):
         a.start()
         b.start()
         for host in (a, b):
-            host.run("status")
+            answered(record, f"host {host.name} at the start", host.run("status"), "ready", host)
         record.say("A stop from the first folder, then the state of both:", "")
-        a.run("stop", "test")
-        seen["own names, stop from A: host A"] = state_of(a.run("status")[0])
-        seen["host B"] = state_of(b.run("status")[0])
+        when = "after a stop from A"
+        answered(record, "a stop from A", a.run("stop", "test"), "stopped", a)
+        seen["own names, stop from A: host A"] = answered(
+            record, f"host a {when}", a.run("status"), "stopped", a
+        )
+        seen["host B"] = answered(record, f"host b {when}", b.run("status"), "ready", b)
         state_files(record, a, b)
+        on_record(record, when, [a], [b])
         record.say("`resume` from each folder. The first is stopped and the second is not:", "")
-        a.run("resume")
-        b.run("resume")
-        seen["host A after resume"] = state_of(a.run("status")[0])
+        said(record, "resume from A", a.run("resume"), STILL_STOPPED)
+        said(record, "resume from B", b.run("resume"), NOT_STOPPED)
+        seen["host A after resume"] = answered(
+            record, "host a after resume", a.run("status"), "stopped", a
+        )
         record.say("A stop from the second folder, `resume`, and the state of both:", "")
-        b.run("stop", "test")
-        b.run("resume")
-        seen["host B after a stop from B and resume"] = state_of(b.run("status")[0])
+        when = "after a stop from B and resume"
+        answered(record, "a stop from B", b.run("stop", "test"), "stopped", b)
+        said(record, "resume from B after its stop", b.run("resume"), STILL_STOPPED)
+        seen["host B after a stop from B and resume"] = answered(
+            record, f"host b {when}", b.run("status"), "stopped", b
+        )
+        answered(record, f"host a {when}", a.run("status"), "stopped", a)
         state_files(record, a, b)
+        on_record(record, when, [a, b])
         record.say("The first host ends and a new one starts on the same folder:", "")
-        a.run("serve", "--shutdown")
-        a.process.wait(10)
-        a.run("status")
+        a.shut_down()
+        said(record, "status from A without a host", a.run("status"), "cannot reach the engine host", 3)
         a.start()
-        seen["host A after a restart"] = state_of(a.run("status")[0])
+        seen["host A after a restart"] = answered(
+            record, "host a after a restart", a.run("status"), "stopped", a
+        )
     finally:
         a.end()
         b.end()
 
     record.say("### Both folders with the default name", "")
-    record.say("Two more fresh folders, this time without `DESKHAWK_PIPE`:", "")
-    c, d = Host(record, "c", pipe=False), Host(record, "d", pipe=False)
+    record.say("Three more fresh folders, this time without `DESKHAWK_PIPE`:", "")
+    c, d, e = (Host(record, name, pipe=False) for name in "cde")
     if c.ask("status") == 0:
         record.say("Left out: another pretend host already has the default name on this machine.", "")
+        record.expect("no other pretend host has the default name", False, "this half was left out")
         return seen
     try:
         c.start()
         record.say("The second host, on the other folder, while the first one runs:", "")
-        _, code = d.run("serve")
-        seen["same name: exit code of the second serve"] = code
+        seen["same name: exit code of the second serve"] = said(
+            record, "a second serve with the same name", d.run("serve"), "already running"
+        )
         for host in (c, d):
-            host.run("status")
+            what = f"status from {host.name} with one host"
+            answered(record, what, host.run("status"), "ready", c)
         record.say("A stop from the second folder, whose variable names another folder:", "")
-        d.run("stop", "test")
-        seen["the one host after a stop from the other folder"] = state_of(c.run("status")[0])
-        state_files(record, c, d)
-        d.run("resume")
-        c.run("resume")
-        record.say("Without any host, a stop from the second folder and a new host there:", "")
-        c.run("serve", "--shutdown")
-        c.process.wait(10)
-        d.run("stop", "test")
-        state_files(record, c, d)
-        d.start()
-        seen["a host started after a stop without one"] = state_of(d.run("status")[0])
+        when = "after a stop from D"
+        answered(record, "a stop from D", d.run("stop", "test"), "stopped", c)
+        seen["the one host after a stop from the other folder"] = answered(
+            record, f"host c {when}", c.run("status"), "stopped", c
+        )
+        state_files(record, c, d, e)
+        # In the folder of the command, and in that of the host that it reached.
+        on_record(record, when, [c, d], [e])
+        said(record, "resume from D", d.run("resume"), STILL_STOPPED)
+        said(record, "resume from C", c.run("resume"), STILL_STOPPED)
+        record.say("Without any host, a stop from the third folder and a new host there:", "")
+        c.shut_down()
+        said(record, "a stop from E without a host", e.run("stop", "test"), "the stop is on record")
+        state_files(record, e)
+        on_record(record, "after a stop from E without a host", [e])
+        e.start()
+        seen["a host started after a stop without one"] = answered(
+            record, "host e after a stop without a host", e.run("status"), "stopped", e
+        )
     finally:
         c.end()
         d.end()
+        e.end()
     return seen
 
 
