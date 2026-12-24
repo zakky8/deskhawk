@@ -58,8 +58,6 @@ than a minute.
 Exit code: 0 when every part ran and nothing differed from what is expected, 1
 when something did (the record says what), 2 when it could not run to its end,
 for instance when the build or an install failed. OUT_FILE is then not written.
-A difference that KNOWN names is printed and in the record, and counts as
-expected.
 """
 
 import argparse
@@ -202,16 +200,6 @@ OWN_VARIABLE = {
     ),
 }
 
-# Comparisons that are known not to match: the word, what it is about, the
-# program's variable that is set, and where the file is written all the same.
-# They are named in the record and do not make the run fail. Any other place
-# does.
-KNOWN = {
-    ("claude", "instructions", "CLAUDE_CONFIG_DIR", "~/.claude/CLAUDE.md"): (
-        "`--install claude --prefer` does not follow `CLAUDE_CONFIG_DIR`"
-    ),
-}
-
 # Each tool with input that is right. "REF" is a ref that `find` returned.
 # `limit` and `stop` come last: they hold for every call after them.
 CALLS = [
@@ -238,7 +226,6 @@ class Record:
         self.work = Path(work)
         self.lines = []
         self.odd = []
-        self.known = []
 
     def say(self, *lines):
         self.lines.extend(lines)
@@ -341,15 +328,6 @@ def place(documented, word, home, moved):
     return Path(documented.replace("~", str(home), 1))
 
 
-def known_difference(word, kind, variable, home, wrote):
-    """What KNOWN says of a file that was written to `wrote`, if anything."""
-    for (its_word, its_kind, its_variable, there), what in KNOWN.items():
-        if (word, kind, variable) == (its_word, its_kind, its_variable):
-            if wrote == Path(there.replace("~", str(home), 1)):
-                return what
-    return None
-
-
 def part_skill(record):
     record.say("## `deskhawk skill --install`", "")
     record.say(
@@ -384,6 +362,7 @@ def part_skill(record):
                 continue
             installs += code == 0
             record.expect(f"{word}, {case}: exit code 0", code == 0, code)
+            names = []
             for kind, documented, address, quote in DOCS[word]:
                 if kind == "instructions" and not prefer:
                     continue
@@ -392,28 +371,26 @@ def part_skill(record):
                 wanted = place(documented, word, home, moved)
                 if kind == "skill":
                     wanted = wanted / "deskhawk" / "SKILL.md"
-                wrote = next((p for p in found if p.name == wanted.name), None)
-                match = wrote == wanted
+                names.append(wanted.name)
+                # Every file of that name, so that a second one counts too.
+                wrote = [path for path in found if path.name == wanted.name]
+                match = wrote == [wanted]
                 matches += match
+                seen = ", ".join(f"`{path}`" for path in wrote) or "no file"
+                what = f"{word}, {case}: the {kind} in the documented place and nowhere else"
+                record.expect(what, match, seen)
                 run = f"`{word}`" + (" with `--prefer`" if prefer else "")
-                known = known_difference(word, kind, variable, home, wrote)
-                if match:
-                    verdict = "match"
-                elif known:
-                    verdict = "**no match**, known"
-                    record.known.append(known)
-                else:
-                    verdict = "**no match**"
-                    record.expect(f"{word}, {case}: the documented place of the {kind}", False, wrote)
                 rows.append(
                     [
                         run + (f" and `{variable}`" if variable else ""),
-                        f"{kind}: `{wrote}`",
+                        f"{kind}: {seen}",
                         f"`{wanted}`",
                         f'{address} "{quote}"',
-                        verdict,
+                        "match" if match else "**no match**",
                     ]
                 )
+            others = [path for path in found if path.name not in names]
+            record.expect(f"{word}, {case}: no other file", not others, others)
     record.say("### Against the documentation", "")
     record.say(
         "The addresses were read by hand on 2026-12-24; those on GitHub and docs.github.com in the "
@@ -921,9 +898,7 @@ def dry_run():
 
 
 def exit_code(record):
-    """Say what differed. Only what is not known makes the run fail."""
-    for line in record.known:
-        print(f"known difference: {line}")
+    """Say what differed. Anything that did makes the run fail."""
     for line in record.odd:
         print(f"not as expected: {line}")
     return 1 if record.odd else 0
@@ -962,7 +937,6 @@ def make(out, given):
             ["MCP Python SDK", sdk],
             ["mcp_conformance.py", checks],
             ["Two engine hosts", "; ".join(f"{what}: {state}" for what, state in hosts.items())],
-            ["Known differences", "; ".join(record.known) or "none"],
             ["Not as expected", "; ".join(record.odd) or "nothing"],
         ]
         summary.table(["Part", "Result"], rows)

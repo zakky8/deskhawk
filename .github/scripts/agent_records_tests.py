@@ -194,6 +194,8 @@ class SkillPlaces(unittest.TestCase):
             files = [home / skill / "deskhawk" / "SKILL.md"]
             files += [home / instructions] if prefer else []
             own = {name: value for name, value in env.items() if name != "HOME"}
+            if "CLAUDE_CONFIG_DIR" in own:
+                files[1] = own["CLAUDE_CONFIG_DIR"] / "CLAUDE.md"
             if "CODEX_HOME" in own:
                 files[1] = own["CODEX_HOME"] / "AGENTS.md"
             if "GEMINI_CLI_HOME" in own:
@@ -201,9 +203,10 @@ class SkillPlaces(unittest.TestCase):
             if "COPILOT_HOME" in own:
                 files = [own["COPILOT_HOME"] / path.relative_to(home / ".copilot") for path in files]
             for path in files:
-                path = wrong(word, own, path) if wrong else path
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("made up", encoding="utf-8")
+                places = wrong(word, own, path) if wrong else path
+                for path in places if isinstance(places, list) else [places]:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("made up", encoding="utf-8")
             return "", 0
 
         with tempfile.TemporaryDirectory() as folder:
@@ -215,13 +218,10 @@ class SkillPlaces(unittest.TestCase):
             code = records.exit_code(record)
         return record, line, code, said.getvalue()
 
-    def test_the_known_difference_is_named_and_does_not_fail_the_run(self):
+    def test_every_file_in_its_place_is_a_good_run(self):
         record, line, code, said = self.part()
-        self.assertEqual((code, record.odd), (0, []))
-        self.assertIn("23 of 24 comparisons", line)
-        self.assertEqual(len(record.known), 1)
-        self.assertIn("known difference: `--install claude --prefer` does not follow", said)
-        self.assertEqual("\n".join(record.lines).count("| **no match**, known |"), 1)
+        self.assertEqual((code, record.odd, said), (0, [], ""))
+        self.assertIn("24 of 24 comparisons", line)
 
     def test_a_file_in_the_wrong_place_fails_the_run(self):
         def wrong(word, own, path):
@@ -230,17 +230,28 @@ class SkillPlaces(unittest.TestCase):
 
         record, line, code, said = self.part(wrong)
         self.assertEqual(code, 1)
-        self.assertIn("21 of 24", line)
-        self.assertIn("not as expected: codex, plain: the documented place of the skill", said)
+        self.assertIn("22 of 24", line)
+        self.assertIn("not as expected: codex, plain: the skill in the documented place and", said)
 
-    def test_another_wrong_place_in_the_known_case_fails_the_run(self):
+    def test_a_folder_that_is_not_followed_fails_the_run(self):
         def wrong(word, own, path):
-            moved = "CLAUDE_CONFIG_DIR" in own and path.name == "CLAUDE.md"
-            return path.parent / "other" / "CLAUDE.md" if moved else path
+            left = "CLAUDE_CONFIG_DIR" in own and path.name == "CLAUDE.md"
+            return path.parents[1] / "home" / ".claude" / "CLAUDE.md" if left else path
 
-        record, _, code, said = self.part(wrong)
-        self.assertEqual((code, record.known), (1, []))
-        self.assertIn("not as expected: claude, moved: the documented place of the instructions", said)
+        _, line, code, said = self.part(wrong)
+        self.assertEqual(code, 1)
+        self.assertIn("23 of 24", line)
+        self.assertIn("not as expected: claude, moved: the instructions in the documented", said)
+
+    def test_a_second_file_beside_the_right_one_fails_the_run(self):
+        for name in ("SKILL.md", "notes.txt"):
+            # "zzz" sorts after the right place and "0" before it.
+            for folder in ("zzz", "0"):
+                def wrong(word, own, path):
+                    twice = word == "gemini" and not own and path.name == "SKILL.md"
+                    return [path, path.parents[3] / folder / name] if twice else path
+
+                self.assertEqual(self.part(wrong)[2], 1, (name, folder))
 
     def test_a_file_that_is_missing_fails_the_run(self):
         def wrong(word, own, path):
