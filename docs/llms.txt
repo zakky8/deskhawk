@@ -1,15 +1,16 @@
 # DeskHawk
 
-> DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Install it with one line in PowerShell (below); it needs no administrator rights. No person has yet reported using it on their own macOS or Linux desktop. It is run from the command line, by an agent with a shell, so far tried only with Claude in the Claude desktop app; an MCP server is included for apps without one. Licence: MIT OR Apache-2.0.
+> DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only, Linux in CI and on virtual displays. Install it with one line in PowerShell (below); it needs no administrator rights. No person has yet reported using it on their own macOS or Linux desktop. It is run from the command line, by an agent with a shell, so far tried only with Claude in the Claude desktop app (Code tab); an MCP server is included for apps without one. Licence: MIT OR Apache-2.0.
 
 An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`, `deskhawk wait`). A skill file teaches the agent the commands. For apps without a shell there is an optional MCP server, `deskhawk mcp`, on standard input and output with eleven tools; no real MCP app has been tried with it. The engine and the command line open no network connection.
 
 Install on Windows 11, in PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))`. Then open a new terminal and run `deskhawk demo` (no agent and no key), or `deskhawk skill --install claude` for Claude Code. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. The programs are not code-signed.
 
-Tried with one agent, Claude in the Claude desktop app; not with Claude Code in a terminal or with Codex. The assistant mode, where you type or talk to DeskHawk itself, is not released.
+Tried with one agent, Claude in the Claude desktop app (Code tab); not with Claude Code in a terminal or with Codex. Windows 10 has not been tested. The assistant mode, where you type or talk to DeskHawk itself, is not released.
 
 ## Start here
 
+- [Home page](https://zakky8.github.io/deskhawk/): what it is, install, the two modes, what has been tested in short
 - [README](https://github.com/zakky8/deskhawk#readme): what it is, current status, install, use from Claude Code and Codex
 - [Install](https://zakky8.github.io/deskhawk/install.html): every install method, checksums, connecting an agent
 - [Control Windows desktop apps from Claude Code](https://zakky8.github.io/deskhawk/claude-code-windows.html): setup, an example, what is untested

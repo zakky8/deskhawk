@@ -19,7 +19,7 @@ target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixtur
 
 ## Test machine
 
-| | |
+| Condition | Value |
 |---|---|
 | Date | 2026-12-18 |
 | CPU | AMD Ryzen 9 5980HX, 8 cores, 16 threads |
@@ -147,7 +147,7 @@ For scale, Anthropic's vision guide gives the cost of an image as `⌈width / 28
 
 These numbers come from another machine than the one at the top of this page, and not from `bench`. They were measured on 2026-12-23 and show what two parts of the Linux backend take.
 
-| | |
+| Condition | Value |
 |---|---|
 | CPU | 4 cores of an Intel Xeon at 2.10 GHz, as a virtual machine |
 | Memory | 15 GB |

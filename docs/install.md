@@ -6,7 +6,7 @@ last_modified_at: 2026-12-24
 
 # Install DeskHawk
 
-There are six ways to install DeskHawk. On Windows, use the install script unless you have a reason not to. Each section says what is checked and what is not.
+There are six ways to install DeskHawk. On Windows, use the install script unless you have a reason not to. Each section says what is checked and what is not. DeskHawk is built and tested on Windows 11. Windows 10 has not been tested.
 
 ## With the install script
 
@@ -22,7 +22,7 @@ macOS and Linux, in the app called Terminal or your own terminal:
 curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh
 ```
 
-Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below apply to these downloads too.
+Each script downloads the latest release archive for your system, checks it against `SHA256SUMS.txt` and stops if they differ, then copies the programs to `%LOCALAPPDATA%\Programs\DeskHawk` (and adds that folder to your user `PATH`, the list of folders where Windows looks for commands) or to `~/.local/bin`. Neither needs administrator rights or root. They are short; read [install.ps1](https://github.com/zakky8/deskhawk/blob/main/install.ps1) or [install.sh](https://github.com/zakky8/deskhawk/blob/main/install.sh) first if you like. CI runs both against the published release on GitHub-hosted Windows, Ubuntu and macOS runners; the case of a wrong checksum is run for `install.sh` only ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)). The notes on signing below, for [Windows](#windows-from-a-release) and for [macOS](#macos-and-linux-from-a-release), apply to these downloads too.
 
 When it worked, the script prints `DeskHawk <version> is installed in <folder>`, and its last line begins with `Next: 'deskhawk status'`. If the checksum differs, it says that nothing was installed.
 
@@ -51,7 +51,7 @@ Open a new terminal: one that was open before the install does not know the new 
 2. Check the download: `Get-FileHash deskhawk-<version>-windows-x64.zip -Algorithm SHA256` must print the value in `SHA256SUMS.txt`.
 3. Unzip it and put the folder on your `PATH`.
 
-The programs are not code-signed (they carry no signature that names their maker), so Windows may show a warning the first time you run one.
+The programs are not code-signed (they carry no signature that names their maker). Windows may warn you the first time you run one, and Smart App Control may block them: [check your download](https://github.com/zakky8/deskhawk/blob/main/SECURITY.md#verify-a-download). The check does not lift a warning or a block.
 
 The programs hold the Visual C++ runtime themselves. Those of 0.1.6 and older do not: if one of them says that `VCRUNTIME140.dll` is missing, install the current version.
 
@@ -106,7 +106,7 @@ This writes `~/.claude/skills/deskhawk/SKILL.md`, a text file that teaches Claud
 
 > Use deskhawk to open Calculator and work out 127 times 46.
 
-Calculator should open, and the answer is 5,842. [More on Claude Code on Windows](claude-code-windows.md).
+Calculator should open, and the answer is 5,842. Tested with Claude in the Claude desktop app (Code tab), not in a terminal. [More on Claude Code on Windows](claude-code-windows.md).
 
 Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act, `deskhawk act` among them, so Claude Code does not ask you before each of those ([what that means](safety.md#what-deskhawk-does-not-protect-against)); `limit`, `confirm`, `apps`, `clipboard`, `resume`, `serve`, `skill`, `bench`, `mcp` and `pilot` still ask you.
 
