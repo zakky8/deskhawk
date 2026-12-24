@@ -45,7 +45,7 @@ The build of the code after 0.2.1 in that record is older than the code this pag
 - `deskhawk stop` puts the stop on record before it asks any host, says so when it cannot, and counts only an answer that says that the engine is stopped. When nobody is found, it says `no engine host was found` in place of `no engine host is running`.
 - `deskhawk stop` takes about 10 seconds at most when a host does not answer.
 - On macOS and Linux a look at one socket takes at most a second when a command works out the name of its host, or a stop the names of the others, so a socket that does not take the connection keeps a stop from no other host.
-- A command takes no line of more than 4 MiB from an engine host as a greeting or as the answer to a stop, and none of more than 512 MiB as any other answer.
+- A command takes no line of more than 4 MiB from an engine host as a greeting or as the answer to a stop, and none of more than 512 MiB as any other answer. `deskhawk mcp` passes on no line of more than 64 MiB.
 
 So the part "Two engine hosts" of the record shows the older `stop`.
 
