@@ -433,6 +433,7 @@ mod tests {
             },
             depth: 0,
             parent,
+            unread: false,
         }
     }
 

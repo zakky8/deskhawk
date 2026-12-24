@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::{
     Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status, WaitResult,
-    WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS, ROWS_NOT_READ,
 };
 use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
@@ -518,6 +518,7 @@ impl Engine {
             nodes,
             handles,
             truncated,
+            unread,
             ms,
         } = out;
         let keys = scene::node_keys(&nodes);
@@ -527,7 +528,12 @@ impl Engine {
         let numbers = scene
             .refs
             .assign(info.id, &keys, &scene::node_prints(&nodes));
-        let elements = scene::build_elements(&nodes, &numbers);
+        let mut elements = scene::build_elements(&nodes, &numbers);
+        for i in unread {
+            if let Some(list) = elements.get_mut(i) {
+                list.states.push(ROWS_NOT_READ.to_string());
+            }
+        }
         let has_tree = scene::worth_using(&elements);
         let index: HashMap<u64, usize> = numbers.iter().enumerate().map(|(i, n)| (*n, i)).collect();
         // The window's own element gives the corner that element rectangles

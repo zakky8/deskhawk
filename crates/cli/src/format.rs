@@ -570,6 +570,20 @@ pub fn find_hits(out: &mut String, query: &str, role: Option<&str>, hits: &[Find
     }
 }
 
+/// Lists whose rows were not searched, after a search that found nothing.
+pub fn unread_lists(out: &mut String, lists: &[FindHit]) {
+    for FindHit { window, element } in lists {
+        let _ = writeln!(
+            out,
+            "note: the rows of {} {} {} in {} are not read, so it can be in one of them; look shows them, where it works",
+            plain(&element.r, 24),
+            plain(&element.role, 24),
+            quote(&element.name),
+            quote(&window.title),
+        );
+    }
+}
+
 /// Longest reason shown for a step, in characters. A menu step can list the
 /// names there are, and a window step has two places and a warning to tell.
 pub fn detail_max(r: &StepResult) -> usize {

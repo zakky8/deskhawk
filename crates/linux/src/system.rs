@@ -44,6 +44,8 @@ pub struct ReadOut {
     pub nodes: Vec<RawNode>,
     pub handles: Vec<Handle>,
     pub truncated: bool,
+    /// The lists whose rows are left out, by their place in `nodes`.
+    pub unread: Vec<usize>,
     /// How long the read took, in milliseconds.
     pub ms: f64,
 }

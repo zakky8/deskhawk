@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use deskhawk_core::ErrorCode;
 use deskhawk_core::{
-    Change, ChangeKind, Desktop, Effect, Element, Error, LookTarget, Query, Rect, RunState, Scope,
-    SeeOptions, StepResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    Change, ChangeKind, Desktop, Effect, Element, Error, FindHit, LookTarget, Query, Rect,
+    RunState, Scope, SeeOptions, StepResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX,
+    MAX_WAIT_MS, ROWS_NOT_READ,
 };
 use serde_json::{json, Map, Value};
 
@@ -1341,6 +1342,14 @@ impl Session {
         let mut prev = self.last_call_ms;
         let (mut out, mut data) = self.open(&shown, &mut prev);
         format::find_hits(&mut out, &query.text, query.role.as_deref(), &hits);
+        if hits.is_empty() {
+            let unread = self.unread_lists(&query.window);
+            format::unread_lists(&mut out, &unread);
+            if !unread.is_empty() {
+                let refs: Vec<&str> = unread.iter().map(|hit| hit.element.r.as_str()).collect();
+                data.insert("not_read".into(), json!(refs));
+            }
+        }
         let groups: Vec<Value> = format::group_hits(&hits)
             .into_iter()
             .map(|(window, elements)| {
@@ -1357,6 +1366,46 @@ impl Session {
         data.insert("count".into(), json!(hits.len()));
         data.insert("groups".into(), Value::Array(groups));
         Ok(ToolReply::new(out, data, false))
+    }
+
+    /// The lists in these windows whose rows are not among the elements, so
+    /// that a search does not find what is in one of them. Only the engine for
+    /// Linux leaves rows out, so nothing is read for this elsewhere.
+    fn unread_lists(&self, window: &WindowSel) -> Vec<FindHit> {
+        const MOST_WINDOWS: usize = 8;
+        if !cfg!(any(target_os = "linux", test)) {
+            return Vec::new();
+        }
+        let windows = match window {
+            WindowSel::All => {
+                let all = self.desktop.windows().unwrap_or_default();
+                let read = all.iter().filter(|w| w.accessible && !w.minimized);
+                read.map(|w| WindowSel::Id(w.id))
+                    .take(MOST_WINDOWS)
+                    .collect()
+            }
+            one => vec![one.clone()],
+        };
+        let opts = SeeOptions {
+            scope: Scope::All,
+            max: SEE_MAX_CAP as usize,
+            offscreen: false,
+        };
+        let read = windows
+            .iter()
+            .filter_map(|w| self.desktop.see(w, &opts).ok());
+        read.flat_map(|snap| {
+            let unread = |e: &Element| e.states.iter().any(|s| s == ROWS_NOT_READ);
+            let window = snap.window;
+            let lists = snap.elements.into_iter().filter(unread);
+            lists
+                .map(|element| FindHit {
+                    window: window.clone(),
+                    element,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
     }
 
     fn act(&mut self, a: &Map<String, Value>) -> Result<ToolReply, ArgError> {
@@ -2615,6 +2664,31 @@ hint: that control is gone; call see or find again for fresh refs"
         );
     }
 
+    /// Not found and not there are two things: rows that were not read are
+    /// named when a search finds nothing, and only then.
+    #[test]
+    fn find_names_the_lists_whose_rows_are_not_read() {
+        let fake = Arc::new(FakeDesktop::new());
+        fake.alter("e12", |e| {
+            e.role = "table".into();
+            e.states.push(ROWS_NOT_READ.into());
+        });
+        let mut s = Session::new(fake, Audit::off(), Instant::now());
+        for window in [Value::Null, json!("0x1002")] {
+            let ask = json!({"query": "zebra", "window": window});
+            let r = call(&mut s, "find", ask);
+            assert!(
+                r.text().ends_with("no matches for \"zebra\"\nnote: the rows of e12 table \"Save\" in \"Fake Notes\" are not read, so it can be in one of them; look shows them, where it works"),
+                "{}",
+                r.text()
+            );
+            assert_eq!(r.structured["not_read"], json!(["e12"]));
+        }
+        let r = call(&mut s, "find", json!({"query": "Save"}));
+        assert!(!r.text().contains("note:"), "{}", r.text());
+        assert!(r.structured.get("not_read").is_none());
+    }
+
     #[test]
     fn find_lists_matches_under_their_windows() {
         let mut s = session();
@@ -2635,6 +2709,7 @@ hint: that control is gone; call see or find again for fresh refs"
         let r = call(&mut s, "find", json!({"query": "zebra"}));
         assert!(!r.is_error);
         assert!(r.text().ends_with("no matches for \"zebra\""));
+        assert!(r.structured.get("not_read").is_none());
     }
 
     #[test]

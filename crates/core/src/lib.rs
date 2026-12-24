@@ -239,6 +239,10 @@ pub enum WindowSel {
 
 // ---------------------------------------------------------------- elements
 
+/// The state word of a list, table or tree whose rows, if it has any, are not
+/// among the elements of its window. What is not found can be in one of them.
+pub const ROWS_NOT_READ: &str = "rows_not_read";
+
 /// One control on screen.
 ///
 /// `role` is a lower-case name from this list: button, checkbox, combobox,
@@ -265,7 +269,8 @@ pub struct Element {
     pub offscreen: bool,
     pub password: bool,
     /// Any of: checked, unchecked, mixed, expanded, collapsed, selected,
-    /// closes_window (the close button of the window's own title bar).
+    /// closes_window (the close button of the window's own title bar),
+    /// rows_not_read ([`ROWS_NOT_READ`]).
     pub states: Vec<String>,
     /// Any of: invoke, set, toggle, expand, select, scroll.
     pub actions: Vec<String>,

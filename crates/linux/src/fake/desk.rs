@@ -102,6 +102,8 @@ pub(super) struct Desk {
     pub(super) silent: Option<Vec<WindowInfo>>,
     /// Reads do not get to the end of the window.
     pub(super) cut: bool,
+    /// The nodes with rows that are left out.
+    pub(super) unread: Vec<usize>,
     /// The element with this name is not there while a menu is open.
     hides: Option<&'static str>,
     /// An app like one made with GTK 3: it offers no action that closes a
@@ -161,6 +163,7 @@ impl Default for Desk {
             mute: false,
             silent: None,
             cut: false,
+            unread: Vec::new(),
             hides: None,
             like_gtk: false,
             by_key: false,

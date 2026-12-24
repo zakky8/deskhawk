@@ -60,6 +60,9 @@ pub struct Walked {
     pub depth: u16,
     /// Index of the parent in the walk's output.
     pub parent: Option<usize>,
+    /// Its children are left out, if it has any, because it manages them
+    /// itself.
+    pub unread: bool,
 }
 
 struct Slot {
@@ -67,6 +70,7 @@ struct Slot {
     row: Option<Row>,
     kids: Vec<usize>,
     depth: u16,
+    unread: bool,
 }
 
 /// Walk the tree under `root`, level by level, to at most `cap` objects.
@@ -81,6 +85,7 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
         row: None,
         kids: Vec::new(),
         depth: 0,
+        unread: false,
     }];
     let mut seen: HashSet<Handle> = HashSet::new();
     seen.insert(root.clone());
@@ -100,7 +105,7 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
             arena[*i].row = Some(row);
             match kids {
                 Kids::None => {}
-                _ if manages => {}
+                _ if manages => arena[*i].unread = true,
                 Kids::Known(list) if deep => truncated |= !list.is_empty(),
                 Kids::Ask if deep => truncated = true,
                 Kids::Known(list) => known.push((*i, list)),
@@ -133,6 +138,7 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
                     row: None,
                     kids: Vec::new(),
                     depth,
+                    unread: false,
                 });
                 arena[parent].kids.push(index);
                 next.push(index);
@@ -155,6 +161,7 @@ pub fn walk(root: &Handle, src: &mut dyn Source, cap: usize) -> Result<(Vec<Walk
             row,
             depth: arena[i].depth,
             parent,
+            unread: arena[i].unread,
         });
         let me = placed[i];
         for kid in arena[i].kids.iter().rev() {
@@ -207,6 +214,8 @@ pub fn cache_rows(bus: &str, entries: Vec<CacheEntry>) -> HashMap<String, Row> {
             Some(list) if list.is_empty() => Kids::None,
             Some(list) => Kids::Known(list),
             None if e.count < 0 && open_menu(e.role, e.states) => Kids::Ask,
+            // The walk does not ask for these, and marks their list.
+            None if e.count < 0 && e.states & STATE_MANAGES_DESCENDANTS != 0 => Kids::Ask,
             None if e.count <= 0 => Kids::None,
             None => match by_parent.remove(&e.object.path) {
                 Some(mut kids) => {
@@ -523,6 +532,27 @@ mod tests {
         assert_eq!(rows["/z"].children, Kids::None);
     }
 
+    /// The list of a GTK 3 program tells that it manages its rows, and -1 for
+    /// their number (seen on 2026-12-24 with GTK 3.24.41).
+    #[test]
+    fn a_list_that_manages_rows_it_does_not_count_is_marked_and_not_asked() {
+        let list = |states: u64| {
+            let mut table = entry("/table", "/w", 0, -1);
+            table.role = ROLE_TABLE;
+            table.states = states;
+            let rows = cache_rows(":1.5", vec![entry("/w", "/app", 0, 1), table]);
+            let mut f = Fake::default();
+            f.add("w", ROLE_FRAME, &["table"]);
+            f.add("table", ROLE_TABLE, &[]);
+            f.rows.get_mut(&h("table")).unwrap().states = states;
+            f.rows.get_mut(&h("table")).unwrap().children = rows["/table"].children.clone();
+            let (walked, _) = walk(&h("w"), &mut f, MAX_ELEMENTS).unwrap();
+            walked.last().unwrap().unread
+        };
+        assert!(list(STATE_MANAGES_DESCENDANTS));
+        assert!(!list(0), "nothing is known about its rows");
+    }
+
     #[test]
     fn a_menu_whose_items_are_not_counted_is_asked_while_it_shows() {
         let menu = |path: &str, states: u64| CacheEntry {
@@ -663,6 +693,21 @@ mod tests {
         let (walked, cut) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
         assert!(!cut);
         assert_eq!(names(&walked), vec![pair("win", 0), pair("table", 1)]);
+        // The table is marked for what was left out, and only the table.
+        let unread: Vec<bool> = walked.iter().map(|w| w.unread).collect();
+        assert_eq!(unread, vec![false, true]);
+    }
+
+    #[test]
+    fn a_table_that_manages_no_cells_has_nothing_left_out() {
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["table"]);
+        f.add("table", ROLE_TABLE, &[]);
+        let table = f.rows.get_mut(&h("table")).unwrap();
+        table.states |= STATE_MANAGES_DESCENDANTS;
+        table.children = Kids::None;
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        assert!(walked.iter().all(|w| !w.unread));
     }
 
     #[test]

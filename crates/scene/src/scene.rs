@@ -10,7 +10,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use deskhawk_core::{ChangeKind, Element, Rect, Scope, Step};
+use deskhawk_core::{ChangeKind, Element, Rect, Scope, Step, ROWS_NOT_READ};
 
 /// A runtime id as UI Automation reports it. Empty when the provider gave none.
 pub type RuntimeId = Vec<i32>;
@@ -446,9 +446,9 @@ fn siblings(all: &[Element]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
 /// - `All` keeps every element.
 /// - `Text` keeps elements with a name or a non-empty value.
 /// - `Interactive` keeps an element when it has at least one action, or it
-///   has keyboard focus, or it is an edit; and it keeps a named `text`
-///   element when the sibling just before or just after it is one of those
-///   (that is how a label sits beside its control).
+///   has keyboard focus, or it is an edit, or its rows are not read; and it
+///   keeps a named `text` element when the sibling just before or just after
+///   it is one of those (that is how a label sits beside its control).
 /// - With `offscreen` false, elements scrolled out of view are left out.
 pub fn filter(all: &[Element], scope: Scope, max: usize, offscreen: bool) -> (Vec<Element>, bool) {
     let (prev, next) = match scope {
@@ -466,6 +466,7 @@ pub fn filter(all: &[Element], scope: Scope, max: usize, offscreen: bool) -> (Ve
             Scope::Text => !e.name.is_empty() || e.value.as_deref().is_some_and(|v| !v.is_empty()),
             Scope::Interactive => {
                 is_control(e)
+                    || e.states.iter().any(|s| s == ROWS_NOT_READ)
                     || (e.role == "text"
                         && !e.name.is_empty()
                         && (prev[i].is_some_and(|j| is_control(&all[j]))
@@ -1055,6 +1056,18 @@ mod tests {
         let (kept, _) = filter(&all, Scope::Interactive, 100, false);
         let roles: Vec<&str> = kept.iter().map(|e| e.role.as_str()).collect();
         assert_eq!(roles, ["window", "edit"]);
+    }
+
+    #[test]
+    fn interactive_scope_keeps_a_list_whose_rows_are_not_read() {
+        let win = node(&[1], 50032, "w", 0);
+        let read = node(&[2], 50036, "", 1);
+        let unread = node(&[3], 50036, "", 1);
+        let mut all = build_elements(&[win, read, unread], &[1, 2, 3]);
+        all[2].states.push(ROWS_NOT_READ.to_string());
+        let (kept, _) = filter(&all, Scope::Interactive, 100, false);
+        let refs: Vec<&str> = kept.iter().map(|e| e.r.as_str()).collect();
+        assert_eq!(refs, ["e3"]);
     }
 
     #[test]

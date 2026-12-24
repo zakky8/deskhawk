@@ -40,6 +40,7 @@ const CT_BUTTON: i32 = 50000;
 const CT_COMBOBOX: i32 = 50003;
 const CT_EDIT: i32 = 50004;
 const CT_LISTITEM: i32 = 50007;
+const CT_LIST: i32 = 50008;
 const CT_TEXT: i32 = 50020;
 const CT_WINDOW: i32 = 50032;
 
@@ -405,6 +406,7 @@ impl System for Fake {
             nodes: nodes.clone(),
             handles,
             truncated: s.desk.cut,
+            unread: s.desk.unread.clone(),
             ms: 1.0,
         }))
     }
@@ -1402,6 +1404,28 @@ fn the_bounds_are_asked_after_the_wait_for_a_disabled_control() {
     assert_eq!(*sees.1.lock().unwrap(), [true], "{r:?}");
     assert_eq!(r.error, Some(ErrorCode::Refused), "{r:?}");
     assert!(fake.state().ops.is_empty(), "{r:?}");
+}
+
+#[test]
+fn a_list_whose_rows_are_left_out_says_so_in_a_default_see() {
+    let fake = Fake::new(full(), Box::new(|_, _, _| Ok(())));
+    let list = node(CT_LIST, "Files", 1);
+    let read = node(CT_LIST, "Places", 1);
+    fake.add(window(1, "Open", true), vec![list, read]);
+    let named = |d: &LinuxDesktop| {
+        let see = d.see(&WindowSel::Focused, &SeeOptions::default()).unwrap();
+        let unread = |e: &&deskhawk_core::Element| {
+            e.states.iter().any(|s| s == deskhawk_core::ROWS_NOT_READ)
+        };
+        let lists = see.elements.iter().filter(unread);
+        lists.map(|e| e.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&fake.desktop()), [""; 0]);
+    let at = fake.state().trees[&1]
+        .iter()
+        .position(|n| n.name == "Files");
+    fake.state().desk.unread = vec![at.unwrap()];
+    assert_eq!(named(&fake.desktop()), ["Files"]);
 }
 
 #[test]
