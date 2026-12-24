@@ -281,8 +281,9 @@ impl Stop {
         self.end(heard, record.dir.as_deref(), recorded)
     }
 
-    /// Say what came of it. Exit code 0 is for a stop that is on record and
-    /// that every host which was found has answered.
+    /// Say what came of it. Exit code 0 is for a stop that is on record in
+    /// this command's state folder, when every place could be asked and every
+    /// one where something was found answered that its engine is stopped.
     fn end(
         &self,
         heard: Heard,
@@ -314,7 +315,7 @@ impl Stop {
                         if heard.from_own { "the" } else { "another" }
                     ),
                     (None, Some(_)) => why,
-                    (None, None) => format!("no engine host is running, and {why}"),
+                    (None, None) => format!("no engine host was found, and {why}"),
                 }))
             }
         }
@@ -325,14 +326,15 @@ impl Stop {
                     json!({ "state": "stopped", "host_pid": null, "recorded": true })
                 )
             } else {
-                "no engine host is running; the stop is on record and the next one starts stopped\n"
+                "no engine host was found; the stop is on record and the next one starts stopped\n"
                     .to_string()
             });
         }
         Ok(0)
     }
 
-    /// What is said about the record before a failure to ask some place.
+    /// What is said about the record: before a failure to ask some place, and
+    /// when a host that runs does not read it.
     fn notes(
         &self,
         dir: Option<&Path>,
@@ -341,27 +343,38 @@ impl Stop {
         none_needed: bool,
     ) -> Vec<String> {
         let mut notes = Vec::new();
-        if heard.trouble.is_none() || none_needed {
+        if none_needed {
             return notes;
         }
+        let trouble = heard.trouble.is_some();
         match (recorded, dir) {
-            (Err(Unrecorded::Failed(why) | Unrecorded::Unfinished(why)), _) => {
+            (Err(Unrecorded::Failed(why) | Unrecorded::Unfinished(why)), _) if trouble => {
                 notes.push(format!("the stop is not on record: {why}"));
             }
             (Ok(()), Some(dir)) => {
-                notes.push(format!(
-                    "the stop is on record in {}; the next engine host starts stopped",
-                    dir.display()
-                ));
+                if trouble {
+                    notes.push(format!(
+                        "the stop is on record in {}; the next engine host starts stopped",
+                        dir.display()
+                    ));
+                }
                 // A host reads its own folder only when it starts, and the
-                // default one all the time.
+                // default one all the time. The stop is not written there as
+                // well: a command with a folder of its own is often a test,
+                // and must not stop the engine that the person uses.
                 if !self.fake && state::default_dir().as_deref() != Some(dir) {
-                    notes.push(
-                        "an engine host that is running does not look for a stop in that folder, so one that did not answer may go on without it".to_string(),
-                    );
+                    notes.push(format!(
+                        "an engine host that is running looks for a stop in the default state folder and not in {}, so one that {} may go on",
+                        dir.display(),
+                        if trouble {
+                            "did not answer or was not found"
+                        } else {
+                            "was not found"
+                        }
+                    ));
                 }
             }
-            (Ok(()), None) => {}
+            _ => {}
         }
         notes
     }
@@ -786,7 +799,7 @@ mod tests {
         host.join().unwrap();
         let own = move || Ok(place.clone());
         let end = stop.carry_out(Record::begin(None, "the test"), own, no_others);
-        let says = "no engine host is running, and there is no state folder to record the stop in";
+        let says = "no engine host was found, and there is no state folder to record the stop in";
         assert!(matches!(end, Err(Fail::Runtime(why)) if why == says));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -819,6 +832,8 @@ mod tests {
     fn a_record_that_no_running_host_reads_is_told() {
         let mut heard = Heard::default();
         heard.take(Err(Fail::Unreachable("silent".into())));
+        let mut answered = Heard::default();
+        answered.take(Ok(Some(stopped())));
         let lines = |fake, dir: &Path| {
             let stop = Stop { fake, ..REAL };
             stop.notes(Some(dir), &Ok(()), &heard, false)
@@ -831,7 +846,28 @@ mod tests {
         assert_eq!(lines(true, &elsewhere), [first.as_str()]);
         let told = lines(false, &elsewhere);
         assert_eq!(told[0], first);
-        assert!(told[1].ends_with("may go on without it"), "{told:?}");
+        let not_read = format!(
+            "an engine host that is running looks for a stop in the default state folder and not in {}, so one that ",
+            elsewhere.display()
+        );
+        let both = format!("{not_read}did not answer or was not found may go on");
+        assert_eq!(told[1..], [both]);
+        // A host with another name can run and was not found, also when the
+        // command's own one answered.
+        for heard in [&Heard::default(), &answered] {
+            let notes = |fake, dir: &Path, recorded| {
+                Stop { fake, ..REAL }.notes(Some(dir), &recorded, heard, false)
+            };
+            let missed = format!("{not_read}was not found may go on");
+            assert_eq!(notes(false, &elsewhere, Ok(())), [missed]);
+            assert!(notes(true, &elsewhere, Ok(())).is_empty());
+            // The command ends with this cause and says it once.
+            let failed = Err(Unrecorded::Failed("the disk is full".into()));
+            assert!(notes(false, &elsewhere, failed).is_empty());
+            if let Some(default) = state::default_dir() {
+                assert!(notes(false, &default, Ok(())).is_empty());
+            }
+        }
         if let Some(default) = state::default_dir() {
             assert_eq!(lines(false, &default).len(), 1);
         }

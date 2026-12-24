@@ -914,6 +914,48 @@ fn a_stop_that_nobody_hears_and_that_is_not_on_record_is_an_error() {
     }
 }
 
+/// A host under another name can run and is not found. It reads the default
+/// folder and no other one, and a command with a folder of its own does not
+/// write there. No engine starts here, and the home folder is the test's own.
+#[test]
+fn a_stop_in_a_folder_of_its_own_says_that_no_running_host_reads_it() {
+    const FOUND: &str =
+        "no engine host was found; the stop is on record and the next one starts stopped\n";
+    let bed = Bed::new("own-folder");
+    let home = bed.dir.join("home");
+    std::fs::create_dir(&home).expect("a folder");
+    let stop = |own_folder: bool, args: &[&str]| {
+        let mut stop = bed.command(args);
+        stop.env_remove("XDG_STATE_HOME");
+        for variable in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+            stop.env(variable, &home);
+        }
+        if !own_folder {
+            stop.env_remove("DESKHAWK_STATE_DIR");
+        }
+        finish(stop.output().expect("the program runs"))
+    };
+    let made = || std::fs::read_dir(&home).expect("the folder").count();
+
+    for args in [&["stop"][..], &["stop", "--json"]] {
+        let (code, out, err) = stop(true, args);
+        assert_eq!(code, 0, "{err}");
+        assert!(args.len() == 2 || out == FOUND, "{out}");
+        let says = "deskhawk: an engine host that is running looks for a stop in the default state folder and not in ";
+        assert!(err.starts_with(says), "{err}");
+        assert!(err.contains("pipe-own-folder-"), "{err}");
+        assert!(
+            err.ends_with(", so one that was not found may go on\n"),
+            "{err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(bed.state().join("stopped").exists());
+        assert_eq!(made(), 0, "something was written in the default folder");
+    }
+    assert_eq!(stop(false, &["stop"]), (0, FOUND.into(), String::new()));
+    assert_eq!(made(), 1, "no record in the default folder");
+}
+
 // ------------------------------------------------------------ with a host
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -2427,7 +2469,7 @@ fn a_stop_does_not_connect_in_a_folder_that_is_open_to_others() {
     stop.env_remove("XDG_RUNTIME_DIR").env("TMPDIR", &base);
     let (code, out, err) = finish(stop.output().expect("the program runs"));
     assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.starts_with("no engine host is running;"), "{out}");
+    assert!(out.starts_with("no engine host was found;"), "{out}");
     let came = listener.accept();
     assert!(
         came.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock),
@@ -3130,7 +3172,7 @@ fn a_stop_with_no_host_running_holds_for_the_next_one() {
     assert_eq!((code, err.as_str()), (0, ""));
     assert_eq!(
         out,
-        "no engine host is running; the stop is on record and the next one starts stopped\n"
+        "no engine host was found; the stop is on record and the next one starts stopped\n"
     );
     assert_eq!(bed.host_pid_now(), None, "stop does not start a host");
     // A second stop keeps the first record.
