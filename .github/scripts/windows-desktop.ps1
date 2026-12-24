@@ -1,6 +1,6 @@
 # Runs the Windows backend against Notepad on the runner's desktop: reading,
-# typing, the app limit, the question box that widens it, and the one before a
-# risky press.
+# typing, the app limit, the question box that widens it, the one before a
+# risky press, what the audit log keeps of typed text, and `deskhawk stop`.
 # Usage: windows-desktop.ps1 PATH_TO_DESKHAWK [PATH_TO_DESKHAWK_CANVAS] [PATH_TO_DESKHAWK_FIXTURE]
 param([Parameter(Mandatory = $true)][string]$D, [string]$Canvas = '', [string]$Fixture = '')
 
@@ -19,6 +19,10 @@ public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, Int
 public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
 [DllImport("user32.dll")]
 public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+[DllImport("ntdll.dll")]
+public static extern int NtSuspendProcess(IntPtr process);
+[DllImport("ntdll.dll")]
+public static extern int NtResumeProcess(IntPtr process);
 '@
 
 function Step {
@@ -342,6 +346,170 @@ if ($Canvas) {
     if ($seen -and $r.Out -match [regex]::Escape($seen.Hex)) { Bad "see --colors read the covering window's colour" }
     if (-not $cv.HasExited) { $cv.Kill() }
 }
+
+# Typed text in the audit log, and `deskhawk stop`: with a running host, with
+# none, and against a frozen one. Each case prints `stop-proof: <case>: ok`, or
+# a line for all that differed. The limit from above, Notepad only, still holds.
+$script:proof = ''
+$script:proofBad = $false
+function Start-Case([string]$name) {
+    $script:proof = $name
+    $script:proofBad = $false
+}
+function Differs([string]$what) {
+    Write-Host "stop-proof: $($script:proof): $what"
+    $script:proofBad = $true
+    $script:fail = 1
+}
+function End-Case {
+    if (-not $script:proofBad) { Write-Host "stop-proof: $($script:proof): ok" }
+}
+function Want($r, [int]$code, [string]$text) {
+    if ($r.Code -ne $code) { Differs "exit code $($r.Code) and not $code" }
+    if (-not $r.Out.Contains($text)) { Differs "the reply does not say: $text" }
+}
+
+# The state, the host's process and the folders, as status tells them.
+function Read-Status {
+    $r = Step status
+    $found = [pscustomobject]@{ Out = $r.Out; Engine = 0; State = ''; Audit = '' }
+    if ($r.Out -match '(?m)^engine host: process (\d+)') { $found.Engine = [int]$Matches[1] }
+    if ($r.Out -match '(?m)^state folder: (.+?)\s*$') { $found.State = $Matches[1] }
+    if ($r.Out -match '(?m)^audit log: (.+?)\s*$') { $found.Audit = $Matches[1] }
+    if ($r.Code -ne 0 -or $found.Engine -eq 0) { Differs "status failed or names no engine host" }
+    return $found
+}
+
+# docs/commands.md gives a stop "about 10 seconds at most". The rest is for the
+# start of the program on a busy machine. End-Off ends it after 20 seconds.
+function Stop-Timed([string]$reason) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Off $reason @('stop', $reason)
+    $r = End-Off $p $reason
+    $seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1)
+    Write-Host "[$seconds s]"
+    if ($seconds -gt 12) { Differs "the stop took $seconds s" }
+    return $r
+}
+
+function Test-Record([string]$folder, [string]$reason) {
+    $text = Get-Content -LiteralPath (Join-Path $folder 'stopped') -Raw -ErrorAction SilentlyContinue
+    if (-not "$text".Contains($reason)) { Differs "the stop is not on record in $folder" }
+}
+
+# Status says that the engine is stopped and why, and a step is refused.
+function Test-Stopped([string]$reason) {
+    $s = Read-Status
+    if (-not $s.Out.Contains("stopped ($reason)")) { Differs "status does not say: stopped ($reason)" }
+    $r = Step act focus Notepad then key a
+    Want $r 1 "stopped: $reason"
+    return $s
+}
+
+# The person lifts the stop, and a step runs again.
+function Resume-Yes([string]$folder, [string]$name) {
+    $script:title = 'DeskHawk: let agents use this PC again?'
+    $p = Start-Off $name @('resume')
+    $box = Find-Box
+    if ($box -eq [IntPtr]::Zero) { Differs "the resume box did not appear" } else { Press $box 6 }
+    $r = End-Off $p $name
+    Want $r 0 'resumed: '
+    if (Test-Path -LiteralPath (Join-Path $folder 'stopped')) { Differs "the stop is on record after the resume" }
+    $r = Step act focus Notepad then key a
+    Want $r 0 'confirmed'
+}
+
+Start-Case 'typed text and the audit log'
+$s = Read-Status
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$typed = "7qz${now}typed"
+$given = "7qz${now}setting"
+$r = Step act focus Notepad then type $typed
+Want $r 0 'confirmed'
+$r = Step see --window Notepad --scope all --max 60
+Want $r 0 $typed
+$field = ''
+if ($r.Out -match '(?m)^\s+(e\d+) (?:document|edit) .*\].* set\b') { $field = $Matches[1] }
+if (-not $field) { Differs "test setup: no field of Notepad can be set" }
+else {
+    $r = Step act set $field $given
+    if ($r.Code -ne 0) { Differs "the set step failed" }
+    $r = Step see --window Notepad --scope all --max 60
+    Want $r 0 $given
+}
+$log = ''
+if ($s.Audit) {
+    $log = (Get-ChildItem -LiteralPath $s.Audit -Recurse -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+}
+foreach ($text in $typed, $given) {
+    if ($log.Contains($text)) { Differs "the text of a step is in the audit log" }
+}
+foreach ($line in "type <$($typed.Length) chars>", "set $field <$($given.Length) chars>") {
+    if (-not $log.Contains("`"step`":`"$line`"")) { Differs "the audit log has no line for: $line" }
+}
+End-Case
+
+Start-Case 'stop with a running host'
+$s = Read-Status
+if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+$r = Stop-Timed 'stop-proof-running'
+Want $r 0 'stopped (stop-proof-running)'
+Test-Record $s.State 'stop-proof-running'
+$after = Test-Stopped 'stop-proof-running'
+if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
+Resume-Yes $s.State 'resume-running'
+End-Case
+
+Start-Case 'stop with no host'
+$s = Read-Status
+if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+$p = Start-Off 'shutdown' @('serve', '--shutdown')
+$r = End-Off $p 'shutdown'
+Want $r 0 "(process $($s.Engine)) has exited"
+$r = Stop-Timed 'stop-proof-no-host'
+Want $r 0 'no engine host was found; the stop is on record'
+Test-Record $s.State 'stop-proof-no-host'
+# The status in here starts a host, which has only the record to go by.
+$after = Test-Stopped 'stop-proof-no-host'
+if ($after.Engine -eq $s.Engine) { Differs "no fresh host was started" }
+Resume-Yes $s.State 'resume-no-host'
+End-Case
+
+# The last case: it leaves the stop on record. Windows can suspend a process
+# as a whole through ntdll, which every Windows has.
+Start-Case 'stop against a frozen host'
+$s = Read-Status
+if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+$engine = $null
+if ($s.Engine -ne 0) { $engine = Get-Process -Id $s.Engine -ErrorAction SilentlyContinue }
+if (-not $engine) { Differs "the host's process was not found" }
+else {
+    try {
+        $handle = $engine.Handle
+        try {
+            $status = [Native.Win]::NtSuspendProcess($handle)
+            if ($status -ne 0) { Differs ('the host could not be frozen (0x{0:X8})' -f $status) }
+            $r = Stop-Timed 'stop-proof-frozen'
+        }
+        finally { $null = [Native.Win]::NtResumeProcess($handle) }
+        Want $r 3 'the stop is on record in '
+        Want $r 3 'did not answer within 5 s'
+        Want $r 3 'If an agent still acts, '
+        Test-Record $s.State 'stop-proof-frozen'
+        # The stop did not reach it over its pipe. It looks for a record in the
+        # default state folder four times a second.
+        Start-Sleep -Seconds 2
+        $after = Test-Stopped 'stop-proof-frozen'
+        if ($after.Engine -ne $s.Engine) { Differs "another host answered than the one that was frozen" }
+    }
+    finally {
+        $p = Start-Off 'shutdown-frozen' @('serve', '--shutdown')
+        $r = End-Off $p 'shutdown-frozen'
+        if (-not $engine.WaitForExit(10000)) { Differs "the host did not end"; $engine.Kill() }
+    }
+}
+End-Case
 
 Get-Process notepad, charmap -ErrorAction SilentlyContinue | Stop-Process -Force
 & $D serve --shutdown
