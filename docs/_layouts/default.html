@@ -5,7 +5,14 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
-{% seo %}
+{%- comment -%}
+The SEO plugin (jekyll-seo-tag 2.8.0) writes the type of the page's image as
+"imageObject" with a key "alt". schema.org has ImageObject, and "caption" for
+the text. No setting changes that, so its output is corrected here. The meta
+tags stay as they are.
+{%- endcomment %}
+{% capture seo %}{% seo %}{% endcapture %}
+{{- seo | replace: '"@type":"imageObject"', '"@type":"ImageObject"' | replace: '"alt":', '"caption":' }}
     <link rel="stylesheet" href="{{ "/assets/css/style.css?v=" | append: site.github.build_revision | relative_url }}">
     {% include head-custom.html %}
   </head>
