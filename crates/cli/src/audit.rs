@@ -2,8 +2,9 @@
 //!
 //! A line holds the time, the name the caller gave itself, the step, the
 //! effect, the route, the error code and the duration. The step is the echo of
-//! the engine, but of a text that was typed or set only the length is written,
-//! see [`logged`]. Nothing else from the
+//! the engine, but of a text that was typed, set or waited for only the length
+//! is written, and a key that may be part of a text is not named, see
+//! [`logged`]. Nothing else from the
 //! screen is written: no reasons, no changes, no titles. Every change of the
 //! app limit, and every question about one with its answer, is a line too,
 //! and so is every start of an engine host, and every question about reading
@@ -18,10 +19,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use deskhawk_core::{Step, StepResult};
+use deskhawk_core::{Step, StepResult, WaitUntil};
 use serde_json::{json, Value};
 
-use crate::format::{code_word, effect_word};
+use crate::format::{code_word, effect_word, plain};
 use crate::private;
 
 /// Environment variable that names the folder, or `off`.
@@ -141,14 +142,54 @@ pub fn client_json(client: &str) -> Value {
 }
 
 /// The step of a result as the log has it. The echo in the result is made for
-/// the reply and quotes the text of a `type` or a `set`, so for these two the
-/// log has a line of its own with the length. A result that fits no step of
-/// the call gives the name of its step only.
+/// the reply and quotes what a step types, sets and waits for and names the
+/// keys it presses, so for these the log has a line of its own: the length of
+/// a text, and no name for a key that may be part of one. A result that fits
+/// no step of the call gives the name of its step only.
 fn logged(steps: &[Step], r: &StepResult) -> String {
+    let key = |chord: &str| crate::presence::key_for_log(chord, cfg!(target_os = "macos"));
     match steps.get(r.index) {
         Some(step @ (Step::Type { .. } | Step::Set { .. })) => crate::limit::echo(step),
+        Some(Step::WaitFor { until, timeout_ms }) => {
+            format!("wait_for {} {timeout_ms}ms", condition(until))
+        }
+        Some(Step::Key { chord }) => match key(chord) {
+            Ok(()) => r.step.clone(),
+            Err(hidden) => format!("key {hidden}"),
+        },
+        Some(Step::Hold { chord, ms }) => match key(chord) {
+            Ok(()) => r.step.clone(),
+            Err(hidden) => format!("hold {hidden} {ms}ms"),
+        },
         Some(_) => r.step.clone(),
         None => r.step.split(' ').next().unwrap_or("").to_string(),
+    }
+}
+
+/// What a step waits for, as the log has it: in the words of the engines, with
+/// the length of the text that is looked for. An agent often waits for what it
+/// has just typed, and then a control's name or a window's title can be that
+/// text too.
+fn condition(until: &WaitUntil) -> String {
+    let length = |text: &str| format!("<{} chars>", text.chars().count());
+    let there = |present: &bool| if *present { "present" } else { "gone" };
+    match until {
+        WaitUntil::AnyChange => "change".to_string(),
+        WaitUntil::Quiet { ms } => format!("quiet {ms}ms"),
+        WaitUntil::Element { query, present } => {
+            let role = query.role.as_deref().map(|role| plain(role, 60) + " ");
+            format!(
+                "element {}{} {}",
+                role.unwrap_or_default(),
+                length(&query.text),
+                there(present)
+            )
+        }
+        WaitUntil::Text { contains, .. } => format!("text {}", length(contains)),
+        WaitUntil::Window {
+            title_contains,
+            present,
+        } => format!("window {} {}", length(title_contains), there(present)),
     }
 }
 
@@ -248,7 +289,11 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use deskhawk_core::{Effect, ErrorCode};
+    use crate::fake::FakeDesktop;
+    use deskhawk_core::{
+        Change, Desktop, Effect, ErrorCode, FindHit, Look, LookTarget, Query, Result, SeeOptions,
+        Snapshot, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    };
     use serde_json::Value;
     use std::fs;
     use std::time::Duration;
@@ -267,6 +312,115 @@ pub(crate) mod tests {
 
     /// A text for a test to type, which no file holds by chance.
     pub(crate) const TYPED: &str = "vexil 7Q4zK ornithopter";
+
+    /// Steps that wait for a text or press keys, as a client writes them, with
+    /// the echo in the reply and the step in the log. In the echo and in the
+    /// log `TYPED` stands for the text.
+    pub(crate) fn waits_and_keys() -> Vec<(Value, &'static str, &'static str)> {
+        let wait = |until: Value| json!({ "wait_for": until, "timeout_ms": 20 });
+        vec![
+            (
+                wait(json!({ "text": TYPED })),
+                "wait_for text \"TYPED\" 20ms",
+                "wait_for text <23 chars> 20ms",
+            ),
+            (
+                wait(json!({ "element": TYPED, "role": "edit" })),
+                "wait_for element edit \"TYPED\" present 20ms",
+                "wait_for element edit <23 chars> present 20ms",
+            ),
+            (
+                wait(json!({ "window": TYPED, "present": false })),
+                "wait_for window \"TYPED\" gone 20ms",
+                "wait_for window <23 chars> gone 20ms",
+            ),
+            (
+                wait(json!({ "quiet_ms": 1 })),
+                "wait_for quiet 1ms 20ms",
+                "wait_for quiet 1ms 20ms",
+            ),
+            (json!({ "key": "7" }), "key 7", "key <1 key>"),
+            (json!({ "key": "q" }), "key q", "key <1 key>"),
+            (json!({ "key": "shift+z" }), "key shift+z", "key <1 key>"),
+            (json!({ "key": ";" }), "key ;", "key <1 key>"),
+            (
+                json!({ "hold": "k", "ms": 10 }),
+                "hold k 10ms",
+                "hold <1 key> 10ms",
+            ),
+            (json!({ "key": TYPED }), "key TYPED", "key <23 chars>"),
+            (json!({ "key": "ctrl+s" }), "key ctrl+s", "key ctrl+s"),
+            (json!({ "key": "alt+f4" }), "key alt+f4", "key alt+f4"),
+            (
+                json!({ "key": "shift+tab" }),
+                "key shift+tab",
+                "key shift+tab",
+            ),
+            (json!({ "key": "enter" }), "key enter", "key enter"),
+            (
+                json!({ "hold": "down", "ms": 10 }),
+                "hold down 10ms",
+                "hold down 10ms",
+            ),
+        ]
+    }
+
+    /// The fake desktop, with a wait echoed as the engines do it, which quote
+    /// what it waits for. The fake one gives the time only.
+    pub(crate) struct LikeAnEngine(pub(crate) FakeDesktop);
+
+    impl Desktop for LikeAnEngine {
+        fn status(&self) -> deskhawk_core::Status {
+            self.0.status()
+        }
+        fn windows(&self) -> Result<Vec<WindowInfo>> {
+            self.0.windows()
+        }
+        fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+            self.0.see(window, opts)
+        }
+        fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+            self.0.find(query, max)
+        }
+        fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
+            let mut results = self.0.act(steps, stop_on_error);
+            for r in &mut results {
+                let Step::WaitFor { until, timeout_ms } = &steps[r.index] else {
+                    continue;
+                };
+                let there = |present: &bool| if *present { "present" } else { "gone" };
+                let until = match until {
+                    WaitUntil::AnyChange => "change".to_string(),
+                    WaitUntil::Quiet { ms } => format!("quiet {ms}ms"),
+                    WaitUntil::Element { query, present } => format!(
+                        "element {} \"{}\" {}",
+                        query.role.as_deref().unwrap_or(""),
+                        query.text,
+                        there(present)
+                    ),
+                    WaitUntil::Text { contains, .. } => format!("text \"{contains}\""),
+                    WaitUntil::Window {
+                        title_contains,
+                        present,
+                    } => format!("window \"{title_contains}\" {}", there(present)),
+                };
+                r.step = format!("wait_for {until} {timeout_ms}ms");
+            }
+            results
+        }
+        fn changes_since(&self, since: u64) -> (Vec<Change>, u64) {
+            self.0.changes_since(since)
+        }
+        fn wait(&self, since: u64, until: &WaitUntil, timeout_ms: u64) -> Result<WaitResult> {
+            self.0.wait(since, until, timeout_ms)
+        }
+        fn look(&self, target: &LookTarget, max_px: u32) -> Result<Look> {
+            self.0.look(target, max_px)
+        }
+        fn stop(&self, reason: &str) {
+            self.0.stop(reason)
+        }
+    }
 
     /// Every file under this folder with what is in it.
     pub(crate) fn files_under(dir: &Path) -> Vec<(PathBuf, String)> {
@@ -444,6 +598,43 @@ pub(crate) mod tests {
         assert_eq!(of(1, "invoke e1 as told"), "invoke e1 as told");
         // A result for a step that was not in the call.
         assert_eq!(of(3, &echo), "set");
+    }
+
+    #[test]
+    fn the_log_has_the_length_of_what_is_waited_for_and_no_single_key() {
+        let table = waits_and_keys();
+        let steps = json!(table.iter().map(|(step, ..)| step).collect::<Vec<_>>());
+        let steps = crate::steps::steps(Some(&steps)).unwrap();
+        for (n, (_, echo, expected)) in table.iter().enumerate() {
+            let r = result(n, &echo.replace("TYPED", TYPED), Effect::Refused, None);
+            assert_eq!(logged(&steps, &r), *expected);
+        }
+        // Without a role, and with what the fake desktop or a limit echoes.
+        let steps = [
+            Step::WaitFor {
+                until: WaitUntil::Element {
+                    query: Query {
+                        text: "Save".into(),
+                        role: None,
+                        window: WindowSel::Focused,
+                    },
+                    present: false,
+                },
+                timeout_ms: 5,
+            },
+            Step::WaitFor {
+                until: WaitUntil::AnyChange,
+                timeout_ms: 5,
+            },
+        ];
+        let of = |n: usize| {
+            logged(
+                &steps,
+                &result(n, "wait_for (up to 5 ms)", Effect::Skipped, None),
+            )
+        };
+        assert_eq!(of(0), "wait_for element <4 chars> gone 5ms");
+        assert_eq!(of(1), "wait_for change 5ms");
     }
 
     #[test]

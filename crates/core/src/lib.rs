@@ -592,8 +592,8 @@ pub enum Effect {
 pub struct StepResult {
     pub index: usize,
     /// A short echo of the step for the reply: text typed into a password
-    /// field appears as its length only. Other text that was typed or set is
-    /// in it, so it is not for a log.
+    /// field appears as its length only. It is not for a log: it can quote
+    /// other text that was typed, set or waited for, and it names every key.
     pub step: String,
     pub effect: Effect,
     /// "pattern", "input", "clipboard", "shell", "wait" or "none".

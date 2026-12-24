@@ -3384,6 +3384,48 @@ hint: that control is gone; call see or find again for fresh refs"
         }
     }
 
+    /// The same for what a step waits for, and for the keys that can be part
+    /// of a text.
+    #[test]
+    fn waited_for_text_and_single_keys_are_in_the_reply_and_not_on_the_disk() {
+        use crate::audit::tests::{lines_without_the_text, waits_and_keys, LikeAnEngine, TYPED};
+        use crate::limit::LimitStore;
+        let table = waits_and_keys();
+        let steps: Vec<&Value> = table.iter().map(|(step, ..)| step).collect();
+        for with_limits in [true, false] {
+            let (_, _, dir) = limited_session(&format!("keys-{with_limits}"), None);
+            let desktop = Arc::new(LikeAnEngine(FakeDesktop::new()));
+            let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+            let log = Audit::at(dir.join("audit"));
+            let mut s = if with_limits {
+                let limited = Arc::new(Limited::new(desktop, store, false));
+                Session::new(limited.clone(), log, Instant::now()).with_limit(limited)
+            } else {
+                Session::new(desktop, log, Instant::now())
+            };
+            let args = json!({"steps": steps, "stop_on_error": false});
+            let r = crate::presence::acting_as("an app", || call(&mut s, "act", args));
+            let told = r.structured["steps"].as_array().unwrap();
+            let lines = lines_without_the_text(&dir);
+            assert_eq!((lines.len(), told.len()), (table.len(), table.len()));
+            for (n, (_, echo, logged)) in table.iter().enumerate() {
+                let shown = format!("{}. {} -> ", n + 1, echo.replace("TYPED", TYPED));
+                assert!(r.text().contains(&shown), "{shown}: {}", r.text());
+                let line = &lines[n];
+                assert_eq!(line["step"], *logged);
+                assert_eq!((&line["i"], &line["client"]), (&json!(n), &json!("an app")));
+                for key in ["effect", "route"] {
+                    assert_eq!(line[key], told[n][key], "{key} of {line}");
+                }
+                assert_eq!(
+                    line["error"],
+                    told[n].get("error").cloned().unwrap_or_default()
+                );
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn with_no_limit_every_reply_is_what_it_was() {
         let script = |s: &mut Session, desktop: &FakeDesktop| {

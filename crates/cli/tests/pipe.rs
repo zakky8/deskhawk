@@ -1791,22 +1791,24 @@ mod mcp_door {
         );
     }
 
+    /// Every file under this folder with what is in it.
+    fn files(dir: &std::path::Path, found: &mut Vec<(PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).expect("a folder") {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                let bytes = std::fs::read(&path).expect("a file of the test");
+                found.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+    }
+
     /// What a command and an MCP client typed and set is in their replies, and
     /// in no file that the host keeps.
     #[test]
     fn typed_and_set_text_of_both_doors_is_not_on_the_disk() {
         const TYPED: &str = "vexil 7Q4zK ornithopter";
-        fn files(dir: &std::path::Path, found: &mut Vec<(PathBuf, String)>) {
-            for entry in std::fs::read_dir(dir).expect("a folder") {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    files(&path, found);
-                } else {
-                    let bytes = std::fs::read(&path).expect("a file of the test");
-                    found.push((path, String::from_utf8_lossy(&bytes).into_owned()));
-                }
-            }
-        }
         let mut bed = Bed::new("typed-text");
         bed.start_host(&[]);
         let shown = [
@@ -1865,6 +1867,64 @@ mod mcp_door {
         let of = |client| echoes.map(|step| (client, step));
         assert_eq!(logged, [of("cli"), of("an-app")].concat());
         assert!(lines.iter().all(|l| l["error"].is_null()), "{lines:?}");
+    }
+
+    /// A text that is typed key by key cannot be read from the log, and what a
+    /// step waits for is a length there.
+    #[test]
+    fn single_keys_and_waited_for_text_of_both_doors_are_not_on_the_disk() {
+        const TYPED: &str = "vexil 7Q4zK ornithopter";
+        let mut bed = Bed::new("typed-keys");
+        bed.start_host(&[]);
+        let keys = ["7", "q", "4", "shift+z", "k", "space"];
+        let mut args = vec!["--fake", "act", "--keep-going"];
+        for key in keys {
+            args.extend(["key", key, "then"]);
+        }
+        args.extend(["hold", "x", "10", "then", "key", "ctrl+s", "then"]);
+        args.extend(["wait-for", "text", TYPED, "--timeout", "20"]);
+        let (_, out, err) = bed.run(&args);
+        let mut rpc = Rpc::start(bed.command(&["mcp"]));
+        rpc.request(
+            1,
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "an-app", "version": "0" } }),
+        );
+        let mut steps: Vec<Value> = keys.iter().map(|key| json!({ "key": key })).collect();
+        steps.push(json!({ "hold": "x", "ms": 10 }));
+        steps.push(json!({ "key": "ctrl+s" }));
+        steps.push(json!({ "wait_for": { "text": TYPED }, "timeout_ms": 20 }));
+        let steps = json!({ "steps": steps, "stop_on_error": false });
+        let (text, _) = call(&mut rpc, 2, "act", steps);
+        for (n, key) in keys.iter().enumerate() {
+            let shown = format!("{}. key {key} -> ", n + 1);
+            assert!(out.contains(&shown), "{shown}: {out}{err}");
+            assert!(text.contains(&shown), "{shown}: {text}");
+        }
+        assert_eq!(rpc.finish().0, 0);
+
+        let mut found = Vec::new();
+        files(&bed.dir, &mut found);
+        let mut logged = Vec::new();
+        for (path, text) in &found {
+            assert!(!text.contains("7Q4zK"), "{path:?}: {text}");
+            if path.parent() == Some(&bed.audit()) {
+                let lines = text.lines().map(json_of);
+                logged.extend(lines.filter(|l| l["step"].is_string()));
+            }
+        }
+        let logged: Vec<_> = logged
+            .iter()
+            .map(|l| (l["client"].as_str().unwrap(), l["step"].as_str().unwrap()))
+            .collect();
+        let mut echoes = vec!["key <1 key>"; keys.len()];
+        echoes.extend([
+            "hold <1 key> 10ms",
+            "key ctrl+s",
+            "wait_for text <23 chars> 20ms",
+        ]);
+        let of = |client| echoes.iter().map(move |step| (client, *step));
+        assert_eq!(logged, of("cli").chain(of("an-app")).collect::<Vec<_>>());
     }
 
     #[test]

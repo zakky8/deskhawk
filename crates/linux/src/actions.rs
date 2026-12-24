@@ -242,8 +242,9 @@ fn until_text(until: &WaitUntil) -> String {
     }
 }
 
-/// A short echo of a step that is safe to log. With `masked`, text that is
-/// typed or set appears as its length only.
+/// A short echo of a step for the reply. With `masked`, text that is typed or
+/// set appears as its length only. It is not for a log: it can quote what is
+/// typed, set or waited for, and it names every key.
 pub(crate) fn echo(step: &Step, masked: bool) -> String {
     match step {
         Step::Click {
