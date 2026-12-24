@@ -155,16 +155,22 @@ fn reads_as_the_strict_side(dir: &PathBuf, why: &str) {
     assert!(in_the_way(&dir.join(STOP_FILE)).is_some(), "{shown}");
 }
 
+/// The root of a drive that is not there.
+#[cfg(windows)]
+pub(crate) fn missing_drive() -> PathBuf {
+    let is_free = |root: &PathBuf| {
+        fs::metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    };
+    let mut roots = ('A'..='Z').rev().map(|c| PathBuf::from(format!(r"{c}:\")));
+    roots.find(is_free).expect("a drive letter that is free")
+}
+
 /// A folder that was never made has one above it. On a drive that is not there
 /// not even the root is, so it is not known that there is no stop.
 #[cfg(windows)]
 #[test]
 fn a_folder_on_a_drive_that_is_not_there_is_a_stop_and_allows_nothing() {
-    let is_free = |root: &PathBuf| {
-        fs::metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-    };
-    let mut roots = ('A'..='Z').rev().map(|c| PathBuf::from(format!(r"{c}:\")));
-    let root = roots.find(is_free).expect("a drive letter that is free");
+    let root = missing_drive();
     for dir in [root.join("state"), root.join("one").join("two"), root] {
         reads_as_the_strict_side(&dir, "its drive or network share is missing");
     }

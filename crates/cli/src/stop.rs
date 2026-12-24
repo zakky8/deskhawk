@@ -1081,6 +1081,68 @@ mod tests {
 
     /// Later failures are often the same one again. The first is the one of
     /// the command's own place when that failed.
+    /// Whatever stands in the place of the record, the command does not wait,
+    /// writes through no link, and says that the stop is on record. The next
+    /// host reads one there.
+    #[test]
+    fn a_stop_is_on_record_when_no_file_is_in_the_records_place() {
+        use crate::record::tests::link_file;
+        type Put = fn(&Path, &Path) -> bool;
+        let puts: &[(&str, Put)] = &[
+            ("a folder", |place, _| std::fs::create_dir(place).is_ok()),
+            ("a link to nothing", |place, dir| {
+                link_file(place, &dir.join("nothing"))
+            }),
+            ("a link to a file", |place, dir| {
+                link_file(place, &dir.join("mine"))
+            }),
+            #[cfg(unix)]
+            ("a named pipe", |place, _| {
+                crate::record::tests::named_pipe(place);
+                true
+            }),
+        ];
+        for (n, (what, put)) in puts.iter().enumerate() {
+            let (_, dir) = asked(&format!("no-file-{n}"), false);
+            std::fs::write(dir.join("mine"), "my own").unwrap();
+            let state = dir.join("state");
+            std::fs::create_dir(&state).unwrap();
+            if put(&state.join(state::STOP_FILE), &dir) {
+                let to = state.clone();
+                let recorded = Aside::begin(move || record_stop(Some(&to), "the test"));
+                let recorded = recorded.result(Instant::now() + STOP_WAIT);
+                assert!(matches!(recorded, Ok(Ok(()))), "{what}");
+                assert!(state::read_stop(&state).is_some(), "{what}");
+                let mine = std::fs::read_to_string(dir.join("mine")).unwrap();
+                assert_eq!(mine, "my own", "{what}");
+                assert!(!dir.join("nothing").exists(), "{what}");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Where no record can be written the command says so and names the
+    /// folder. A host that starts there is stopped all the same.
+    #[test]
+    fn a_stop_is_not_on_record_where_no_folder_can_be() {
+        let (_, dir) = asked("no-folder", false);
+        let file = dir.join("file");
+        std::fs::write(&file, "not a folder").unwrap();
+        let places = [
+            file.clone(),
+            file.join("state"),
+            #[cfg(windows)]
+            crate::record::tests::missing_drive().join("state"),
+        ];
+        for place in places {
+            let why = record_stop(Some(&place), "the test").unwrap_err();
+            let shown = place.display().to_string();
+            assert!(why.contains(&shown), "{shown}: {why}");
+            assert!(state::read_stop(&place).is_some(), "{shown}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_stop_ends_with_its_first_failure() {
         let mut heard = Heard::default();
