@@ -16,9 +16,12 @@
 // `json!` literals.
 #![recursion_limit = "256"]
 
+mod add;
 #[cfg(any(windows, unix))]
 mod apps;
+mod assistant;
 mod audit;
+mod background;
 #[cfg(any(windows, unix))]
 mod bench;
 #[cfg(any(windows, unix))]
@@ -41,6 +44,7 @@ mod pipe;
 #[path = "pipe_unix.rs"]
 mod pipe;
 mod presence;
+mod private;
 mod question;
 pub mod remote;
 mod server;
@@ -48,6 +52,7 @@ mod shorthand;
 mod skill;
 mod state;
 mod steps;
+mod strict;
 mod tools;
 #[cfg(test)]
 mod window_tests;
@@ -147,7 +152,7 @@ Usage:
       Start the live pilot, a separate program (deskhawk-pilot) installed next
       to this one. Every option goes to it unchanged and its exit code is
       returned; see deskhawk pilot --help.
-  deskhawk --version
+{READY}  deskhawk --version
   deskhawk --help
 
 SEL is \"focused\" (the default), a window id such as 0x2a0f1c, or part of a
@@ -178,6 +183,30 @@ Environment:
   DESKHAWK_PACE          Default for serve --pace (otherwise fast). Read then too.
   DESKHAWK_DEBUG         Set it to get method names and timings on stderr.
 ";
+
+/// The commands that a later version finishes: whether each is ready, and its
+/// lines of the help.
+const COMING: [(bool, &str); 3] = [
+    (assistant::READY, assistant::HELP),
+    (add::READY, add::HELP),
+    (background::READY, background::HELP),
+];
+
+/// The help lines of those that are ready.
+fn ready_help(commands: &[(bool, &str)]) -> String {
+    commands
+        .iter()
+        .filter(|(ready, _)| *ready)
+        .map(|(_, lines)| *lines)
+        .collect()
+}
+
+/// What a command says that is not ready yet, and its exit code.
+#[cfg(any(windows, unix))]
+pub(crate) fn not_in_this_version(command: &str) -> i32 {
+    let _ = writeln!(std::io::stderr().lock(), "{command} is not in this version");
+    2
+}
 
 /// What the help adds in a build that has the MCP door.
 #[cfg(feature = "mcp")]
@@ -728,31 +757,27 @@ fn skill_install(
     Ok(())
 }
 
-pub(crate) fn help() -> Result<i32, Fail> {
-    print(&format!(
+/// The whole help, with the lines of these coming commands that are ready.
+fn help_text(coming: &[(bool, &str)]) -> String {
+    format!(
         "deskhawk {}: {}{HELP_MCP}",
         env!("CARGO_PKG_VERSION"),
-        HELP.replace("{STATE_DIR}", STATE_DIR_SHOWN)
-    ));
+        HELP.replace("{READY}", &ready_help(coming))
+            .replace("{STATE_DIR}", STATE_DIR_SHOWN)
+    )
+}
+
+pub(crate) fn help() -> Result<i32, Fail> {
+    print(&help_text(&COMING));
     Ok(0)
 }
 
-fn run(args: Vec<OsString>) -> Result<i32, Fail> {
-    let mut words = Vec::with_capacity(args.len());
-    for arg in args {
-        words.push(
-            arg.into_string()
-                .map_err(|_| usage("an argument is not valid Unicode text"))?,
-        );
-    }
-    // Options before the command.
+/// The shared options that stand before the command, and the place of the
+/// first word that is none of them.
+fn options_before(words: &[String]) -> Result<(Common, usize), Fail> {
     let mut common = Common::default();
     let mut at = 0;
     while let Some(word) = words.get(at) {
-        if word == "--version" || word == "-V" {
-            print(&format!("deskhawk {}\n", env!("CARGO_PKG_VERSION")));
-            return Ok(0);
-        }
         if word == "--client" {
             let value = words
                 .get(at + 1)
@@ -776,6 +801,22 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         } else {
             break;
         }
+    }
+    Ok((common, at))
+}
+
+fn run(args: Vec<OsString>) -> Result<i32, Fail> {
+    let mut words = Vec::with_capacity(args.len());
+    for arg in args {
+        words.push(
+            arg.into_string()
+                .map_err(|_| usage("an argument is not valid Unicode text"))?,
+        );
+    }
+    let (mut common, at) = options_before(&words)?;
+    if matches!(words.get(at).map(String::as_str), Some("--version" | "-V")) {
+        print(&format!("deskhawk {}\n", env!("CARGO_PKG_VERSION")));
+        return Ok(0);
     }
     if common.help {
         return help();
@@ -817,7 +858,7 @@ fn run(args: Vec<OsString>) -> Result<i32, Fail> {
         "skill" => skill_command(rest, &mut common),
         "see" | "windows" | "find" | "act" | "wait" | "look" | "status" | "stop" | "resume"
         | "limit" | "confirm" | "serve" | "bench" | "pilot" | "apps" | "clipboard" | "displays"
-        | "demo" => hosted(&command, rest, common),
+        | "demo" | "assistant" | "add" | "background" => hosted(&command, rest, common),
         other => Err(usage(format!(
             "unknown command: {}",
             format::plain(other, 40)
@@ -1042,6 +1083,65 @@ mod tests {
             run(vec!["--fake".into(), "mcp".into(), "extra".into()]),
             Err(Fail::Usage(_))
         ));
+    }
+
+    /// `--fake` holds before and after the word: without it the assistant
+    /// would start for the real desktop.
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn the_fake_desktop_reaches_the_assistant_from_both_places() {
+        let handed_on = |args: &[&str]| {
+            let all = words(args);
+            let (common, at) = options_before(&all).unwrap();
+            assert_eq!(all[at], "assistant");
+            assistant::words(&all[at + 1..], &common)
+        };
+        assert_eq!(
+            handed_on(&["assistant", "--fake", "a task"]),
+            ["assistant", "--fake", "a task"]
+        );
+        assert_eq!(
+            handed_on(&["--fake", "assistant", "a task"]),
+            ["assistant", "--fake", "a task"]
+        );
+        assert_eq!(
+            handed_on(&["--client", "x", "--fake", "assistant", "--", "a task"]),
+            ["assistant", "--fake", "--", "a task"]
+        );
+        assert_eq!(handed_on(&["assistant", "a task"]), ["assistant", "a task"]);
+    }
+
+    /// The three words are known, and the help names each one only when it is
+    /// ready.
+    #[test]
+    fn a_command_that_is_not_ready_ends_with_2_and_is_not_in_the_help() {
+        assert!(!help_text(&COMING).contains("{READY}"));
+        for (word, ready) in [
+            ("assistant", assistant::READY),
+            ("add", add::READY),
+            ("background", background::READY),
+        ] {
+            let line = format!("\n  deskhawk {word}");
+            assert_eq!(help_text(&COMING).contains(&line), ready, "{word}");
+            let all = COMING.map(|(_, lines)| (true, lines));
+            assert!(help_text(&all).contains(&line), "{word}");
+            if ready {
+                // It would really run here.
+                continue;
+            }
+            for rest in [&[][..], &["--help"], &["x", "--y"]] {
+                let mut os = vec![OsString::from(word)];
+                os.extend(rest.iter().map(OsString::from));
+                assert!(matches!(run(os), Ok(2)), "{word} {rest:?}");
+            }
+        }
+        let one = [(false, assistant::HELP), (true, add::HELP)];
+        let text = help_text(&one);
+        assert!(text.contains(&format!(
+            "pilot --help.\n{}  deskhawk --version\n",
+            add::HELP
+        )));
+        assert!(!text.contains(assistant::HELP));
     }
 
     /// The program people get says nothing of MCP; the build with that door

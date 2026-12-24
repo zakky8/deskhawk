@@ -19,7 +19,10 @@ use crate::client::{self, Door};
 use crate::presence::{self, Settings};
 use crate::question::{Answer, NotAsked, Pace};
 use crate::shorthand::{self, Outer};
-use crate::{bench, demo, help, host, parse, pipe, print, state, steps, usage, Common, Fail};
+use crate::{
+    add, assistant, background, bench, demo, help, host, parse, pipe, print, state, steps, usage,
+    Common, Fail,
+};
 
 /// The steps file of `act --json FILE` may be this large.
 const MAX_STEPS_FILE: usize = 1024 * 1024;
@@ -46,6 +49,9 @@ pub fn run(command: &str, rest: &[String], common: Common) -> Result<i32, Fail> 
         "bench" => bench_command(rest, common),
         // Every word after `pilot` belongs to the pilot, `--help` included.
         "pilot" => pilot(rest),
+        "assistant" => assistant::command(rest, &common),
+        "add" => add::command(rest),
+        "background" => background::command(rest),
         // Only reached without `--fake`: a proxy to the host.
         #[cfg(feature = "mcp")]
         "mcp" => client::proxy(common.fake),
@@ -882,13 +888,13 @@ fn bench_command(rest: &[String], mut common: Common) -> Result<i32, Fail> {
 }
 
 /// The pilot program, in the folder of the program at `this`.
-fn pilot_program(this: &Path) -> PathBuf {
+pub(crate) fn pilot_program(this: &Path) -> PathBuf {
     this.with_file_name(format!("deskhawk-pilot{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// Run `program` with `args` on this terminal and return its exit code.
 /// A missing program is one line and code 2.
-fn run_pilot(program: &Path, args: &[String]) -> i32 {
+pub(crate) fn run_pilot(program: &Path, args: &[String]) -> i32 {
     if !program.is_file() {
         crate::warn(
             "the pilot is a separate program, deskhawk-pilot, and it is not installed next to this one",
