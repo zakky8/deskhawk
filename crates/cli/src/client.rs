@@ -149,6 +149,7 @@ fn detach(command: &mut Command) {
 }
 
 /// Connect to the host; when none is running, start one and wait for it.
+#[cfg(feature = "mcp")]
 pub fn connect_or_start(fake: bool) -> Result<Stream, Fail> {
     reach(fake).map(|(stream, _)| stream)
 }
