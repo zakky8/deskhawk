@@ -1,11 +1,28 @@
 ---
 title: Install on Windows, macOS and Linux
-description: Install DeskHawk with PowerShell, Scoop, cargo or a release archive, check the download, and connect Claude Code or another agent.
+description: Every way to install DeskHawk, with its command and whether it works today. Check the download, and connect Claude Code or another agent.
 ---
 
 # Install
 
-There are six ways to install DeskHawk. On Windows, use the install script unless you have a reason not to. Each section says what is checked and what is not.
+On Windows, use the install script unless you have a reason not to. The table lists every way and whether it works. The sections below say what is checked and what is not.
+
+| Way | System | Command | State on 2026-12-24 |
+|---|---|---|---|
+| [Install script](#with-the-install-script) | Windows | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))` | Works today |
+| [Install script](#with-the-install-script) | macOS, Linux | <code>curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh &#124; sh</code> | Works today |
+| [Release archive](#windows-from-a-release) | Windows | `curl.exe -fLO https://github.com/zakky8/deskhawk/releases/download/v0.2.0/deskhawk-0.2.0-windows-x64.zip` | Works today |
+| [Release archive](#macos-and-linux-from-a-release) | macOS, Apple silicon | `curl -fLO https://github.com/zakky8/deskhawk/releases/download/v0.2.0/deskhawk-0.2.0-macos-arm64.tar.gz` | Works today |
+| [Release archive](#macos-and-linux-from-a-release) | macOS, Intel | `curl -fLO https://github.com/zakky8/deskhawk/releases/download/v0.2.0/deskhawk-0.2.0-macos-x64.tar.gz` | Works today |
+| [Release archive](#macos-and-linux-from-a-release) | Linux | `curl -fLO https://github.com/zakky8/deskhawk/releases/download/v0.2.0/deskhawk-0.2.0-linux-x64.tar.gz` | Works today |
+| [Scoop](#windows-with-scoop) | Windows | `scoop bucket add deskhawk https://github.com/zakky8/deskhawk`, then `scoop install deskhawk` | Works today |
+| [cargo, from GitHub](#any-system-with-cargo) | Any | `cargo install --git https://github.com/zakky8/deskhawk --locked --tag v0.2.0 deskhawk` | Works today |
+| [cargo, from a copy of the source](#any-system-from-source) | Any | `cargo install --path crates/cli --locked` | Works today |
+| [cargo, from crates.io](#any-system-with-cargo) | Any | `cargo install deskhawk --locked` | Works after the owner publishes it |
+| [winget](#windows-with-winget) | Windows | `winget install zakky8.DeskHawk` | Works after the owner publishes it |
+| [MCP registry](#from-the-mcp-registry) | Apps that read the registry | No command: choose `io.github.zakky8/deskhawk` in the app | Works after the owner publishes it |
+
+Version 0.2.0 is released, so no way here waits for a release.
 
 ## With the install script
 
@@ -51,6 +68,16 @@ scoop install deskhawk
 
 The Scoop manifest installs the same release archive and checks its SHA-256. CI installs the published release with Scoop on a GitHub-hosted Windows runner and runs the installed program ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)).
 
+## Windows, with winget
+
+**Not yet.** DeskHawk is not in winget. When it is, this installs the same zip as above, with `deskhawk` and `deskhawk-pilot`:
+
+```
+winget install zakky8.DeskHawk
+```
+
+The files that describe the package are ready in [packaging/winget](https://github.com/zakky8/deskhawk/tree/main/packaging/winget). They were checked against Microsoft's schema, and nobody has installed DeskHawk with them yet.
+
 ## macOS and Linux, from a release
 
 The [latest release](https://github.com/zakky8/deskhawk/releases/latest) has `deskhawk-<version>-macos-arm64.tar.gz`, `deskhawk-<version>-macos-x64.tar.gz` and `deskhawk-<version>-linux-x64.tar.gz`. Check the download against `SHA256SUMS.txt` with `shasum -a 256` or `sha256sum`, unpack it, and put the folder on your `PATH`.
@@ -59,7 +86,13 @@ These programs are built in CI. The same source has run against a real calculato
 
 ## Any system, with cargo
 
-You need Rust 1.95 or newer. On Windows you also need the MSVC build tools.
+You need Rust 1.95 or newer; [rustup](https://rustup.rs) installs it. On Windows you also need the MSVC build tools. On macOS you need Apple's command line tools (`xcode-select --install`). On Linux you need a C compiler, because Rust links with it. On Ubuntu and Debian:
+
+```
+sudo apt install gcc libc6-dev
+```
+
+Nothing else is needed to build `deskhawk` on Linux. To use it there, the desktop needs AT-SPI ([requirements](platforms.md#linux)).
 
 ```
 cargo install --git https://github.com/zakky8/deskhawk --locked --tag v0.2.0 deskhawk
@@ -67,15 +100,29 @@ cargo install --git https://github.com/zakky8/deskhawk --locked --tag v0.2.0 des
 
 Without `--tag v0.2.0` you get the newest source.
 
+On a bare Ubuntu 24.04 with only Rust and the two packages above, a build of 0.2.0 with cargo took 78 seconds on four processor cores, downloads included. The program is 5.6 MB.
+
+From crates.io it is shorter, but **not yet:** DeskHawk is not published there.
+
+```
+cargo install deskhawk --locked
+```
+
+cargo installs `deskhawk` only. The voice pilot, `deskhawk-pilot`, is a program of its own; the release archives hold both.
+
 ## Any system, from source
 
 ```
 git clone https://github.com/zakky8/deskhawk
 cd deskhawk
-cargo build --release -p deskhawk
+cargo install --path crates/cli --locked
 ```
 
-The program is `target/release/deskhawk`. Put it on your `PATH`.
+This needs the same as [with cargo](#any-system-with-cargo) and puts `deskhawk` into cargo's own folder, `~/.cargo/bin`. To build without installing, run `cargo build --release -p deskhawk`. The program is then `target/release/deskhawk`; put it on your `PATH`.
+
+## From the MCP registry
+
+**Not yet.** The [MCP registry](https://registry.modelcontextprotocol.io) is a list that apps can read to find MCP servers. It holds no programs. The entry for DeskHawk will be `io.github.zakky8/deskhawk` and will point to the package on crates.io, so you will need Rust for it. Until then, install DeskHawk in another way and [connect your app by hand](mcp.md).
 
 ## Connect an agent
 
@@ -105,7 +152,7 @@ For any other agent, print the skill with `deskhawk skill` and put the text wher
 
 1. If you used `--prefer`, take the line out: `deskhawk skill --install claude --no-prefer` (or `codex`).
 2. End the engine host: `deskhawk serve --shutdown`.
-3. Delete the programs. With the install script on Windows that is the folder `%LOCALAPPDATA%\Programs\DeskHawk`; take it out of your user `PATH` too. On macOS and Linux it is `~/.local/bin/deskhawk` and `~/.local/bin/deskhawk-pilot`. With Scoop: `scoop uninstall deskhawk`. With cargo: `cargo uninstall deskhawk`.
+3. Delete the programs. With the install script on Windows that is the folder `%LOCALAPPDATA%\Programs\DeskHawk`; take it out of your user `PATH` too. On macOS and Linux it is `~/.local/bin/deskhawk` and `~/.local/bin/deskhawk-pilot`. With Scoop: `scoop uninstall deskhawk`. With cargo: `cargo uninstall deskhawk`. With winget: `winget uninstall zakky8.DeskHawk`.
 4. Delete the skill folder: `~/.claude/skills/deskhawk` for Claude Code, `~/.agents/skills/deskhawk` for Codex.
 5. Delete the records (audit log, a stop, an app limit). Where they are: [Privacy](privacy.md#what-it-keeps-on-your-pc).
 
