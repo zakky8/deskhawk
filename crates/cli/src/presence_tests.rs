@@ -256,6 +256,7 @@ fn result(step: &str, effect: Effect, detail: &str) -> StepResult {
         error: None,
         changes: Vec::new(),
         ms: 1.0,
+        window: None,
     }
 }
 

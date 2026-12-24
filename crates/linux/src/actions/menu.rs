@@ -435,6 +435,7 @@ impl Engine {
         menu::check_path(path).map_err(failed)?;
         let info = self.resolve(window).map_err(failed)?;
         let turn = self.clear_for_window()?;
+        result.window = Some(info.id);
         let id = info.id;
         let seq0 = self.timeline.seq();
         self.front_once(id, &|| {

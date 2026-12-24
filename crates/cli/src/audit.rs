@@ -5,7 +5,9 @@
 //! from what the caller sent, never from the echo in the reply: of a text that
 //! was typed, set or waited for only the length is written, and a key that may
 //! be part of a text is not named, see [`step_line`]. Nothing from the
-//! screen is written: no reasons, no changes, no titles. Every change of the
+//! screen is written: no reasons, no changes, no titles. A `focus`, window or
+//! `menu` step also has the id of the window it went on with, because its words
+//! can fit several. Every change of the
 //! app limit, and every question about one with its answer, is a line too,
 //! and so is every start of an engine host, and every question about reading
 //! the clipboard, without the text. A question before a risky press is a line
@@ -22,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use deskhawk_core::{Step, StepResult, WaitUntil, WindowSel};
 use serde_json::{json, Value};
 
-use crate::format::{code_word, effect_word, plain};
+use crate::format::{code_word, effect_word, hex_id, plain};
 use crate::private;
 
 /// Environment variable that names the folder, or `off`.
@@ -81,7 +83,7 @@ impl Audit {
         let stamp = Utc::from(now);
         let mut text = String::new();
         for r in results {
-            text.push_str(&line(&stamp, client, &logged(steps, r), r));
+            text.push_str(&line(&stamp, client, steps, r));
             text.push('\n');
         }
         self.append(&stamp, &text);
@@ -252,23 +254,34 @@ fn condition(until: &WaitUntil) -> String {
     }
 }
 
-fn line(stamp: &Utc, client: &str, step: &str, r: &StepResult) -> String {
+/// Is this a step for a whole window, which it names in words or by its id?
+fn for_a_window(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Focus { .. } | Step::Arrange { .. } | Step::Menu { .. }
+    )
+}
+
+fn line(stamp: &Utc, client: &str, steps: &[Step], r: &StepResult) -> String {
     let ms = if r.ms.is_finite() {
         (r.ms * 10.0).round() / 10.0
     } else {
         0.0
     };
-    json!({
+    let mut line = json!({
         "t": stamp.iso(),
         "client": client_json(client),
         "i": r.index,
-        "step": step,
+        "step": logged(steps, r),
         "effect": effect_word(r.effect),
         "route": r.route,
         "error": r.error.map(code_word),
         "ms": ms,
-    })
-    .to_string()
+    });
+    if steps.get(r.index).is_some_and(for_a_window) {
+        line["window"] = json!(r.window.map(hex_id));
+    }
+    line.to_string()
 }
 
 /// A UTC date and time, worked out by hand from the system clock.
@@ -546,6 +559,7 @@ pub(crate) mod tests {
             error,
             changes: vec![],
             ms: 34.26,
+            window: None,
         }
     }
 

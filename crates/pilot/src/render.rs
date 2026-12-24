@@ -558,6 +558,7 @@ mod tests {
                 },
             )],
             ms: 3.0,
+            window: None,
         }]);
         assert_eq!(
             text,

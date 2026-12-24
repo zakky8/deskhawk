@@ -573,6 +573,7 @@ impl Engine {
             path: path.to_vec(),
         };
         let (info, turn) = self.window_for_turn(&step, window, what).map_err(failed)?;
+        result.window = Some(info.id);
         let id = info.id;
         // A program that hangs would bring its window back when it wakes up,
         // which can be long after this step and after a stop. One whose
@@ -801,12 +802,14 @@ mod tests {
                 error: None,
                 changes: Vec::new(),
                 ms: 0.0,
+                window: None,
             };
             let path = ["Save".to_string()];
             engine.menu_step(Instant::now(), &window, &path, &Only(0), result)
         };
         let r = step();
         assert_eq!(r.error, Some(ErrorCode::OutOfScope), "{}", r.detail);
+        assert_eq!(r.window, Some(winlist::id_of(made.0)), "for the log");
         let r = std::thread::scope(|s| s.spawn(step).join()).expect("a result");
         assert_eq!(r.error, Some(ErrorCode::Timeout), "{}", r.detail);
         assert!(r.detail.contains("does not answer"), "{}", r.detail);

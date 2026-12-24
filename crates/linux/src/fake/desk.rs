@@ -647,6 +647,23 @@ fn refused(r: &StepResult, code: ErrorCode) {
     assert_eq!((r.effect, r.error), (Effect::Refused, Some(code)), "{r:?}");
 }
 
+/// For the log, because the words of a step can fit several windows.
+#[test]
+fn the_result_of_a_window_step_has_the_window_it_went_on_with() {
+    let focus = |window| Step::Focus { window };
+    let mut steps = every_step();
+    steps.push(focus(WindowSel::Focused));
+    for step in steps {
+        let fake = placed_editor();
+        let d = fake.desktop();
+        let r = one(&d, step);
+        assert_eq!(r.window, Some(1), "{r:?}");
+        let nowhere = WindowSel::Title("no window has this title".into());
+        assert_eq!(one(&d, focus(nowhere)).window, None);
+        assert_eq!(one(&d, Step::Wait { ms: 0 }).window, None);
+    }
+}
+
 #[test]
 fn the_monitors_are_numbered_from_the_main_one() {
     let fake = editor();

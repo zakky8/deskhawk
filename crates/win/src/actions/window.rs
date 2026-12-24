@@ -207,6 +207,7 @@ impl Engine {
             to: *to,
         };
         let (info, turn) = self.window_for_turn(&step, window, what).map_err(failed)?;
+        result.window = Some(info.id);
         let seq0 = self.timeline.seq();
         let placed = Placed {
             engine: self,

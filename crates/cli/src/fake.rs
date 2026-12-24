@@ -141,6 +141,8 @@ struct Outcome {
     route: &'static str,
     detail: String,
     error: Option<ErrorCode>,
+    /// See [`StepResult::window`].
+    window: Option<u64>,
 }
 
 impl Outcome {
@@ -150,6 +152,7 @@ impl Outcome {
             route,
             detail: String::new(),
             error: None,
+            window: None,
         }
     }
     fn refused(code: ErrorCode, detail: impl Into<String>) -> Self {
@@ -158,6 +161,7 @@ impl Outcome {
             route: "none",
             detail: detail.into(),
             error: Some(code),
+            window: None,
         }
     }
     fn failed(code: ErrorCode, detail: impl Into<String>) -> Self {
@@ -166,6 +170,7 @@ impl Outcome {
             route: "none",
             detail: detail.into(),
             error: Some(code),
+            window: None,
         }
     }
 }
@@ -1333,13 +1338,19 @@ impl FakeDesktop {
         let echo = g.echo(named);
         #[cfg(test)]
         self.did(&echo);
-        let outcome = match step {
+        let mut outcome = match step {
             Step::Drag { .. } | Step::Hold { .. } => {
                 drop(g);
                 self.long_step(step, bounds)
             }
             _ => g.step(self.started, step),
         };
+        if let Step::Focus {
+            window: WindowSel::Id(id),
+        } = step
+        {
+            outcome.window = exact.as_ref().map(|_| *id);
+        }
         self.changed.notify_all();
         (outcome, echo)
     }
@@ -1365,11 +1376,12 @@ impl FakeDesktop {
             return (refused(e), echo);
         }
         let window = exact.as_ref().unwrap_or(window);
-        let outcome = match step {
+        let mut outcome = match step {
             Step::Arrange { to, .. } => self.arrange_window(window, to, bounds),
             Step::Menu { path, .. } => self.choose_menu(window, path, bounds),
             _ => Outcome::refused(ErrorCode::Invalid, "not a step for a window"),
         };
+        outcome.window = picked;
         self.changed.notify_all();
         (outcome, echo)
     }
@@ -1839,6 +1851,7 @@ impl Desktop for FakeDesktop {
                     route: "none",
                     detail: String::new(),
                     error: None,
+                    window: None,
                 }
             } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
                 Outcome::refused(e.code, e.message)
@@ -1871,6 +1884,7 @@ impl Desktop for FakeDesktop {
                                     (*timeout_ms).min(MAX_WAIT_MS),
                                 ),
                                 error: Some(ErrorCode::Timeout),
+                                window: None,
                             },
                             Err(e) => refused(e),
                         }
@@ -1894,6 +1908,7 @@ impl Desktop for FakeDesktop {
                 error: outcome.error,
                 changes: self.lock().since(before),
                 ms: begun.elapsed().as_secs_f64() * 1000.0,
+                window: outcome.window,
             };
             if result.effect != Effect::Skipped {
                 self.watcher.ends(&result);
@@ -1918,6 +1933,7 @@ impl Desktop for FakeDesktop {
             error: outcome.error,
             changes: self.lock().since(before),
             ms: begun.elapsed().as_secs_f64() * 1000.0,
+            window: outcome.window,
         };
         self.watcher.ends(&result);
         Ok(result)
@@ -2121,6 +2137,7 @@ impl Desktop for FakeDesktop {
             error: outcome.error,
             changes: g.since(before),
             ms: begun.elapsed().as_secs_f64() * 1000.0,
+            window: outcome.window,
         };
         drop(g);
         self.changed.notify_all();

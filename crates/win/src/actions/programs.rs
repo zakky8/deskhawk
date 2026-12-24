@@ -21,6 +21,7 @@ impl Engine {
             error: None,
             changes: Vec::new(),
             ms: 0.0,
+            window: None,
         };
         let outcome = self.start_program(program, bounds, deskhawk_input::open_program);
         let mut result = self.finish(result, outcome);

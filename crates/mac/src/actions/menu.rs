@@ -380,6 +380,7 @@ impl Engine {
         menu::check_path(path).map_err(failed)?;
         let info = self.resolve(window).map_err(failed)?;
         let turn = self.clear_for_input()?;
+        result.window = Some(info.id);
         let seq0 = self.timeline.seq();
         let (info, handle) = self.live_window(info.id).map_err(failed)?;
         let (id, pid) = (info.id, info.pid);

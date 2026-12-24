@@ -151,6 +151,7 @@ impl Engine {
         // A window that moves or goes away interrupts a person as much as
         // one that comes to the front.
         let turn = self.clear_for_window()?;
+        result.window = Some(info.id);
         let seq0 = self.timeline.seq();
         let placed = Placed {
             engine: self,

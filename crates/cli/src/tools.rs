@@ -3245,6 +3245,7 @@ hint: that control is gone; call see or find again for fresh refs"
             error: None,
             changes: vec![],
             ms: 1.0,
+            window: None,
         };
         let all = filter("all", &[], &[]);
         assert_eq!(step_json(&r, &all)["detail"], said);
@@ -3316,6 +3317,75 @@ hint: that control is gone; call see or find again for fresh refs"
         ] {
             assert!(!r.text().contains(hidden), "{hidden}: {}", r.text());
             assert!(!json.contains(hidden), "{hidden}: {json}");
+        }
+    }
+
+    /// The words of a step can fit several windows, here both of them. The log
+    /// has the id of the one that was used, with and without a limit, next to
+    /// the words, and no reply has a field for it.
+    #[test]
+    fn the_log_has_the_id_of_the_window_that_a_step_went_on_with() {
+        use crate::audit::tests::files_under;
+        use crate::limit::LimitStore;
+        let steps = json!([
+            {"focus": "Fake"},
+            {"maximize": "Fake"},
+            {"restore": "focused"},
+            {"menu": "Fake", "path": ["No such menu"]},
+            {"focus": "no window has this title"},
+            {"invoke": "e1"},
+        ]);
+        for (limit, asks) in [(None, false), (None, true), (Some("fakenotes"), false)] {
+            let apps = limit.as_ref().map(std::slice::from_ref);
+            let (_, desktop, dir) =
+                limited_session(&format!("window-{}-{asks}", limit.unwrap_or("free")), apps);
+            if asks {
+                crate::confirm::record(&dir, true, std::time::SystemTime::now()).unwrap();
+            }
+            let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+            let open = desktop.windows().unwrap();
+            let picked =
+                |app: &str| crate::format::hex_id(open.iter().find(|w| w.app == app).unwrap().id);
+            let used = picked(limit.unwrap_or("fakeedit"));
+            let limited = Arc::new(Limited::new(desktop, store, false));
+            let mut s = Session::new(
+                limited.clone(),
+                Audit::at(dir.join("audit")),
+                Instant::now(),
+            )
+            .with_limit(limited);
+            let r = call(
+                &mut s,
+                "act",
+                json!({"steps": steps, "stop_on_error": false}),
+            );
+            for step in r.structured["steps"].as_array().unwrap() {
+                assert!(step.get("window").is_none(), "{step}");
+            }
+            let files = files_under(&dir.join("audit"));
+            let lines: Vec<Value> = files
+                .iter()
+                .flat_map(|(_, text)| text.lines())
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let told: Vec<_> = lines
+                .iter()
+                .map(|l| (l["step"].as_str().unwrap(), l.get("window")))
+                .collect();
+            let used = json!(used);
+            assert_eq!(
+                told,
+                [
+                    ("focus \"Fake\"", Some(&used)),
+                    ("maximize \"Fake\"", Some(&used)),
+                    ("restore focused", Some(&used)),
+                    ("menu \"Fake\" \"No such menu\"", Some(&used)),
+                    ("focus \"no window has this title\"", Some(&Value::Null)),
+                    ("invoke e1", None),
+                ],
+                "{limit:?} {asks}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

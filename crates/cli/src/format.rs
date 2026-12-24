@@ -1367,6 +1367,7 @@ changes since #2:
             error: None,
             changes: vec![],
             ms: 34.4,
+            window: None,
         };
         assert_eq!(step_line(1, &r), "1. click e32 -> confirmed (input, 34 ms)");
         r.effect = Effect::Failed;
@@ -1404,6 +1405,7 @@ changes since #2:
                     error: None,
                     changes: vec![],
                     ms: 1.0,
+                    window: None,
                 },
             )
         };
@@ -1472,6 +1474,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             error: Some(ErrorCode::Timeout),
             changes: vec![],
             ms: 20.0,
+            window: None,
         };
         assert_eq!(step_hint(&r), None);
         r.error = Some(ErrorCode::Stopped);
@@ -1495,6 +1498,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             error: Some(ErrorCode::NotFound),
             changes: vec![],
             ms: 20.0,
+            window: None,
         };
         assert!(step_hint(&r).unwrap().contains("deskhawk apps"));
         r.step = "focus \"Open me\"".into();
@@ -1516,6 +1520,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
                 error: Some(error),
                 changes: vec![],
                 ms: 1.0,
+                window: None,
             })
         };
         for step in [

@@ -606,6 +606,12 @@ pub struct StepResult {
     /// Timeline entries produced while the step ran and settled.
     pub changes: Vec<Change>,
     pub ms: f64,
+    /// The window that a `focus`, window or `menu` step went on with, by its
+    /// id, once the step had its turn: its words can fit several. `None` for a
+    /// step that ended before that and for every other kind. It is for the
+    /// log of the engine host only and in no reply, so it is not serialized.
+    #[serde(skip)]
+    pub window: Option<u64>,
 }
 
 // ------------------------------------------------------------------ pixels

@@ -476,6 +476,7 @@ impl FakeDesktop {
                 route: "pattern",
                 detail: why.detail,
                 error: Some(why.code),
+                window: None,
             },
         }
     }

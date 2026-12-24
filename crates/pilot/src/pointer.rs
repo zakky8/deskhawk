@@ -238,6 +238,7 @@ fn skipped(index: usize) -> StepResult {
         error: None,
         changes: Vec::new(),
         ms: 0.0,
+        window: None,
     }
 }
 

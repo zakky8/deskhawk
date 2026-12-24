@@ -412,6 +412,7 @@ fn refused_result(
         error,
         changes: Vec::new(),
         ms: 0.0,
+        window: None,
     }
 }
 
@@ -639,6 +640,7 @@ impl Engine {
             error: None,
             changes: Vec::new(),
             ms: 0.0,
+            window: None,
         };
 
         match step {
@@ -762,7 +764,7 @@ impl Engine {
         // Typing with no target field reads the focus itself, before its wait
         // and just before the keys go out, and sets `masked`, so the echo is
         // built afterwards.
-        let outcome = self.execute(step, target, &mut masked, bounds);
+        let outcome = self.execute(step, target, &mut masked, &mut result.window, bounds);
         result.step = echo(step, masked);
         self.finish(result, outcome)
     }
@@ -1498,6 +1500,7 @@ impl Engine {
         step: &Step,
         target: Option<RefTarget>,
         masked: &mut bool,
+        used: &mut Option<u64>,
         bounds: &dyn Bounds,
     ) -> Outcome {
         let missing = || Stop::refused(ErrorCode::Invalid, "the step names no element");
@@ -1729,6 +1732,7 @@ impl Engine {
                     .map_err(|e| Stop::from_error("input", e))?;
                 // Taking the foreground interrupts a person as much as a key press does.
                 let _turn = self.clear_for_input()?;
+                *used = Some(info.id);
                 self.baseline(info.id);
                 self.still_clear()?;
                 let seq0 = self.timeline.seq();

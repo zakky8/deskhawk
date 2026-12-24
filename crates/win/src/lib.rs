@@ -283,6 +283,7 @@ impl Desktop for WinDesktop {
                 error: Some(deskhawk_core::ErrorCode::Unsupported),
                 changes: Vec::new(),
                 ms: 0.0,
+                window: None,
             })
             .collect()
     }

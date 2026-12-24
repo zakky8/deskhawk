@@ -980,6 +980,7 @@ impl Engine {
                     error: Some(ErrorCode::Invalid),
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 })
                 .collect();
             refused.iter().for_each(|r| self.watcher.ends(r));
@@ -999,6 +1000,7 @@ impl Engine {
                     error: Some(ErrorCode::Stopped),
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 }
             } else if failed && stop_on_error {
                 StepResult {
@@ -1010,6 +1012,7 @@ impl Engine {
                     error: None,
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 }
             } else if let Err(e) = fits_in_call(steps, index, called.elapsed()) {
                 StepResult {
@@ -1021,6 +1024,7 @@ impl Engine {
                     error: Some(e.code),
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 }
             } else {
                 self.run_step(index, step, &Anywhere)
@@ -1366,6 +1370,7 @@ impl Engine {
             error: None,
             changes: Vec::new(),
             ms: 0.0,
+            window: None,
         };
 
         match step {
@@ -1545,7 +1550,7 @@ impl Engine {
         // Typing with no target field reads the focus itself, before its wait
         // and just before the keys go out, and sets `masked`, so the echo is
         // built afterwards.
-        let outcome = self.execute(step, target, meant, &mut masked, bounds);
+        let outcome = self.execute(step, target, meant, &mut masked, &mut result.window, bounds);
         result.step = echo(step, masked);
         self.finish(result, outcome)
     }
@@ -2982,6 +2987,7 @@ impl Engine {
         target: Option<RefTarget>,
         meant: Meant<'_>,
         masked: &mut bool,
+        used: &mut Option<u64>,
         bounds: &dyn Bounds,
     ) -> Outcome {
         let missing = || Stop::refused(ErrorCode::Invalid, "the step names no element");
@@ -3261,6 +3267,7 @@ impl Engine {
                     .map_err(|e| Stop::from_error("input", e))?;
                 // Taking the foreground interrupts a person as much as a key press does.
                 let _turn = self.clear_for_input(meant.turn, meant.waited)?;
+                *used = Some(info.id);
                 self.baseline(info.id);
                 // The limit is asked about this very window. The words of the
                 // step could mean another one by now, one inside the limit.
@@ -4558,7 +4565,9 @@ mod tests {
         let r = engine.act_within(&step, &*seen);
         engine.watcher.set(None);
         assert_eq!(r.error, Some(ErrorCode::OutOfScope), "{}", r.detail);
-        let window = WindowSel::Id(lock(&seen.window).expect("a window"));
+        let window = lock(&seen.window).expect("a window");
+        assert_eq!(r.window, Some(window), "for the log");
+        let window = WindowSel::Id(window);
         assert_eq!(*lock(&seen.asked), [Step::Focus { window }]);
     }
 
@@ -4640,7 +4649,14 @@ mod tests {
                     element,
                     handle: handle.expect("the desktop"),
                 };
-                let ran = engine.execute(&step, Some(target), Meant::default(), &mut false, bounds);
+                let ran = engine.execute(
+                    &step,
+                    Some(target),
+                    Meant::default(),
+                    &mut false,
+                    &mut None,
+                    bounds,
+                );
                 let Err(stop) = ran else {
                     panic!("{action}: the desktop has no such action");
                 };
@@ -4669,7 +4685,7 @@ mod tests {
             ..Meant::default()
         };
         let code = |step: &Step, bounds: &dyn Bounds| {
-            let ran = engine.execute(step, None, meant(), &mut false, bounds);
+            let ran = engine.execute(step, None, meant(), &mut false, &mut None, bounds);
             let Err(stop) = ran else {
                 panic!("no such window");
             };
@@ -5002,7 +5018,7 @@ mod tests {
             }),
             ..Meant::default()
         };
-        let outcome = engine.execute(&step, Some(target), meant, &mut false, &*play);
+        let outcome = engine.execute(&step, Some(target), meant, &mut false, &mut None, &*play);
         let result = StepResult {
             index: 0,
             step: String::new(),
@@ -5012,6 +5028,7 @@ mod tests {
             error: None,
             changes: Vec::new(),
             ms: 0.0,
+            window: None,
         };
         let result = engine.finish(result, outcome);
         engine.watcher.set(None);
@@ -5815,7 +5832,14 @@ mod tests {
                 element,
                 handle: the_desktop(engine),
             };
-            match engine.execute(&scroll, Some(target), meant, &mut false, &Nowhere) {
+            match engine.execute(
+                &scroll,
+                Some(target),
+                meant,
+                &mut false,
+                &mut None,
+                &Nowhere,
+            ) {
                 Err(stop) => (stop.effect, stop.code),
                 Ok(_) => panic!("nothing may scroll"),
             }
@@ -5887,7 +5911,14 @@ mod tests {
             dy: 1,
         };
         let bounds = BackMeanwhile(&engine);
-        let ran = engine.execute(&scroll, Some(target), Meant::default(), &mut false, &bounds);
+        let ran = engine.execute(
+            &scroll,
+            Some(target),
+            Meant::default(),
+            &mut false,
+            &mut None,
+            &bounds,
+        );
         let Err(stop) = ran else {
             panic!("nothing may scroll");
         };
@@ -5928,7 +5959,14 @@ mod tests {
                 handle: the_desktop(&engine),
             };
             let bounds = Only(allowed);
-            let ran = engine.execute(&step, Some(target), Meant::default(), &mut false, &bounds);
+            let ran = engine.execute(
+                &step,
+                Some(target),
+                Meant::default(),
+                &mut false,
+                &mut None,
+                &bounds,
+            );
             let Err(stop) = ran else {
                 panic!("nothing may be typed");
             };

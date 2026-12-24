@@ -409,6 +409,7 @@ mod client_side {
                 }),
                 changes: Vec::new(),
                 ms: 0.0,
+                window: None,
             })
             .collect()
     }
@@ -519,6 +520,35 @@ mod tests {
         }
         assert_eq!(lines[0]["effect"], "confirmed");
         assert_eq!(lines[3]["error"], "stale_ref");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The id of the window is for the log: the answer has no field for it.
+    #[test]
+    fn the_window_of_a_step_is_in_the_log_and_not_in_the_answer() {
+        use crate::audit::tests::files_under;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "deskhawk-unit-remote-window-{}",
+                std::process::id()
+            ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let audit = Mutex::new(Audit::at(dir.join("audit")));
+        let desktop = FakeDesktop::new();
+        let steps = [Step::Focus {
+            window: WindowSel::Title("Fake".into()),
+        }];
+        let id = desktop.act(&steps, true)[0].window.expect("a window");
+        let params = json!({ "op": "act", "steps": steps, "stop_on_error": false });
+        let v = serve(&desktop, &audit, &params, &|| false);
+        assert!(
+            v["ok"][0].is_object() && v["ok"][0].get("window").is_none(),
+            "{v}"
+        );
+        let text = files_under(&dir).remove(0).1;
+        let line: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(line["window"], crate::format::hex_id(id));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

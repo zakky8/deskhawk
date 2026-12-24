@@ -901,6 +901,7 @@ impl Desktop for FakeDesktop {
                     error: None,
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 });
                 continue;
             }
@@ -922,6 +923,7 @@ impl Desktop for FakeDesktop {
                     error: Some(code),
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 });
                 failed = true;
                 continue;
@@ -953,6 +955,7 @@ impl Desktop for FakeDesktop {
                     error: None,
                     changes,
                     ms,
+                    window: None,
                 },
                 Err(e) => {
                     failed = true;
@@ -969,6 +972,7 @@ impl Desktop for FakeDesktop {
                         error: Some(e.code),
                         changes,
                         ms,
+                        window: None,
                     }
                 }
             };

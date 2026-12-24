@@ -1655,6 +1655,7 @@ impl Limited {
             error: None,
             changes: Vec::new(),
             ms: 0.0,
+            window: None,
         };
         match waited {
             Ok(r) if r.met => {}
@@ -1736,6 +1737,7 @@ impl Limited {
                     error: None,
                     changes: Vec::new(),
                     ms: 0.0,
+                    window: None,
                 }
             } else if !waits && running.is_none() {
                 not_run(index, step, ErrorCode::Refused, QUESTION_OPEN.into())
@@ -1896,6 +1898,7 @@ impl Limited {
                 error: Some(ErrorCode::Os),
                 changes: Vec::new(),
                 ms: 0.0,
+                window: None,
             },
         }
     }
@@ -3016,6 +3019,7 @@ fn not_run(index: usize, step: &Step, code: ErrorCode, detail: String) -> StepRe
         error: Some(code),
         changes: Vec::new(),
         ms: 0.0,
+        window: None,
     }
 }
 
