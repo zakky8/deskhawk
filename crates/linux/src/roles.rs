@@ -767,6 +767,23 @@ pub fn held_by_a_press(toolkit: &str, version: &str) -> bool {
     }
 }
 
+/// Does a program of this toolkit say that a row of a list can be selected
+/// only once the selection of that row has changed? GTK 4 does. Until then
+/// the row has neither the state "selectable" nor "selected", and its list
+/// selects it all the same when it is asked (`Selection.SelectChild`).
+///
+/// Seen on 2026-12-24 with GTK 4.14.5, in the list and in the drop-down of
+/// zenity 4.0.1. Other versions of GTK 4 were not tried and are taken to do
+/// the same.
+pub fn rows_tell_late(toolkit: &str, version: &str) -> bool {
+    toolkit.eq_ignore_ascii_case("gtk") && major(version).is_some_and(|major| major >= 4)
+}
+
+/// Is this a row of a list, which is what [`rows_tell_late`] is about?
+pub fn is_list_row(role: u32) -> bool {
+    matches!(role, ROLE_TABLE_ROW | ROLE_LIST_ITEM)
+}
+
 /// The first number of a version.
 pub fn major(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
@@ -1030,6 +1047,27 @@ mod tests {
             facts(ROLE_RADIO_BUTTON, LIVE, Ifaces(Ifaces::ACTION), false).selected,
             Some(false)
         );
+    }
+
+    #[test]
+    fn rows_that_tell_late_are_told_by_their_toolkit() {
+        for (toolkit, version, late) in [
+            ("GTK", "4.14.5", true),
+            ("gtk", "4.14.5", true),
+            // Versions of GTK 4 that were not tried are taken to do the same.
+            ("GTK", "4.0.0", true),
+            ("gtk", "3.24.41", false),
+            ("gtk", "", false),
+            ("GAIL", "1.22.0", false),
+            ("Qt", "6.4.2", false),
+            ("", "", false),
+        ] {
+            assert_eq!(
+                rows_tell_late(toolkit, version),
+                late,
+                "{toolkit} {version}"
+            );
+        }
     }
 
     #[test]

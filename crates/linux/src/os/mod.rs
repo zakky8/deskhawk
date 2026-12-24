@@ -711,7 +711,9 @@ impl System for LinuxSystem {
             Counts::Content => Places::Inside(Some(&inside)),
             Counts::Wrong => Places::Inside(None),
         };
-        reader::read(&self.a11y, &frame, &places, deadline)
+        let (toolkit, version) = self.toolkit(&frame.bus)?;
+        let rows_tell_late = roles::rows_tell_late(&toolkit, &version);
+        reader::read(&self.a11y, &frame, &places, rows_tell_late, deadline)
     }
 
     fn is_silent(&self, id: u64) -> bool {
