@@ -2035,8 +2035,8 @@ fn a_pipe_name_does_not_go_with_shutdown() {
 }
 
 /// A stand-in for a host of 0.2.0 or 0.2.1 on this socket, which no new host
-/// would take. It answers one client and returns what that one asked for,
-/// or nothing when nobody came within the time of a stop.
+/// would take. It answers one client as they do and returns what that one
+/// asked for, or nothing when nobody came within the time of a stop.
 #[cfg(unix)]
 fn stand_in(
     socket: &std::path::Path,
@@ -2059,7 +2059,11 @@ fn stand_in(
                 let reply = json!({
                     "jsonrpc": "2.0",
                     "id": ask["id"],
-                    "result": { "content": [{ "type": "text", "text": "the older host is stopped" }] },
+                    "result": {
+                        "content": [{ "type": "text", "text": "the older host is stopped" }],
+                        "isError": false,
+                        "structuredContent": { "state": "stopped" },
+                    },
                 });
                 out.write_all(format!("{reply}\n").as_bytes())
                     .expect("a reply");
