@@ -1,0 +1,70 @@
+---
+title: DeskHawk in goose
+description: How to add DeskHawk to goose as an extension over MCP or as a skill, and what is not tested.
+---
+
+# DeskHawk in goose
+
+Last updated: 2026-12-24.
+
+**Status:** not tested, and goose was not installed. Its documentation names no way to list an extension's tools before a model provider is set up, and the test used no model key.
+
+goose moved in 2026: its repository is now `aaif-goose/goose`, and its README says it is part of the Agentic AI Foundation at the Linux Foundation ([README](https://github.com/aaif-goose/goose#readme), read 2026-12-24).
+
+## What to install
+
+1. [DeskHawk](../install.md). Check it with `deskhawk status` in a new terminal.
+2. goose, the command line program or the desktop app, as its [installation page](https://github.com/aaif-goose/goose/blob/main/documentation/docs/getting-started/installation.md) says (read 2026-12-24).
+
+## The skill
+
+goose has a shell tool and reads skills from `~/.agents/skills/`, which its documentation calls the recommended place ([skills](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-skills.md), read 2026-12-24):
+
+```
+deskhawk skill --install agents
+```
+
+The word `agents` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file. `goose skills list` lists the skills goose found. For standing text goose reads `AGENTS.md` and `.goosehints` in a project, and `~/.config/goose/.goosehints` for all projects ([hints](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-goosehints.md)). `deskhawk skill` does not edit those files.
+
+goose runs tools without asking by default. Its documentation names the modes `approve` and `smart_approve` for asking first ([permissions](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/managing-tools/goose-permissions.md)). Set one before you let it use a desktop.
+
+## MCP
+
+goose calls an MCP server an extension. For one session:
+
+```
+goose session --with-extension "deskhawk mcp"
+```
+
+To keep it, run `goose configure`, choose **Add Extension**, then **Command-line Extension**, and give `deskhawk mcp` as the command. Or add it by hand to `~/.config/goose/config.yaml`, on Windows `%APPDATA%\Block\goose\config\config.yaml` ([extensions](https://github.com/aaif-goose/goose/blob/main/documentation/docs/getting-started/using-extensions.md), [config files](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md), read 2026-12-24):
+
+```yaml
+extensions:
+  deskhawk:
+    name: DeskHawk
+    cmd: deskhawk
+    args: [mcp]
+    enabled: true
+    type: stdio
+    timeout: 300
+```
+
+These lines follow the shape of the documentation's example. They have not been run.
+
+## Try it
+
+Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+
+```
+Use deskhawk to read what the Calculator window shows. Do not click anything.
+```
+
+## How to see that it works
+
+`goose info -v` shows the settings that are active. The tools of one extension are shown in `goose configure`, under **goose settings**, **Tool Permission**. The answer should name what the Calculator's display shows. With the skill the agent runs `deskhawk see`; over MCP it calls the tool `see`. Each call is also a line in the audit log, in the folder that `deskhawk status` names.
+
+## Where these facts come from
+
+goose's documentation site was not read. The pages were read in the folder `documentation` of the program's repository.
+
+Back to [all agent programs](../agents.md).
