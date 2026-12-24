@@ -1791,6 +1791,82 @@ mod mcp_door {
         );
     }
 
+    /// What a command and an MCP client typed and set is in their replies, and
+    /// in no file that the host keeps.
+    #[test]
+    fn typed_and_set_text_of_both_doors_is_not_on_the_disk() {
+        const TYPED: &str = "vexil 7Q4zK ornithopter";
+        fn files(dir: &std::path::Path, found: &mut Vec<(PathBuf, String)>) {
+            for entry in std::fs::read_dir(dir).expect("a folder") {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, found);
+                } else {
+                    let bytes = std::fs::read(&path).expect("a file of the test");
+                    found.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+                }
+            }
+        }
+        let mut bed = Bed::new("typed-text");
+        bed.start_host(&[]);
+        let shown = [
+            format!("set e3 \"{TYPED}\""),
+            format!("type \"{TYPED}\" into e3"),
+            format!("type \"{TYPED}\" -> "),
+        ];
+        let words = "set e3 {} then type {} --into e3 then type {}";
+        let args: Vec<&str> = words
+            .split(' ')
+            .map(|word| if word == "{}" { TYPED } else { word })
+            .collect();
+        let (_, out, err) = bed.run(&[&["--fake", "act"], &args[..]].concat());
+        let mut rpc = Rpc::start(bed.command(&["mcp"]));
+        rpc.request(
+            1,
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "an-app", "version": "0" } }),
+        );
+        let steps = json!([
+            { "set": "e3", "text": TYPED },
+            { "type": TYPED, "into": "e3" },
+            { "type": TYPED },
+        ]);
+        let (text, _) = call(&mut rpc, 2, "act", json!({ "steps": steps }));
+        for part in &shown {
+            assert!(out.contains(part), "{part}: {out}{err}");
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        // The files a stop and a limit leave are looked at too.
+        call(&mut rpc, 3, "limit", json!({ "windows": ["focused"] }));
+        call(&mut rpc, 4, "stop", json!({}));
+        assert_eq!(rpc.finish().0, 0);
+
+        let mut found = Vec::new();
+        files(&bed.dir, &mut found);
+        for (path, text) in &found {
+            assert!(!text.contains("7Q4zK"), "{path:?}: {text}");
+        }
+        let mut lines = Vec::new();
+        for (path, text) in &found {
+            if path.parent() == Some(&bed.audit()) {
+                lines.extend(text.lines().map(json_of));
+            }
+        }
+        lines.retain(|l| l["step"].is_string());
+        let logged: Vec<_> = lines
+            .iter()
+            .map(|l| (l["client"].as_str().unwrap(), l["step"].as_str().unwrap()))
+            .collect();
+        let echoes = [
+            "set e3 <23 chars>",
+            "type <23 chars> into e3",
+            "type <23 chars>",
+        ];
+        let of = |client| echoes.map(|step| (client, step));
+        assert_eq!(logged, [of("cli"), of("an-app")].concat());
+        assert!(lines.iter().all(|l| l["error"].is_null()), "{lines:?}");
+    }
+
     #[test]
     fn a_client_of_the_2026_07_28_revision_reaches_the_host_through_the_proxy() {
         let mut bed = Bed::new("proxy-modern");

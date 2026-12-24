@@ -591,8 +591,9 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepResult {
     pub index: usize,
-    /// A short echo of the step that is safe to log: text typed into a
-    /// password field appears as its length only.
+    /// A short echo of the step for the reply: text typed into a password
+    /// field appears as its length only. Other text that was typed or set is
+    /// in it, so it is not for a log.
     pub step: String,
     pub effect: Effect,
     /// "pattern", "input", "clipboard", "shell", "wait" or "none".

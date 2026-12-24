@@ -1382,7 +1382,7 @@ impl Session {
             Some(limited) => limited.act_raw(&list, stop_on_error),
             None => self.desktop.act(&list, stop_on_error),
         };
-        locked(&self.audit).record(&client_now(), &results);
+        locked(&self.audit).record(&client_now(), &list, &results);
 
         // Move past what the steps listed, so the next reply does not repeat
         // it, but never past a change that no step listed.
@@ -3316,6 +3316,71 @@ hint: that control is gone; call see or find again for fresh refs"
         ] {
             assert!(!r.text().contains(hidden), "{hidden}: {}", r.text());
             assert!(!json.contains(hidden), "{hidden}: {json}");
+        }
+    }
+
+    /// The reply still says what was typed and set. The log has the length
+    /// only, with all the rest of the line as the reply has it.
+    #[test]
+    fn typed_and_set_text_is_in_the_reply_and_not_on_the_disk() {
+        use crate::audit::tests::{lines_without_the_text, TYPED};
+        use crate::limit::LimitStore;
+        let steps = json!([
+            {"set": "e3", "text": TYPED},
+            {"type": TYPED, "into": "e3"},
+            {"type": TYPED},
+            {"set": "e404", "text": TYPED},
+            {"type": TYPED, "into": "e3"},
+            {"invoke": "e1"},
+        ]);
+        for with_limits in [true, false] {
+            let (_, desktop, dir) = limited_session(&format!("typed-{with_limits}"), None);
+            let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+            let log = Audit::at(dir.join("audit"));
+            let mut s = if with_limits {
+                let limited = Arc::new(Limited::new(desktop, store, false));
+                Session::new(limited.clone(), log, Instant::now()).with_limit(limited)
+            } else {
+                Session::new(desktop, log, Instant::now())
+            };
+            let mut told = Vec::new();
+            for stop_on_error in [false, true] {
+                let args = json!({"steps": steps, "stop_on_error": stop_on_error});
+                let r = crate::presence::acting_as("an app", || call(&mut s, "act", args));
+                for part in ["1. set e3 ", "2. type ", "3. type "] {
+                    let shown = format!("{part}\"{TYPED}\"");
+                    assert!(r.text().contains(&shown), "{shown}: {}", r.text());
+                }
+                told.extend(r.structured["steps"].as_array().unwrap().clone());
+            }
+            let lines = lines_without_the_text(&dir);
+            assert_eq!((lines.len(), told.len()), (12, 12));
+            let echoes = [
+                "set e3 <23 chars>",
+                "type <23 chars> into e3",
+                "type <23 chars>",
+                "set e404 <23 chars>",
+                "type <23 chars> into e3",
+                "invoke e1",
+            ];
+            for (n, (line, told)) in lines.iter().zip(&told).enumerate() {
+                assert_eq!(line["step"], echoes[n % 6]);
+                assert_eq!(line["i"], n % 6);
+                assert_eq!(line["client"], "an app");
+                assert!(line["t"].is_string() && line["ms"].is_number(), "{line}");
+                for key in ["effect", "route"] {
+                    assert_eq!(line[key], told[key], "{key} of {line}");
+                }
+                assert_eq!(
+                    line["error"],
+                    told.get("error").cloned().unwrap_or_default()
+                );
+            }
+            let ended = |n: usize| (&lines[n]["effect"], &lines[n]["error"]);
+            assert_eq!(ended(0), (&json!("confirmed"), &Value::Null));
+            assert_eq!(ended(3), (&json!("failed"), &json!("stale_ref")));
+            assert_eq!(ended(10), (&json!("skipped"), &Value::Null));
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
