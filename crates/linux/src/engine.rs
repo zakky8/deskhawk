@@ -147,6 +147,8 @@ pub(crate) struct WindowModel {
     /// Ref number to index in `elements`.
     pub index: HashMap<u64, usize>,
     pub truncated: bool,
+    /// The button that Enter presses is in the window and is disabled.
+    pub default_off: bool,
     /// False when the read is a frame and bare panes only (see `scene::worth_using`).
     pub has_tree: bool,
     /// How long the read took, in milliseconds.
@@ -519,6 +521,7 @@ impl Engine {
             handles,
             truncated,
             unread,
+            default_off,
             ms,
         } = out;
         let keys = scene::node_keys(&nodes);
@@ -571,6 +574,7 @@ impl Engine {
                 handles,
                 index,
                 truncated,
+                default_off,
                 has_tree,
                 read_ms: ms,
                 read_at: Instant::now(),

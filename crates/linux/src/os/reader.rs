@@ -375,6 +375,7 @@ pub fn read(
 
     let nodes = tree::build_nodes(&walked, &facts, &extras, shift);
     let unread = (0..walked.len()).filter(|i| walked[*i].unread).collect();
+    let default_off = tree::default_is_off(&walked);
     let handles: Vec<Handle> = walked.into_iter().map(|w| w.handle).collect();
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     crate::debug(|| {
@@ -385,6 +386,7 @@ pub fn read(
         handles,
         truncated,
         unread,
+        default_off,
         ms,
     })
 }

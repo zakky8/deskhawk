@@ -9,7 +9,8 @@ use deskhawk_core::{Rect, Result};
 use deskhawk_scene::scene::RawNode;
 
 use crate::roles::{self, Extra, Facts, Ifaces, TextUse, STATE_MANAGES_DESCENDANTS};
-use crate::roles::{ROLE_MENU, STATE_EXPANDED, STATE_SELECTABLE, STATE_SELECTED};
+use crate::roles::{ROLE_MENU, STATE_ENABLED, STATE_EXPANDED, STATE_IS_DEFAULT};
+use crate::roles::{STATE_SELECTABLE, STATE_SELECTED, STATE_SENSITIVE, STATE_SHOWING};
 use crate::system::Handle;
 
 /// A read stops here and is marked truncated.
@@ -272,6 +273,19 @@ pub fn kids_of(object: &Handle, app: Option<&str>, role: u32, states: u64) -> Ki
     } else {
         Kids::Ask
     }
+}
+
+/// Is the button that Enter presses in this window there and disabled? A
+/// program marks it as the default one also while it is disabled (seen on
+/// 2026-12-24 in the file chooser of GTK 3.24.41).
+pub fn default_is_off(walked: &[Walked]) -> bool {
+    let off = |states: u64| {
+        states & STATE_IS_DEFAULT != 0
+            && states & STATE_SHOWING != 0
+            && states & STATE_ENABLED == 0
+            && states & STATE_SENSITIVE == 0
+    };
+    walked.iter().any(|w| off(w.row.states))
 }
 
 /// The facts of every walked object. `rows_tell_late` is what
@@ -708,6 +722,26 @@ mod tests {
         table.children = Kids::None;
         let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
         assert!(walked.iter().all(|w| !w.unread));
+    }
+
+    #[test]
+    fn only_a_default_button_that_shows_and_is_disabled_makes_enter_wait() {
+        // The states of the Open button of the GTK 3 file chooser, read on
+        // 2026-12-24 before and after a path was typed.
+        let on = STATE_ENABLED | STATE_SENSITIVE | STATE_SHOWING | STATE_VISIBLE;
+        let off = STATE_SHOWING | STATE_VISIBLE;
+        let waits = |role: u32, states: u64| {
+            let mut f = Fake::default();
+            f.add("win", ROLE_FRAME, &["open"]);
+            f.add("open", role, &[]);
+            f.rows.get_mut(&h("open")).unwrap().states = states;
+            let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+            default_is_off(&walked)
+        };
+        assert!(waits(ROLE_BUTTON, off | STATE_IS_DEFAULT));
+        assert!(!waits(ROLE_BUTTON, on | STATE_IS_DEFAULT));
+        assert!(!waits(ROLE_BUTTON, off));
+        assert!(!waits(ROLE_BUTTON, STATE_IS_DEFAULT), "it does not show");
     }
 
     #[test]

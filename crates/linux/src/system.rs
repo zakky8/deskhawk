@@ -46,6 +46,8 @@ pub struct ReadOut {
     pub truncated: bool,
     /// The lists whose rows are left out, by their place in `nodes`.
     pub unread: Vec<usize>,
+    /// The button that Enter presses is in the window and is disabled.
+    pub default_off: bool,
     /// How long the read took, in milliseconds.
     pub ms: f64,
 }

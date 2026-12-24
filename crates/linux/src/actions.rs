@@ -1152,39 +1152,73 @@ impl Engine {
         }
     }
 
+    /// Read a window again and again while this holds, for up to
+    /// [`ENABLE_WAIT`] and no longer than until a stop.
+    fn read_while(&self, window: u64, holds: impl Fn() -> bool) {
+        const LOOK_EVERY: Duration = Duration::from_millis(50);
+        let until = Instant::now() + ENABLE_WAIT;
+        while holds() && Instant::now() < until && self.stopped().is_none() {
+            let seen = self.timeline.seq();
+            self.wait_for_news(seen, (Instant::now() + LOOK_EVERY).min(until));
+            let _ = self.force_read(window);
+        }
+    }
+
     /// Give a control that the last read found disabled up to
     /// [`ENABLE_WAIT`] to be enabled, reading its window again and again.
-    /// A press that reaches a disabled button of a GTK 3 program is
-    /// answered with yes and does nothing. This comes before the step's
-    /// last looks at what it may press, at the app limit and at the stop,
-    /// so those see the control as it is after the wait, and a stop ends
-    /// the wait. A control that is still disabled then is pressed as before.
+    /// One that stays disabled is still pressed: some programs do what a
+    /// control is for although they show it as disabled.
     ///
-    /// The agent named the control as it was when the step began. One that
-    /// has another name or another role after the wait is not that one any
-    /// more, and like one that is gone it is not pressed.
+    /// This comes before the last looks at what may be pressed, at the app
+    /// limit and at the stop, because the window can change meanwhile. The
+    /// agent named the control as it was before the wait, so one that has
+    /// another name, role or place in its window by then, or that is gone, is
+    /// not pressed.
     fn once_enabled(&self, target: RefTarget) -> std::result::Result<RefTarget, Stop> {
-        const LOOK_EVERY: Duration = Duration::from_millis(50);
         let r = &target.element.r;
         let disabled = || self.in_model(r, |e| !e.enabled).unwrap_or(false);
         if !disabled() {
             return Ok(target);
         }
-        let until = Instant::now() + ENABLE_WAIT;
-        while disabled() && Instant::now() < until && self.stopped().is_none() {
-            let seen = self.timeline.seq();
-            self.wait_for_news(seen, (Instant::now() + LOOK_EVERY).min(until));
-            let _ = self.force_read(target.window);
-        }
+        let place = self.place_in_window(r);
+        self.read_while(target.window, disabled);
         let now = self.resolve_ref(r).map_err(Stop::lost)?;
         let looks = |t: &RefTarget| (t.element.role.clone(), t.element.name.clone());
-        if looks(&now) != looks(&target) {
+        if looks(&now) != looks(&target) || self.place_in_window(r) != place {
             return Err(Stop::refused(
                 ErrorCode::StaleRef,
                 format!("{r} changed while the step waited for it to be enabled; look again before another try"),
             ));
         }
         Ok(now)
+    }
+
+    /// Where the last read of its window found the element of a ref, from the
+    /// corner of the window: one that moves as a whole moves nothing in it.
+    fn place_in_window(&self, r: &str) -> Option<Rect> {
+        let window = self.resolve_ref(r).ok()?.window;
+        let corner = {
+            let scene = lock(&self.scene);
+            scene.models.get(&window)?.elements.first()?.rect
+        };
+        self.in_model(r, |e| Rect {
+            x: e.rect.x.saturating_sub(corner.x),
+            y: e.rect.y.saturating_sub(corner.y),
+            ..e.rect
+        })
+    }
+
+    /// Before Enter goes to a window whose default button is disabled, give
+    /// that button up to [`ENABLE_WAIT`] to be enabled. Enter does nothing
+    /// before that in a dialog that fills in what was typed a moment later,
+    /// as the file chooser of GTK 3 does (seen on 2026-12-24). The last looks
+    /// at the app limit, the window, the person and the stop come after this.
+    fn once_enter_counts(&self, window: u64) {
+        let off = || {
+            let scene = lock(&self.scene);
+            scene.models.get(&window).is_some_and(|m| m.default_off)
+        };
+        self.read_while(window, || off() && !self.paused());
     }
 
     /// The centre of an element, after scrolling it into view and bringing
@@ -1667,6 +1701,9 @@ impl Engine {
                 let front = self.sys.in_front();
                 let _turn = self.clear_for_input()?;
                 self.baseline(window);
+                if matches!(parsed[..], [key] if key.vk == keys::VK_RETURN) {
+                    self.once_enter_counts(window);
+                }
                 // What a key does in a password field does not show.
                 let blind = self.focus_is_password();
                 self.still_allowed(bounds.keyboard(), self.still_has_keys(window, front))?;

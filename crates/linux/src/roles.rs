@@ -181,6 +181,7 @@ pub const STATE_SENSITIVE: u64 = 1 << 24;
 pub const STATE_SHOWING: u64 = 1 << 25;
 pub const STATE_VISIBLE: u64 = 1 << 30;
 pub const STATE_MANAGES_DESCENDANTS: u64 = 1 << 31;
+pub const STATE_IS_DEFAULT: u64 = 1 << 39;
 pub const STATE_INDETERMINATE: u64 = 1 << 32;
 pub const STATE_CHECKABLE: u64 = 1 << 41;
 pub const STATE_HAS_POPUP: u64 = 1 << 42;

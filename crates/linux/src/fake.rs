@@ -90,6 +90,8 @@ struct State {
     text_hidden: bool,
     /// No element tells what it is.
     role_unknown: bool,
+    /// The name of the button that Enter presses.
+    default_button: Option<&'static str>,
     /// Happens once: as soon as a text is on the clipboard, or when a program
     /// was found again and is about to start.
     meanwhile: Option<Meanwhile>,
@@ -407,6 +409,10 @@ impl System for Fake {
             handles,
             truncated: s.desk.cut,
             unread: s.desk.unread.clone(),
+            default_off: s.default_button.is_some_and(|name| {
+                let is_it = |n: &&RawNode| n.name == name;
+                nodes.iter().find(is_it).is_some_and(|n| !n.enabled)
+            }),
             ms: 1.0,
         }))
     }
@@ -1348,7 +1354,13 @@ fn a_control_that_changes_during_the_wait_for_it_is_not_pressed() {
         s.trees.get_mut(&1).unwrap()[at] = send;
         s.paths.get_mut(&1).unwrap()[at] = "/w1/Send".into();
     };
+    let moved: Change = |s| {
+        let save = s.node_mut(1, "Save");
+        save.enabled = true;
+        save.rect.y += 40;
+    };
     for (what, change) in [
+        ("moved in its window", moved),
         ("renamed", renamed),
         ("renamed, still disabled", still_disabled),
         ("another role", another_role),
@@ -1404,6 +1416,191 @@ fn the_bounds_are_asked_after_the_wait_for_a_disabled_control() {
     assert_eq!(*sees.1.lock().unwrap(), [true], "{r:?}");
     assert_eq!(r.error, Some(ErrorCode::Refused), "{r:?}");
     assert!(fake.state().ops.is_empty(), "{r:?}");
+}
+
+/// A window that is dragged takes its controls along: nothing in it moved.
+#[test]
+fn a_control_that_moves_with_its_window_during_the_wait_is_pressed() {
+    let fake = save_dialog();
+    let d = fake.desktop();
+    let save = ref_of(&d, "Save");
+    let app = Arc::clone(&fake);
+    let moves = std::thread::spawn(move || {
+        until_two_more_reads(&app);
+        let mut s = app.state();
+        s.node_mut(1, "Save").enabled = true;
+        s.windows[0].rect.x += 30;
+        for node in s.trees.get_mut(&1).unwrap() {
+            node.rect.x += 30;
+        }
+        drop(s);
+        app.hub.mark(1);
+    });
+    let out = d.act(&[Step::Invoke { target: save }], true);
+    moves.join().unwrap();
+    assert_eq!(out[0].effect, Effect::Confirmed, "{:?}", out[0]);
+}
+
+/// Says yes to every step, and something happens while it is asked.
+struct Meantime<F: Fn() + Sync>(F);
+
+impl<F: Fn() + Sync> Bounds for Meantime<F> {
+    fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+        (self.0)();
+        Ok(())
+    }
+    fn keyboard(&self) -> Result<()> {
+        (self.0)();
+        Ok(())
+    }
+    fn step(&self, _: &Step) -> Result<()> {
+        (self.0)();
+        Ok(())
+    }
+}
+
+/// The app limit and the question can take a while, so the stop is looked at
+/// after them too.
+#[test]
+fn a_stop_while_the_bounds_are_asked_after_a_wait_sends_nothing() {
+    let invoke = |d: &LinuxDesktop| Step::Invoke {
+        target: ref_of(d, "Save"),
+    };
+    let enter = |_: &LinuxDesktop| Step::Key {
+        chord: "enter".into(),
+    };
+    type Make = fn(&LinuxDesktop) -> Step;
+    for make in [invoke as Make, enter as Make] {
+        let fake = save_dialog();
+        fake.state().default_button = Some("Save");
+        let d = fake.desktop();
+        let step = make(&d);
+        let stops = Meantime(|| fake.hub.guard.stop("the person said stop"));
+        let r = d.act_within(&step, &stops).unwrap();
+        assert_eq!(r.error, Some(ErrorCode::Stopped), "{r:?}");
+        assert!(fake.state().ops.is_empty(), "{r:?}");
+        assert!(fake.state().inputs.is_empty(), "{r:?}");
+    }
+}
+
+/// A dialog whose default button is disabled, and what happens to it once
+/// Enter waits for that button.
+fn enter_in_a_dialog(
+    chord: &str,
+    then: impl Fn(&Fake) + Send + 'static,
+    bounds: &dyn Bounds,
+) -> (Arc<Fake>, StepResult, Duration) {
+    let fake = save_dialog();
+    fake.state().default_button = Some("Save");
+    let d = fake.desktop();
+    d.see(&WindowSel::Focused, &see_all()).unwrap();
+    let app = Arc::clone(&fake);
+    let changes = std::thread::spawn(move || {
+        until_two_more_reads(&app);
+        then(&app);
+    });
+    let started = Instant::now();
+    let step = Step::Key {
+        chord: chord.into(),
+    };
+    let r = d.act_within(&step, bounds).unwrap();
+    let took = started.elapsed();
+    changes.join().unwrap();
+    (fake, r, took)
+}
+
+fn enables_save(fake: &Fake) {
+    fake.state().node_mut(1, "Save").enabled = true;
+    fake.hub.mark(1);
+}
+
+#[test]
+fn enter_waits_for_the_default_button_and_the_bounds_are_asked_after_that() {
+    struct Sees(Mutex<Vec<&'static str>>);
+    impl Bounds for Sees {
+        fn points(&self, _: &[(i32, i32)]) -> Result<()> {
+            panic!("a key goes to no point")
+        }
+        fn keyboard(&self) -> Result<()> {
+            self.0.lock().unwrap().push("keyboard");
+            Ok(())
+        }
+        fn step(&self, _: &Step) -> Result<()> {
+            panic!("a key presses no control itself")
+        }
+    }
+    let sees = Arc::new(Sees(Mutex::new(Vec::new())));
+    let marks = Arc::clone(&sees);
+    let enables = move |fake: &Fake| {
+        assert!(fake.state().inputs.is_empty(), "Enter did not wait");
+        marks.0.lock().unwrap().push("enabled");
+        enables_save(fake);
+    };
+    let (fake, r, _) = enter_in_a_dialog("enter", enables, &*sees);
+    assert_eq!(r.error, None, "{r:?}");
+    assert_eq!(fake.state().inputs, ["press 1 keys"]);
+    let order = sees.0.lock().unwrap().clone();
+    assert_eq!(order.first(), Some(&"enabled"), "{order:?}");
+    assert_eq!(order.last(), Some(&"keyboard"), "{order:?}");
+}
+
+#[test]
+fn enter_goes_out_after_the_wait_when_the_default_button_stays_disabled() {
+    let (fake, r, took) = enter_in_a_dialog("enter", |_| (), &Meantime(|| ()));
+    assert!(took >= ENABLE_WAIT, "{took:?}");
+    assert_eq!(r.error, None, "{r:?}");
+    assert_eq!(fake.state().inputs, ["press 1 keys"]);
+}
+
+#[test]
+fn a_stop_the_person_or_another_window_during_the_wait_of_enter_sends_nothing() {
+    type Then = fn(&Fake);
+    let stop: Then = |f| f.hub.guard.stop("the person said stop");
+    let person: Then = |f| f.hub.guard.note_user_input();
+    let other: Then = |f| {
+        f.state().windows[0].focused = false;
+        f.state().windows.insert(0, window(2, "Other", true));
+        f.hub.windows_dirty();
+        enables_save(f);
+    };
+    for (what, then, code) in [
+        ("stop", stop, ErrorCode::Stopped),
+        ("person", person, ErrorCode::Paused),
+        ("another window", other, ErrorCode::Refused),
+    ] {
+        let (fake, r, took) = enter_in_a_dialog("enter", then, &Meantime(|| ()));
+        assert_eq!(r.error, Some(code), "{what}: {r:?}");
+        assert!(fake.state().inputs.is_empty(), "{what}: {r:?}");
+        assert!(took < ENABLE_WAIT, "{what}: {took:?}");
+    }
+}
+
+#[test]
+fn only_enter_alone_waits_and_only_for_a_default_button_that_is_disabled() {
+    let time = |chord: &str, default: Option<&'static str>, enabled: bool| {
+        let fake = save_dialog();
+        fake.state().default_button = default;
+        fake.state().node_mut(1, "Save").enabled = enabled;
+        let d = fake.desktop();
+        let started = Instant::now();
+        let step = Step::Key {
+            chord: chord.into(),
+        };
+        let out = d.act(&[step], true);
+        assert_eq!(out[0].error, None, "{:?}", out[0]);
+        started.elapsed()
+    };
+    let waits = time("enter", Some("Save"), false);
+    assert!(waits >= ENABLE_WAIT, "{waits:?}");
+    for (chord, default, enabled) in [
+        ("escape", Some("Save"), false),
+        ("ctrl+enter", Some("Save"), false),
+        ("enter", None, false),
+        ("enter", Some("Save"), true),
+    ] {
+        let took = time(chord, default, enabled);
+        assert!(took < waits, "{chord} {default:?} {enabled}: {took:?}");
+    }
 }
 
 #[test]
