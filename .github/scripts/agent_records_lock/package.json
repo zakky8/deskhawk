@@ -1,0 +1,8 @@
+{
+  "name": "deskhawk-agent-records",
+  "description": "The MCP Inspector for agent_records.py. package-lock.json locks it and all that it needs.",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/inspector": "2.20.0"
+  }
+}

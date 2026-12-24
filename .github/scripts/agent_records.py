@@ -1,6 +1,6 @@
 """Make a record of what `deskhawk` does for agent programs, on this machine.
 
-usage: agent_records.py OUT_FILE [--program PATH] [--inspector VERSION] [--client VERSION]
+usage: agent_records.py OUT_FILE [--program PATH]
        agent_records.py records/agents-linux.md
        agent_records.py --dry-run
 
@@ -23,17 +23,25 @@ home folder of its own. Of yours it is handed only the folder of Node.js on PATH
 
 The installs of the two clients get an environment made for them too: PATH, a
 language, and new folders for home, caches and temporary files. npm and pip are
-told to use no settings file of yours. Of your variables the installs are handed
-only those in PASSED_ON, for a network with a proxy or a certificate of its own;
-a proxy's address that has a sign-in in it is left out.
+told to use no settings file of yours, and so is the `npx` that calls the
+Inspector; only a file `npmrc` inside npm's own folder cannot be turned off. Of
+your variables the installs are handed only those in PASSED_ON, for a network
+with a proxy or a certificate of its own; a proxy's address that has a sign-in
+in it is left out. Nothing that is installed or run can read from your terminal.
 
 What still runs with your own environment and home folder: `cargo build`, when
 no PATH is given, and the questions for the commit and for the versions of
 cargo, Node.js, npm and DeskHawk.
 
-The two clients are installed at an exact version. The packages that they need
-are not locked: npm and pip take what fits on that day. npm runs no install
-script of a package. pip can run code of a package that has no wheel. What is
+The two clients and every package that they need are locked, each to one version
+and the checksums of its files, in the folder agent_records_lock:
+package-lock.json for the Inspector (`npm ci`), requirements.txt for the
+Python client (`pip --require-hashes`). A file with another checksum is refused.
+npm runs no install script of a package, and pip takes only wheels, so no code of
+a package runs while it is installed. Not locked: Node.js, npm, Python and the
+pip that comes with it. To test another version, change package.json or
+requirements.txt there and make the lock again (`npm install
+--package-lock-only`; the command at the top of requirements.txt). What is
 installed is then run, as you, by the parts. Your other variables and the place
 of your home folder are not handed to it, but that is no sandbox: code that runs
 as you can still read the files in your real home folder and, on Linux, the
@@ -48,8 +56,9 @@ the network for the build and the two installs. After the build it takes less
 than a minute.
 
 Exit code: 0 when every part ran and nothing differed from what is expected, 1
-when something did (the record says what), 2 when it could not run at all. A
-difference that KNOWN names is printed and in the record, and counts as
+when something did (the record says what), 2 when it could not run to its end,
+for instance when the build or an install failed. OUT_FILE is then not written.
+A difference that KNOWN names is printed and in the record, and counts as
 expected.
 """
 
@@ -67,10 +76,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SKILL = REPO / "skills" / "deskhawk" / "SKILL.md"
+LOCKS = REPO / ".github" / "scripts" / "agent_records_lock"
 PATIENCE = 60
 
 # Where each program's own documentation says that it reads a personal skill
@@ -254,13 +265,16 @@ class Record:
         path = os.pathsep.join([str(self.work / "bin"), node, "/usr/bin", "/bin"])
         return {"HOME": str(home), "PATH": path, "LANG": "C.UTF-8", **extra}
 
-    def run(self, args, env=None, cwd=None, quiet_stdout=False, timeout=PATIENCE):
-        """Run a command, write it and its whole output down, and return both."""
+    def run(self, args, env=None, cwd=None, quiet_stdout=False, timeout=PATIENCE, also=None):
+        """Run a command, write it and its whole output down, and return both.
+
+        The variables in `also` are not written down here: the caller does.
+        """
         env = {k: str(v) for k, v in (env or {}).items()}
         try:
             done = subprocess.run(
                 args,
-                env=self.env(env),
+                env=self.env({**(also or {}), **env}),
                 cwd=cwd or self.work,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -506,14 +520,31 @@ def counted(record, who, listed, results):
     return line
 
 
+def npm_settings(base):
+    """What tells npm and npx to use nothing from outside `base`."""
+    return {
+        "NPM_CONFIG_CACHE": str(base / "cache" / "npm"),
+        # Two files that are never made: no settings from outside.
+        "NPM_CONFIG_USERCONFIG": str(base / "npmrc-user"),
+        "NPM_CONFIG_GLOBALCONFIG": str(base / "npmrc-global"),
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "NPM_CONFIG_UPDATE_NOTIFIER": "false",
+    }
+
+
 def part_inspector(record, version):
+    # Offline, so that npx can run nothing but what the lock installed.
+    also = {**npm_settings(record.work / "install"), "NPM_CONFIG_OFFLINE": "true"}
     record.say(f"## The MCP Inspector {version}, command line mode", "")
     record.say(
-        "Installed with `npm install --ignore-scripts @modelcontextprotocol/inspector@" + version + "` "
-        "in an environment made for it, and called as "
-        "its README says, `npx @modelcontextprotocol/inspector --cli COMMAND --method METHOD`. The "
-        "server is `deskhawk mcp` in front of an engine host with the pretend desktop, as an app "
-        "would get it; `-e` hands it the names of that host's folder and socket.",
+        "Installed with `npm ci --ignore-scripts` from the lock file "
+        "`.github/scripts/agent_records_lock/package-lock.json`, in an environment made for it, and "
+        "called as its README says, `npx @modelcontextprotocol/inspector --cli COMMAND --method "
+        "METHOD`. The server is `deskhawk mcp` in front of an engine host with the pretend desktop, "
+        "as an app would get it; `-e` hands it the names of that host's folder and socket. Each call "
+        "of `npx` also got these variables, which are not repeated below: "
+        + ", ".join(f"`{name}={record.clean(value)}`" for name, value in also.items())
+        + ".",
         "",
     )
     host = Host(record, "inspector")
@@ -522,18 +553,22 @@ def part_inspector(record, version):
         pairs = [word for k, v in host.env.items() for word in ("-e", f"{k}={v}")]
         call = ["npx", "@modelcontextprotocol/inspector", "--cli", *pairs, "deskhawk", "mcp"]
         folder = record.work / "inspector"
-        record.run([*call, "--method", "initialize"], cwd=folder)
-        out, code = record.run([*call, "--method", "tools/list"], cwd=folder)
+        _, code = record.run([*call, "--method", "initialize"], cwd=folder, also=also)
+        record.expect("the Inspector connects", code == 0, code)
+        out, code = record.run([*call, "--method", "tools/list"], cwd=folder, also=also)
         record.expect("the Inspector lists the tools", code == 0, code)
         listed = [tool["name"] for tool in first_json(out).get("tools", [])]
         record.say("The same with the Inspector's check of the schemas in full, its list left out:", "")
-        record.run([*call, "--method", "tools/list", "--strict"], cwd=folder, quiet_stdout=True)
+        strict = [*call, "--method", "tools/list", "--strict"]
+        _, code = record.run(strict, cwd=folder, quiet_stdout=True, also=also)
+        record.expect("the Inspector's check of the schemas passes", code == 0, code)
         ref, results = "e1", []
         for name, arguments in CALLS:
             given = json.dumps(with_ref(arguments, ref))
             out, code = record.run(
                 [*call, "--method", "tools/call", "--tool-name", name, "--tool-args-json", given],
                 cwd=folder,
+                also=also,
             )
             answer = first_json(out)
             results.append((name, code != 0 or answer.get("isError") is not False))
@@ -581,7 +616,8 @@ async def client_main():
 def part_sdk(record, version):
     record.say(f"## The client of the official MCP Python SDK, `mcp` {version}", "")
     record.say(
-        "Installed from PyPI into a virtual environment. This script calls itself with "
+        "Installed from PyPI into a virtual environment, with `--require-hashes` from "
+        "`.github/scripts/agent_records_lock/requirements.txt`. This script calls itself with "
         "`--sdk-client` there: it starts `deskhawk mcp` with the SDK's `Client`, lists the tools "
         "and calls each one once. The engine host behind it has the pretend desktop.",
         "",
@@ -756,7 +792,8 @@ def part_hosts(record):
 
 def output_of(*args):
     try:
-        done = subprocess.run(args, capture_output=True, text=True, cwd=REPO, timeout=PATIENCE)
+        how = {"capture_output": True, "text": True, "stdin": subprocess.DEVNULL}
+        done = subprocess.run(args, cwd=REPO, timeout=PATIENCE, **how)
         return (done.stdout.strip() or done.stderr.strip()).split("\n")[0]
     except (OSError, subprocess.TimeoutExpired):
         return "not here"
@@ -788,8 +825,9 @@ def header(record, program, built):
     record.say(
         "In commands and outputs `$WORK` stands for the temporary folder of the run and `$REPO` for "
         "the checkout, colour codes are left out, and `[long dash]` stands for that character. "
-        "Nothing else is changed. Each command got only the variables shown before it, `PATH`, "
-        "`LANG` and, where none is shown, an empty `HOME` made for the run. `deskhawk` is the "
+        "Nothing else is changed. Each command got only the variables shown before it or "
+        "named at the head of its part, `PATH`, `LANG` and, where none is shown, an empty `HOME` made "
+        "for the run. `deskhawk` is the "
         "program named above. Every engine is the pretend desktop: a few made-up windows, no real "
         "app and no model.",
         "",
@@ -821,11 +859,7 @@ def install_env(work, given):
         "TMPDIR": str(base / "tmp"),
         "XDG_CACHE_HOME": str(base / "cache"),
         "XDG_CONFIG_HOME": str(base / "config"),
-        "NPM_CONFIG_CACHE": str(base / "cache" / "npm"),
-        # Two files that are never made: no settings from outside.
-        "NPM_CONFIG_USERCONFIG": str(base / "npmrc-user"),
-        "NPM_CONFIG_GLOBALCONFIG": str(base / "npmrc-global"),
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        **npm_settings(base),
         "PIP_CACHE_DIR": str(base / "cache" / "pip"),
         "PIP_CONFIG_FILE": os.devnull,
     }
@@ -836,42 +870,54 @@ def install_env(work, given):
     return env
 
 
-def install_commands(work, args):
-    """The commands of the two installs, at the versions asked for."""
-    package = f"@modelcontextprotocol/inspector@{args.inspector}"
-    npm = ["npm", "install", "--ignore-scripts", "--no-fund", "--no-audit"]
-    python = work / "client" / "bin" / "python"
+def locked_versions():
+    """The versions of the Inspector and of the Python client in the lock files."""
+    lock = json.loads((LOCKS / "package-lock.json").read_text(encoding="utf-8"))
+    inspector = lock["packages"]["node_modules/@modelcontextprotocol/inspector"]["version"]
+    wanted = (LOCKS / "requirements.txt").read_text(encoding="utf-8")
+    return inspector, re.search(r"^mcp==([^ ;\\]+)", wanted, re.M).group(1)
+
+
+def install_commands(work):
+    """The commands of the two installs, both from the lock files."""
+    npm = ["npm", "ci", "--ignore-scripts", "--no-fund", "--no-audit"]
+    pip = [str(work / "client" / "bin" / "python"), "-m", "pip", "install", "-q"]
+    pip += ["--disable-pip-version-check", "--require-hashes", "--only-binary", ":all:"]
     return [
-        [*npm, "--prefix", str(work / "inspector"), package],
+        [*npm, "--prefix", str(work / "inspector")],
         [sys.executable, "-m", "venv", str(work / "client")],
-        [str(python), "-m", "pip", "install", "-q", f"mcp=={args.client}"],
+        [*pip, "-r", str(LOCKS / "requirements.txt")],
     ]
 
 
-def install(work, args):
+def install(work):
     """The two clients, from npm and PyPI."""
     env = install_env(work, os.environ)
     for name in ("HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"):
         Path(env[name]).mkdir(parents=True)
     (work / "inspector").mkdir()
-    first, *others = install_commands(work, args)
+    for name in ("package.json", "package-lock.json"):
+        shutil.copyfile(LOCKS / name, work / "inspector" / name)
     # In `work`, so that no settings file of the folder this was started in counts.
-    npm = subprocess.Popen(first, env=env, cwd=work)
+    how = {"env": env, "cwd": work, "stdin": subprocess.DEVNULL}
+    first, *others = install_commands(work)
+    npm = subprocess.Popen(first, **how)
     try:
         for command in others:
-            subprocess.run(command, env=env, cwd=work, check=True)
+            subprocess.run(command, check=True, **how)
     finally:
         code = npm.wait()
     if code != 0:
-        raise RuntimeError(f"npm could not install {first[-1]}")
+        raise subprocess.CalledProcessError(code, first)
 
 
-def dry_run(args):
+def dry_run():
     """Say what the installs would run, and with which variables."""
-    work = Path("$WORK")
-    for command in install_commands(work, args):
-        print(" ".join(command))
-    print("variables:", ", ".join(sorted(install_env(work, os.environ))))
+    for command in install_commands(Path("$WORK")):
+        # The name of this Python alone: its folder can name the person.
+        words = [Path(word).name if word == sys.executable else word for word in command]
+        print(" ".join(words).replace(str(REPO), "$REPO"))
+    print("variables:", ", ".join(sorted(install_env(Path("$WORK"), os.environ))))
 
 
 def exit_code(record):
@@ -883,47 +929,30 @@ def exit_code(record):
     return 1 if record.odd else 0
 
 
-def main():
-    if sys.argv[1:] == ["--sdk-client"]:
-        asyncio.run(client_main())
-        return 0
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("out", type=Path, metavar="OUT_FILE", nargs="?")
-    parser.add_argument("--dry-run", action="store_true", help="print the installs, run nothing")
-    parser.add_argument("--program", type=Path, help="a built deskhawk; otherwise it is built")
-    parser.add_argument("--inspector", default="2.20.0", metavar="VERSION")
-    parser.add_argument("--client", default="2.4.1", metavar="VERSION")
-    args = parser.parse_args()
-    if args.dry_run:
-        dry_run(args)
-        return 0
-    if args.out is None:
-        parser.error("OUT_FILE is missing")
-    if os.name != "posix":
-        print("this script runs on Linux and macOS only", file=sys.stderr)
-        return 2
-    out = args.out.resolve()
-    if args.program:
-        program, built = args.program.resolve(), "given to the script"
+def make(out, given):
+    """Build, install, run the four parts and write the record. Returns the exit code."""
+    if given:
+        program, built = given.resolve(), "given to the script"
     else:
-        subprocess.run(["cargo", "build", "--locked", "-p", "deskhawk"], cwd=REPO, check=True)
+        build = ["cargo", "build", "--locked", "-p", "deskhawk"]
+        subprocess.run(build, cwd=REPO, check=True, stdin=subprocess.DEVNULL)
         target = Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target"))
         program, built = target / "debug" / "deskhawk", "`cargo build --locked -p deskhawk`"
     if not program.is_file():
-        print(f"{program} is not a file", file=sys.stderr)
-        return 2
+        raise FileNotFoundError(f"{program} is not a file")
 
     work = Path(tempfile.mkdtemp(prefix="deskhawk-records-")).resolve()
     record = Record(work)
     try:
         (work / "bin").mkdir()
         (work / "bin" / "deskhawk").symlink_to(program)
-        install(work, args)
+        install(work)
+        inspector_version, client_version = locked_versions()
         header(record, program, built)
         at = len(record.lines)
         skill = part_skill(record)
-        inspector = part_inspector(record, args.inspector)
-        sdk, checks = part_sdk(record, args.client)
+        inspector = part_inspector(record, inspector_version)
+        sdk, checks = part_sdk(record, client_version)
         hosts = part_hosts(record)
         summary = Record(work)
         summary.say("## Counts", "")
@@ -947,6 +976,33 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     print(f"written: {out}")
     return exit_code(record)
+
+
+def main():
+    if sys.argv[1:] == ["--sdk-client"]:
+        asyncio.run(client_main())
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("out", type=Path, metavar="OUT_FILE", nargs="?")
+    parser.add_argument("--dry-run", action="store_true", help="print the installs, run nothing")
+    parser.add_argument("--program", type=Path, help="a built deskhawk; otherwise it is built")
+    args = parser.parse_args()
+    if args.dry_run:
+        dry_run()
+        return 0
+    if args.out is None:
+        parser.error("OUT_FILE is missing")
+    if platform.system() == "Windows":
+        print("this script runs on Linux and macOS only", file=sys.stderr)
+        return 2
+    try:
+        return make(args.out.resolve(), args.program)
+    except (OSError, subprocess.SubprocessError) as why:
+        print(f"could not run to its end, no record written: {why}", file=sys.stderr)
+    except Exception:
+        traceback.print_exc()
+        print("could not run to its end, no record written", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

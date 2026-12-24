@@ -1,13 +1,16 @@
 """Tests of agent_records.py that install nothing and start no program.
 
-Run by hand with `python -I .github/scripts/agent_records_tests.py`, on any
-system. They need no package and no network.
+Run with `python -I .github/scripts/agent_records_tests.py`, on any system; CI
+runs them on Linux. They need no package and no network.
 """
 
 import contextlib
 import importlib.util
 import io
+import json
 import pathlib
+import re
+import subprocess
 import sys
 import tempfile
 import types
@@ -19,9 +22,6 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("agent_records", HERE / "agent_records.py")
 records = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(records)
-
-VERSIONS = types.SimpleNamespace(inspector="2.20.0", client="2.4.1")
-
 
 class Installs(unittest.TestCase):
     """What the installs of the two clients get, and what they are."""
@@ -65,11 +65,38 @@ class Installs(unittest.TestCase):
                      "NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "PIP_CACHE_DIR"):
             self.assertIn(self.work, pathlib.Path(self.env[name]).parents, name)
 
-    def test_the_two_clients_have_exact_versions_and_npm_runs_no_script(self):
-        npm, _, pip = records.install_commands(self.work, VERSIONS)
-        self.assertIn("--ignore-scripts", npm)
-        self.assertEqual(npm[-1], "@modelcontextprotocol/inspector@2.20.0")
-        self.assertEqual(pip[-1], "mcp==2.4.1")
+    def test_npx_gets_the_settings_of_the_install(self):
+        settings = records.npm_settings(self.work / "install")
+        self.assertEqual({name: self.env[name] for name in settings}, settings)
+
+    def test_the_two_installs_take_only_what_is_locked_and_run_no_script(self):
+        npm, _, pip = records.install_commands(self.work)
+        self.assertEqual(npm[:3], ["npm", "ci", "--ignore-scripts"])
+        self.assertIn("--require-hashes", pip)
+        self.assertEqual(pip[pip.index("--only-binary") + 1], ":all:")
+        self.assertEqual(pip[-2:], ["-r", str(records.LOCKS / "requirements.txt")])
+
+    def test_every_package_is_locked_to_a_version_and_a_checksum(self):
+        lock = json.loads((records.LOCKS / "package-lock.json").read_text(encoding="utf-8"))
+        wanted = json.loads((records.LOCKS / "package.json").read_text(encoding="utf-8"))
+        root, *packages = lock["packages"].values()
+        self.assertEqual(root["dependencies"], wanted["dependencies"])
+        self.assertGreater(len(packages), 100)
+        for package in packages:
+            self.assertTrue(package["resolved"].startswith("https://registry.npmjs.org/"), package)
+            self.assertTrue(package["integrity"].startswith("sha512-"), package)
+        text = (records.LOCKS / "requirements.txt").read_text(encoding="utf-8")
+        text = re.sub(r"^#.*\n", "", text, flags=re.M).replace("\\\n", "")
+        lines = text.splitlines()
+        self.assertGreater(len(lines), 20)
+        for line in lines:
+            self.assertRegex(line, r"^[a-z0-9-]+==[0-9][^ ]* .*--hash=sha256:[0-9a-f]{64}\b")
+
+    def test_the_versions_come_from_the_locks(self):
+        inspector, client = records.locked_versions()
+        wanted = json.loads((records.LOCKS / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(wanted["dependencies"], {"@modelcontextprotocol/inspector": inspector})
+        self.assertRegex(client, r"^\d+\.\d+\.\d+$")
 
     def test_each_command_of_an_install_is_given_that_environment(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -78,26 +105,70 @@ class Installs(unittest.TestCase):
                  mock.patch.object(records.subprocess, "run") as run, \
                  mock.patch.dict(records.os.environ, self.PERSON, clear=True):
                 npm.return_value.wait.return_value = 0
-                records.install(work, VERSIONS)
+                records.install(work)
                 wanted = records.install_env(work, records.os.environ)
             calls = [*npm.call_args_list, *run.call_args_list]
             self.assertEqual(len(calls), 3)
             for call in calls:
                 self.assertEqual(call.kwargs["env"], wanted)
                 self.assertEqual(call.kwargs["cwd"], work)
+                self.assertEqual(call.kwargs["stdin"], subprocess.DEVNULL)
             self.assertTrue(pathlib.Path(calls[0].kwargs["env"]["HOME"]).is_dir())
+            for name in ("package.json", "package-lock.json"):
+                copied = (work / "inspector" / name).read_bytes()
+                self.assertEqual(copied, (records.LOCKS / name).read_bytes())
 
     def test_a_dry_run_runs_nothing_and_prints_no_value(self):
         said = io.StringIO()
         with mock.patch.object(records.subprocess, "Popen", side_effect=AssertionError), \
              mock.patch.object(records.subprocess, "run", side_effect=AssertionError), \
              mock.patch.dict(records.os.environ, self.PERSON, clear=True), \
+             mock.patch.object(sys, "executable", "/home/person/python/bin/python3"), \
              mock.patch.object(sys, "argv", ["agent_records.py", "--dry-run"]), \
              contextlib.redirect_stdout(said):
             self.assertEqual(records.main(), 0)
         self.assertIn("HTTPS_PROXY", said.getvalue())
-        self.assertNotIn("proxy.example", said.getvalue())
-        self.assertNotIn("GITHUB_TOKEN", said.getvalue())
+        self.assertIn("\npython3 -m venv ", said.getvalue())
+        for word in ("proxy.example", "GITHUB_TOKEN", "/home/person", str(records.REPO)):
+            self.assertNotIn(word, said.getvalue())
+
+
+class ExitCodes(unittest.TestCase):
+    """A run that ends early has the exit code 2 and writes no record."""
+
+    def end(self, *patches, given=()):
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            out = pathlib.Path(folder) / "record.md"
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                argv = ["agent_records.py", str(out), *given]
+                stack.enter_context(mock.patch.object(sys, "argv", argv))
+                stack.enter_context(mock.patch.object(records.platform, "system", lambda: "Linux"))
+                stack.enter_context(contextlib.redirect_stderr(said))
+                code = records.main()
+            self.assertFalse(out.exists())
+        self.assertIn("no record written", said.getvalue())
+        return code
+
+    def test_a_build_that_fails(self):
+        failed = subprocess.CalledProcessError(101, ["cargo", "build"])
+        self.assertEqual(self.end(mock.patch.object(records.subprocess, "run", side_effect=failed)), 2)
+
+    def test_a_program_that_is_not_there(self):
+        self.assertEqual(self.end(given=["--program", str(HERE / "no-such-program")]), 2)
+
+    def test_an_install_that_fails(self):
+        for npm_code, pip_failure in [(1, None), (0, subprocess.CalledProcessError(1, ["pip"]))]:
+            with mock.patch.object(records.subprocess, "Popen") as npm:
+                npm.return_value.wait.return_value = npm_code
+                pip = mock.patch.object(records.subprocess, "run", side_effect=pip_failure)
+                link = mock.patch.object(records.Path, "symlink_to")
+                self.assertEqual(self.end(pip, link, given=["--program", __file__]), 2)
+
+    def test_a_part_that_breaks(self):
+        self.assertEqual(self.end(mock.patch.object(records, "make", side_effect=KeyError("x"))), 2)
 
 
 class SkillPlaces(unittest.TestCase):
