@@ -511,6 +511,11 @@ impl LinuxSystem {
                 let index = bus::body::<i32>(&Some(index))
                     .filter(|i| *i >= 0)
                     .ok_or_else(|| Error::os("the element did not tell its place in its parent"))?;
+                if self.is_gtk4(&object.bus)? && !self.tells_its_place(object, &parent)? {
+                    return Err(Error::refused(
+                        "the list holds rows that it does not show, and a GTK 4 program does not tell which of all its rows this one is; choose it with the keyboard, or with a click at its place",
+                    ));
+                }
                 return self.ask(
                     &Call::method(&parent, bus::SELECTION, "SelectChild", Args::I32(index)),
                     "the app did not select the element",
@@ -711,7 +716,8 @@ impl System for LinuxSystem {
             Counts::Content => Places::Inside(Some(&inside)),
             Counts::Wrong => Places::Inside(None),
         };
-        reader::read(&self.a11y, &frame, &places, deadline)
+        let rows_tell_late = self.is_gtk4(&frame.bus)?;
+        reader::read(&self.a11y, &frame, &places, rows_tell_late, deadline)
     }
 
     fn is_silent(&self, id: u64) -> bool {

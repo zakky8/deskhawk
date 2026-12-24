@@ -9,7 +9,7 @@ use deskhawk_core::{Rect, Result};
 use deskhawk_scene::scene::RawNode;
 
 use crate::roles::{self, Extra, Facts, Ifaces, TextUse, STATE_MANAGES_DESCENDANTS};
-use crate::roles::{ROLE_MENU, STATE_EXPANDED, STATE_SELECTED};
+use crate::roles::{ROLE_MENU, STATE_EXPANDED, STATE_SELECTABLE, STATE_SELECTED};
 use crate::system::Handle;
 
 /// A read stops here and is marked truncated.
@@ -265,8 +265,12 @@ pub fn kids_of(object: &Handle, app: Option<&str>, role: u32, states: u64) -> Ki
     }
 }
 
-/// The facts of every walked object.
-pub fn all_facts(walked: &[Walked]) -> Vec<Facts> {
+/// The facts of every walked object. `rows_tell_late` is what
+/// [`roles::made_with_gtk4`] says of the program: there a row of a list
+/// that selects its children counts as one that can be selected, also
+/// before it says so, or `select` would be refused for every row that was
+/// never selected.
+pub fn all_facts(walked: &[Walked], rows_tell_late: bool) -> Vec<Facts> {
     walked
         .iter()
         .map(|w| {
@@ -274,7 +278,13 @@ pub fn all_facts(walked: &[Walked]) -> Vec<Facts> {
                 .parent
                 .and_then(|p| walked.get(p))
                 .is_some_and(|p| p.row.ifaces.has(Ifaces::SELECTION));
-            roles::facts(w.row.role, w.row.states, w.row.ifaces, parent_selects)
+            let late = rows_tell_late && parent_selects && roles::is_list_row(w.row.role);
+            let states = if late {
+                w.row.states | STATE_SELECTABLE
+            } else {
+                w.row.states
+            };
+            roles::facts(w.row.role, states, w.row.ifaces, parent_selects)
         })
         .collect()
 }
@@ -656,6 +666,45 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_tells_late_is_selected_by_its_list() {
+        // The list of zenity 4.0.1 with GTK 4.14.5, as read on 2026-12-24: the
+        // row that is selected says so, and a row whose selection has never
+        // changed says nothing about selection. The list selects each of them
+        // when it is asked.
+        let mut f = Fake::default();
+        f.add("win", ROLE_FRAME, &["list", "box"]);
+        f.add("list", ROLE_LIST, &["apple", "banana", "label"]);
+        f.add("apple", ROLE_TABLE_ROW, &[]);
+        f.add("banana", ROLE_TABLE_ROW, &[]);
+        f.add("label", ROLE_LABEL, &[]);
+        f.add("box", ROLE_PANEL, &["item"]);
+        f.add("item", ROLE_LIST_ITEM, &[]);
+        f.rows.get_mut(&h("list")).unwrap().ifaces = Ifaces(Ifaces::COMPONENT | Ifaces::SELECTION);
+        f.rows.get_mut(&h("apple")).unwrap().states |= STATE_SELECTABLE | STATE_SELECTED;
+        let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+        let of = |facts: &[Facts], name: &str| {
+            let at = walked.iter().position(|w| w.row.name == name).unwrap();
+            facts[at]
+        };
+
+        // A program whose rows say at once what they are: nothing is added.
+        let told = all_facts(&walked, false);
+        assert!(of(&told, "apple").can_select);
+        assert!(!of(&told, "banana").can_select);
+        assert_eq!(of(&told, "banana").selected, None);
+
+        let late = all_facts(&walked, true);
+        assert!(of(&late, "banana").can_select);
+        assert!(of(&late, "banana").selected_by_parent);
+        assert_eq!(of(&late, "banana").selected, Some(false));
+        assert_eq!(of(&late, "apple").selected, Some(true));
+        // Only a row, and only one whose parent selects.
+        assert!(!of(&late, "label").can_select);
+        assert!(!of(&late, "item").can_select);
+        assert!(!of(&late, "list").can_select);
+    }
+
+    #[test]
     fn a_deadline_ends_the_walk_with_its_error() {
         let mut f = Fake::default();
         f.add("win", ROLE_FRAME, &["a"]);
@@ -690,7 +739,7 @@ mod tests {
         f.rows.get_mut(&h("bar")).unwrap().ifaces = Ifaces(Ifaces::COMPONENT | Ifaces::VALUE);
 
         let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
-        let facts = all_facts(&walked);
+        let facts = all_facts(&walked, false);
         let needs = plan_reads(&walked, &facts);
         let by_name: HashMap<&str, Need> = walked
             .iter()
@@ -739,7 +788,7 @@ mod tests {
             f.rows.get_mut(&h(k)).unwrap().ifaces = Ifaces(Ifaces::TEXT);
         }
         let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
-        let needs = plan_reads(&walked, &all_facts(&walked));
+        let needs = plan_reads(&walked, &all_facts(&walked, false));
         assert_eq!(needs.iter().filter(|n| n.text).count(), MAX_TEXT_READS);
     }
 
@@ -754,7 +803,7 @@ mod tests {
         f.rows.get_mut(&h("item")).unwrap().states |= STATE_SELECTABLE | STATE_SELECTED;
         f.rows.get_mut(&h("far")).unwrap().states |= STATE_SELECTABLE;
         let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
-        let facts = all_facts(&walked);
+        let facts = all_facts(&walked, false);
         let extras = vec![
             Extra {
                 rect: Some(Rect::new(0, 0, 400, 300)),
@@ -823,7 +872,7 @@ mod tests {
                     ..Default::default()
                 })
                 .collect();
-            let nodes = build_nodes(&walked, &all_facts(&walked), &extras, (0, 0));
+            let nodes = build_nodes(&walked, &all_facts(&walked, false), &extras, (0, 0));
             let hidden: Vec<&str> = nodes
                 .iter()
                 .filter(|n| n.offscreen)

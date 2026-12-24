@@ -18,6 +18,7 @@ use super::reader::{self, COORD_WINDOW};
 use super::{LinuxSystem, LIST_DEADLINE};
 use crate::engine::lock;
 use crate::places::{self, Counts, Inside, LAYER_POPUP};
+use crate::roles;
 use crate::system::Handle;
 use crate::tree::{MAX_DEPTH, NULL_PATH};
 
@@ -52,6 +53,37 @@ impl LinuxSystem {
     pub(super) fn counts(&self, bus: &str) -> Result<Counts> {
         let (name, version) = self.toolkit(bus)?;
         Ok(places::counts(&name, &version))
+    }
+
+    pub(super) fn is_gtk4(&self, bus: &str) -> Result<bool> {
+        let (name, version) = self.toolkit(bus)?;
+        Ok(roles::made_with_gtk4(&name, &version))
+    }
+
+    /// Is the place that this row of a GTK 4 program tells the one that the
+    /// `SelectChild` of its list takes? It is while the list shows every row
+    /// that it holds. A long list keeps rows that are scrolled out of sight,
+    /// and a list with a filter those that it leaves out. In both another row
+    /// was selected than the one that was meant (seen 2026-12-24 with GTK
+    /// 4.14.5).
+    pub(super) fn tells_its_place(&self, row: &Handle, list: &Handle) -> Result<bool> {
+        let ask = |call: Call| self.a11y.call(Speed::Fast, &call);
+        let role = ask(Call::method(row, bus::ACCESSIBLE, "GetRole", Args::None))?;
+        let role = bus::body::<u32>(&Some(role))
+            .ok_or_else(|| Error::os("the element did not tell what it is"))?;
+        if !roles::can_have_hidden_rows(role) {
+            return Ok(true);
+        }
+        let shown = ask(Call::get(list, bus::ACCESSIBLE, "ChildCount"))?;
+        let shown = bus::property::<i32>(&Some(shown))
+            .ok_or_else(|| Error::os("the list did not tell how many rows it shows"))?;
+        let next = Args::I32(shown);
+        roles::all_rows_show(ask(Call::method(
+            list,
+            bus::SELECTION,
+            "IsChildSelected",
+            next,
+        )))
     }
 
     /// Does the app of this window tell places inside its windows only?

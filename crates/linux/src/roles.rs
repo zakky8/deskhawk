@@ -11,7 +11,7 @@
 //! `interface.rs`, and the protocol XML it bundles) and at-spi2-core's
 //! `atspi-constants.h` for what each state means.
 
-use deskhawk_core::Rect;
+use deskhawk_core::{ErrorCode, Rect, Result};
 use deskhawk_scene::scene::{RawNode, RuntimeId};
 
 // ---------------------------------------------------------------- roles
@@ -767,6 +767,47 @@ pub fn held_by_a_press(toolkit: &str, version: &str) -> bool {
     }
 }
 
+/// Is this program made with GTK 4? Its lists differ in two ways, both seen on
+/// 2026-12-24 with GTK 4.14.5. Other versions of GTK 4 were not tried and are
+/// taken to do the same.
+///
+/// A row says that it can be selected only once its selection has changed.
+/// Until then it has neither the state "selectable" nor "selected", and its
+/// list selects it all the same when it is asked (`Selection.SelectChild`).
+///
+/// A row tells its place among the rows that the list shows, and
+/// `SelectChild` counts those too that the list holds and does not show. See
+/// [`all_rows_show`].
+pub fn made_with_gtk4(toolkit: &str, version: &str) -> bool {
+    toolkit.eq_ignore_ascii_case("gtk") && major(version).is_some_and(|major| major >= 4)
+}
+
+/// Can the parent of an element of this role hold others like it that it does
+/// not show? In a program made with GTK 4 a list, a grid and a flow box can,
+/// and [`all_rows_show`] tells whether one does. The tabs of a notebook and of
+/// a stack switcher are left out: those two answer for any number, also one
+/// that no tab has (seen on 2026-12-24 with GTK 4.14.5).
+pub fn can_have_hidden_rows(role: u32) -> bool {
+    role != ROLE_PAGE_TAB
+}
+
+/// Does a list show every row that it holds? `next` is its answer to whether
+/// the child after the last one it shows is selected. An answer means that
+/// there is such a child, and an error that there is none. A list that did not
+/// answer in time, or that is gone, has said neither.
+pub fn all_rows_show<T>(next: Result<T>) -> Result<bool> {
+    match next {
+        Ok(_) => Ok(false),
+        Err(e) if matches!(e.code, ErrorCode::Timeout | ErrorCode::StaleRef) => Err(e),
+        Err(_) => Ok(true),
+    }
+}
+
+/// Is this a row of a list?
+pub fn is_list_row(role: u32) -> bool {
+    matches!(role, ROLE_TABLE_ROW | ROLE_LIST_ITEM)
+}
+
 /// The first number of a version.
 pub fn major(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
@@ -788,6 +829,8 @@ pub fn scrolled_value(current: f64, min: f64, max: f64, step: f64, notches: i32)
 
 #[cfg(test)]
 mod tests {
+    use deskhawk_core::Error;
+
     use super::*;
     use deskhawk_scene::scene::role_name;
 
@@ -1030,6 +1073,48 @@ mod tests {
             facts(ROLE_RADIO_BUTTON, LIVE, Ifaces(Ifaces::ACTION), false).selected,
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_list_a_grid_and_a_flow_box_are_asked_for_hidden_rows_and_tabs_are_not() {
+        for role in [ROLE_LIST_ITEM, ROLE_TABLE_ROW, ROLE_TABLE_CELL] {
+            assert!(can_have_hidden_rows(role), "{role}");
+        }
+        assert!(!can_have_hidden_rows(ROLE_PAGE_TAB));
+    }
+
+    #[test]
+    fn a_list_that_has_a_child_after_the_last_one_it_shows_does_not_show_all() {
+        // What GTK 4.14.5 answers for a list of 300 rows, and for one of 3.
+        assert_eq!(all_rows_show(Ok(false)), Ok(false));
+        assert_eq!(all_rows_show(Ok(true)), Ok(false));
+        let no_child = Error::os("the app answered with the error InvalidArgs");
+        assert_eq!(all_rows_show::<bool>(Err(no_child)), Ok(true));
+        // Nothing is selected in a list that has not said how it is.
+        for unsaid in [Error::timeout("late"), Error::stale("gone")] {
+            assert_eq!(all_rows_show::<bool>(Err(unsaid.clone())), Err(unsaid));
+        }
+    }
+
+    #[test]
+    fn rows_that_tell_late_are_told_by_their_toolkit() {
+        for (toolkit, version, late) in [
+            ("GTK", "4.14.5", true),
+            ("gtk", "4.14.5", true),
+            // Versions of GTK 4 that were not tried are taken to do the same.
+            ("GTK", "4.0.0", true),
+            ("gtk", "3.24.41", false),
+            ("gtk", "", false),
+            ("GAIL", "1.22.0", false),
+            ("Qt", "6.4.2", false),
+            ("", "", false),
+        ] {
+            assert_eq!(
+                made_with_gtk4(toolkit, version),
+                late,
+                "{toolkit} {version}"
+            );
+        }
     }
 
     #[test]

@@ -264,6 +264,7 @@ pub fn read(
     a11y: &A11y,
     frame: &Handle,
     places: &Places<'_>,
+    rows_tell_late: bool,
     deadline: Duration,
 ) -> Result<ReadOut> {
     let (coord, shift) = match places {
@@ -292,7 +293,7 @@ pub fn read(
         // The frame itself did not answer: the window is gone.
         return Err(deskhawk_core::Error::stale("the window is gone"));
     }
-    let facts = tree::all_facts(&walked);
+    let facts = tree::all_facts(&walked, rows_tell_late);
     let needs = tree::plan_reads(&walked, &facts);
 
     // One batch: rectangles, numbers and the lengths of texts.
