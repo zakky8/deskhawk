@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'work/**']
   pull_request:
 
 permissions:
@@ -32,10 +32,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets
       - name: Unit tests
         run: cargo test --locked --workspace --lib --bins
+      - name: The assistant's core
+        run: cargo test --locked -p deskhawk-assist
       # The tests below need no desktop. The ones that open the test windows
       # and send real input run on a contributor's own machine.
       - name: Engine host over its pipe, fake desktop
-        run: cargo test --locked -p deskhawk --test pipe --test remote --test stdio --test bench --test resources -- --test-threads=1
+        run: cargo test --locked -p deskhawk --test pipe --test remote --test stdio --test bench --test resources --test strict --test add --test partial -- --test-threads=1
       - name: The program without its MCP server
         run: |
           cargo build --locked -p deskhawk --no-default-features --features engine
@@ -43,6 +45,10 @@ jobs:
           cargo test --locked -p deskhawk --no-default-features --features engine --lib --test pipe -- --test-threads=1
       - name: Input refusals
         run: cargo test --locked -p deskhawk-input --test api
+      - name: Only known packages
+        run: python -I .github/scripts/check_deps.py
+      - name: The program next to the pilot
+        run: cargo build --locked -p deskhawk
       - name: Pilot against local stand-ins
         run: cargo test --locked -p deskhawk-pilot --tests
 
@@ -56,11 +62,18 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Lint
-        run: cargo clippy --locked -p deskhawk -p deskhawk-mac -p deskhawk-scene -p deskhawk-core -p deskhawk-capture --all-targets
+        run: cargo clippy --locked -p deskhawk -p deskhawk-assist -p deskhawk-mac -p deskhawk-scene -p deskhawk-core -p deskhawk-capture --all-targets
       - name: Test
-        run: cargo test --locked -p deskhawk-core -p deskhawk-scene -p deskhawk-mac
+        run: cargo test --locked -p deskhawk-core -p deskhawk-scene -p deskhawk-mac -p deskhawk-assist
       - name: Engine host over its socket, fake desktop
         run: cargo test --locked -p deskhawk -- --test-threads=1
+      - name: Only known packages
+        run: |
+          python3 -I .github/scripts/check_deps.py
+          # The release also builds for Macs with an Intel processor.
+          python3 -I .github/scripts/check_deps.py --target x86_64-apple-darwin
+      - name: The program next to the pilot
+        run: cargo build --locked -p deskhawk
       - name: Pilot in text mode against local stand-ins
         run: cargo test --locked -p deskhawk-pilot --no-default-features
 
@@ -76,10 +89,20 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Lint
-        run: cargo clippy --locked -p deskhawk -p deskhawk-linux -p deskhawk-scene -p deskhawk-core -p deskhawk-capture --all-targets
+        run: cargo clippy --locked -p deskhawk -p deskhawk-assist -p deskhawk-linux -p deskhawk-scene -p deskhawk-core -p deskhawk-capture --all-targets
       - name: Test
-        run: cargo test --locked -p deskhawk-core -p deskhawk-scene -p deskhawk-linux
+        run: cargo test --locked -p deskhawk-core -p deskhawk-scene -p deskhawk-linux -p deskhawk-assist
       - name: Engine host over its socket, fake desktop
         run: cargo test --locked -p deskhawk -- --test-threads=1
+      - name: Only known packages
+        run: python3 -I .github/scripts/check_deps.py
+      - name: The program next to the pilot
+        run: cargo build --locked -p deskhawk
       - name: Pilot in text mode against local stand-ins
         run: cargo test --locked -p deskhawk-pilot --no-default-features
+      # Forgeries that the compiler has to refuse. The script comes later.
+      - name: What must not compile
+        run: |
+          if [ -f .github/scripts/must_not_compile.py ]; then
+            python3 -I .github/scripts/must_not_compile.py
+          fi
