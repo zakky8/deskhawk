@@ -162,6 +162,29 @@ fn a_place_that_can_be_no_folder_is_a_stop_and_allows_nothing() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// On Windows a link can lead to a named pipe, which has no end and counts as
+/// a file there. It is refused like one on macOS and Linux.
+#[cfg(windows)]
+#[test]
+fn a_link_to_a_named_pipe_of_windows_holds_nobody() {
+    let dir = folder("rec-win-pipe");
+    let name = format!(r"\\.\pipe\deskhawk-rec-{}", std::process::id());
+    let Ok(_pipe) = crate::pipe::Listener::bind(&name) else {
+        panic!("no pipe was made");
+    };
+    let link = |file: &str| std::os::windows::fs::symlink_file(&name, dir.join(file));
+    // Windows can refuse to make a link.
+    if link(STOP_FILE).is_ok() {
+        let of = dir.clone();
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(read_stop(&of)));
+        let got = wait.recv_timeout(std::time::Duration::from_secs(5));
+        let reason = got.expect("the pipe held the reader").unwrap().reason;
+        assert!(reason.contains("not a regular file"), "{reason}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// What only macOS and Linux have in a folder.
 #[cfg(unix)]
 mod places {

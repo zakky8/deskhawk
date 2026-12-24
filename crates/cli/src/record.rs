@@ -127,7 +127,22 @@ fn open_to_read(path: &Path) -> io::Result<fs::File> {
     }
     let file = options.open(path)?;
     regular(file.metadata()?)?;
+    #[cfg(windows)]
+    if !on_a_disk(&file) {
+        return Err(io::Error::other("it is not a regular file"));
+    }
     Ok(file)
+}
+
+/// Is this open file one on a disk? Windows gives a named pipe, which a link
+/// can lead to, the attributes of a file, and to read one can wait for ever.
+#[cfg(windows)]
+fn on_a_disk(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+    // SAFETY: the handle is open for the life of `file`; the call only asks.
+    unsafe { GetFileType(HANDLE(file.as_raw_handle())) == FILE_TYPE_DISK }
 }
 
 /// Say on stderr that the file at `path` cannot be used, and what follows from
