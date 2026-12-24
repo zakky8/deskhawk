@@ -16,13 +16,15 @@ What ran:
 - On 2026-12-24 `.github/scripts/linux-task-record.sh` ran ten tasks on Ubuntu
   24.04 in a container, each three times on a virtual X11 display (Xvfb
   with openbox) and in a headless Wayland session (weston 13), with Mousepad,
-  Thunar, galculator and zenity. On X11 nine of them were carried out, one of
-  those not in every run: opening a letter by its path. Renaming a folder in
-  Thunar never was, because its icons are not read. On Wayland picking from a
-  short list and filling in a form were carried out, the form not in every run:
-  once the program did not answer the first reading in time. The other eight
-  tasks stop there at a key, a menu, `focus` or `look`, which are not supported,
-  or at the icons of Thunar. The script prints every command and its reply. It has not run on
+  Thunar, galculator and zenity. On X11 nine of them were carried out in every
+  run. Renaming a folder in Thunar never was, because its icons are not read.
+  On Wayland picking from a short list and filling in a form were carried out in
+  every run. The other eight stop there at `focus`, `menu` or `look`, which are
+  not supported, or at the icons of Thunar. In earlier runs on that day, before
+  `key enter` waited for a disabled default button, opening a letter by its path
+  failed at times on X11, and the form failed once on Wayland, because the
+  program did not answer the first reading in time. Nothing was changed for the
+  second. The script prints every command and its reply. It has not run on
   GitHub, in a GNOME or KDE session, on another distribution or on a person's
   own desktop.
 
@@ -229,8 +231,19 @@ openbox) and in a headless Wayland session (weston 13):
   shows, and is refused when there is one. Tried on X11: a list of 4 rows, a
   list box of 6, a flow box and a side bar of 3 give the right one; a list of 300
   rows, at the top and scrolled, a filtered list box and a filtered flow box are
-  refused. The tabs of a notebook and of a stack switcher are not asked about,
-  because those answer for any number; with 3 tabs the right one was chosen.
+  refused.
+- The tabs of a GTK 4.14.5 notebook and of a stack switcher answer for any
+  number, also for one that no page has, and pages that are hidden count. The
+  tab of a stack switcher is a button, so it is pressed. For the tab of a
+  notebook the engine compares what the page in front tells with the number
+  that the notebook gives it, and looks after the choice whether the tab is in
+  front. On X11 every tab of a notebook with 4 pages was chosen from one or two
+  other pages, with no page hidden and with each of the four hidden in turn.
+  With none or the last one hidden the right page came each time. With another
+  one hidden the step was refused and the page stayed, but for the one case in
+  which no hidden page was before the tab or the page in front: there the right
+  page came. In a stack switcher with 4 pages the right one came each time, with
+  none, the first and the third page hidden.
 - The Save button of the GTK 3 file chooser (Mousepad 0.6.1) is disabled until
   a fraction of a second after the file name was set, and a GTK 3 button that
   is pressed while it is disabled answers yes and does nothing. `invoke`
@@ -240,9 +253,14 @@ openbox) and in a headless Wayland session (weston 13):
   under another name got no press, with `deskhawk confirm` off and on; under the
   same name it got one. That ran on X11.
 - The Open button of the same file chooser comes on as late after a path was
-  typed. `type <path> --into <field> then key enter` in one `act` can press
-  Enter before that, and Enter then does nothing. Nothing waits for the button
-  in that case: a key press names no control.
+  typed, and is marked as the default button also while it is disabled. So
+  `key enter` waits up to a second while the default button of its window is
+  disabled. `type <path> --into <field> then key enter` in one `act` opened the
+  file in every try, and only in some without the wait. The field was the one
+  that ctrl+l opens. A path that was typed over the file list, without ctrl+l,
+  opened the file in no try, with the wait or without it. In one that was looked
+  at, Enter went to the folder `/`. A line break inside a `type` step does not
+  wait.
 
 A name with a dot in it, such as "window.close" or "clipboard.copy", is a
 command of GTK 4. The engine takes none of those but the two that open and close
@@ -501,15 +519,16 @@ Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
 
 - `select` in a list of a GTK 4 program that holds rows it does not show, see
   section 6. A list of 300 rows was one, also at its top.
-- `select` on a tab of a GTK 4 notebook that has a hidden page before that tab:
-  the tab was not chosen, and the step said `no_change`. Version 0.2.1 did the
-  same. Seen on 2026-12-24 with GTK 4.14.5.
+- `select` on most tabs of a GTK 4 notebook that has a hidden page which is not
+  its last one, see section 6. The step is refused. Another page can show for a
+  moment before the one from before is asked for again.
 - The rows of a GTK 3 list or tree (`GtkTreeView`) are not read, so `see` and
   `find` show none of them: the list view and the side pane of Thunar 4.18.8,
   the file list of the GTK 3 file chooser, a list of yad. Such a list says that
   it manages its cells itself, and the reading leaves the cells of those out on
-  purpose, because there can be a million of them. The icon view of Thunar tells
-  of no items at all. Seen on 2026-12-24.
+  purpose, because there can be a million of them. It has the state word
+  `rows_not_read`, and a `find` without a match names it. The icon view of
+  Thunar tells of no items at all, so nothing marks it. Seen on 2026-12-24.
 - Wayland: real input, bringing a window to the front, the guard, the stop
   key and `look` (the portal routes are not built).
 - Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,

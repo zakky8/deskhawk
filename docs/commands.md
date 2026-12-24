@@ -48,7 +48,7 @@ window 0x2a0f1c "Save As" notepad [640,300 960x600] focused gen 7
   e32 button "Save" [1392,842 92x32] invoke
 ```
 
-A control line holds, in order: the ref, the role, the name, `= "value"` when the control has one, the rectangle as `[x,y WxH]` in screen pixels, state words such as `disabled`, `focused` or `checked`, and the actions the control supports. `closes_window` marks the close button of the window's own title bar.
+A control line holds, in order: the ref, the role, the name, `= "value"` when the control has one, the rectangle as `[x,y WxH]` in screen pixels, state words such as `disabled`, `focused` or `checked`, and the actions the control supports. `closes_window` marks the close button of the window's own title bar. After 0.2.1, `rows_not_read` on Linux marks a list, table or tree whose rows are not among the controls: what `find` does not find can be in one of them. `find` then names such lists in a note under `no matches`, and in `not_read` in the JSON; `look` shows them, where it works.
 
 | Option | Meaning |
 |---|---|
@@ -119,16 +119,16 @@ Runs up to 32 steps and prints what each one changed on screen. Steps stop at th
 
 | Step | What it does |
 |---|---|
-| `invoke <ref>` | Press a control through its own action. The pointer does not move. After 0.2.1, on Linux a control that is `disabled` is first given up to one second to be enabled by its program, and is then pressed as it is, unless its name or role changed meanwhile: then the step ends with `stale_ref` |
+| `invoke <ref>` | Press a control through its own action. The pointer does not move. After 0.2.1, on Linux a control that is `disabled` is first given up to one second to be enabled by its program, and is then pressed as it is, unless its name, its role or its place in the window changed meanwhile: then the step ends with `stale_ref` |
 | `set <ref> <text>` | Replace the text of an edit field. `confirmed` when the field then holds that text, also when the field tidied it: case and spaces, and in a text of one line a slash at the end, the format of a number, or the digits a float adds to it (`0.3` read back as `0.30000001192092896`). The reply then shows the value it holds. Line breaks inside the text must be kept. Anything else is not `confirmed`, and the reply shows the value when it can be read |
 | <code>toggle &lt;ref&gt; [on&#124;off]</code> | Set a checkbox or switch |
-| `select <ref>` | Select a list item, tab or radio button. After 0.2.1, on Linux it is refused in a list of a GTK 4 program that holds rows it does not show, such as a long or a filtered one, because the program does not tell which of all its rows this one is |
+| `select <ref>` | Select a list item, tab or radio button. After 0.2.1, on Linux it is refused in a list of a GTK 4 program that holds rows it does not show, such as a long or a filtered one, because the program does not tell which of all its rows this one is. The same goes for the tabs of a GTK 4 notebook that has a page whose tab it does not show: a step that is refused there can show another page for a moment, and then asks for the one from before again |
 | `expand <ref>`, `collapse <ref>` | Open or close a menu, tree node or combo box |
 | <code>click &lt;ref &#124; X,Y&gt; [--right&#124;--middle] [--double&#124;--triple] [--with KEYS]</code> | Real mouse click. `--with ctrl+shift` holds these keys down during it: `ctrl`, `shift`, `alt`, `win` (`cmd` on macOS), joined with `+` |
 | <code>hover &lt;ref &#124; X,Y&gt;</code> | Rest the pointer on a control or a point and leave it there. The changes list what that brought up |
 | <code>drag &lt;ref &#124; X,Y&gt; to &lt;ref &#124; X,Y&gt; [via X,Y]... [--right]</code> | Press at the start, move to the end in small steps, let go there. At most 8 `via` points |
 | `type <text> [--into <ref>]` | Real keystrokes, where the app has its caret, which can be before the text that is there. To add at the end press `end` first; to replace the text use `set`. At most 10,000 characters per step |
-| `key <chord>` | A key or chord: `enter`, `tab`, `ctrl+s`, `alt+f4` |
+| `key <chord>` | A key or chord: `enter`, `tab`, `ctrl+s`, `alt+f4`. After 0.2.1, on Linux `enter` alone is held back for up to one second while the button that it presses in that window is disabled, and is sent then either way |
 | `hold <chord> <ms>` | Keep a key or chord down for 10 to 10,000 ms, then let go |
 | <code>scroll &lt;ref &#124; X,Y&gt; &lt;dy&gt; [&lt;dx&gt;]</code> | Wheel notches. Positive `dy` scrolls down |
 | `focus <window>` | Bring a window to the front |
