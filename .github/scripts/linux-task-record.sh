@@ -11,8 +11,9 @@
 # It writes OUT_FOLDER/task-record-linux.json and OUT_FOLDER/task-record-linux.md
 # and prints every command with its reply. A run that fails does not stop the
 # script: it is recorded with the step that failed and the line of the reply
-# that says why. An app that is not installed is recorded as "app not on this
-# machine". The exit code is 0 unless the harness itself is broken: a tool it
+# that says why, and every note a reply gave is kept with its step. The record
+# names the commit that the checkout around this script is on. An app that is
+# not installed is recorded as "app not on this machine". The exit code is 0 unless the harness itself is broken: a tool it
 # needs is missing, a desktop does not start, or the record cannot be written.
 #
 # TASK_RECORD_SCREENS (default "x11 wayland") and TASK_RECORD_TASKS (default:
@@ -48,6 +49,17 @@ for tool in $need; do command -v "$tool" >/dev/null 2>&1 || broken "$tool is not
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/dhrec.XXXXXX")" || broken "no temporary folder"
 RES="$WORK/results"; mkdir -p "$RES"
 harness_failed=0
+
+# The commit of the checkout this script is in, and whether tracked files in it
+# differ from that. Empty where git does not tell: the record says so then.
+SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+commit=$(git -C "$SOURCE" rev-parse --verify HEAD 2>/dev/null) || commit=""
+changed=""
+if [ -n "$commit" ]; then
+  if left=$(git -C "$SOURCE" status --porcelain --untracked-files=no 2>/dev/null); then
+    if [ -n "$left" ]; then changed=yes; else changed=no; fi
+  fi
+fi
 
 # ---- the tasks: what each one is, and the program it needs ----
 sentence() {
@@ -124,7 +136,7 @@ stop_all() {
 
 # ---- counted commands ----
 ncmd=0; nbytes=0; t_first=""; t_last=""; out=""; code=0; typed=""
-failed_step=""; error_line=""
+failed_step=""; error_line=""; notes=""
 now() { date +%s.%N; }
 # as_typed ARGS...: the words as a person would type them, with quotes around
 # a word that needs them.
@@ -147,6 +159,8 @@ dh() {
   t_last=$(now)
   nbytes=$((nbytes + $(printf '%s' "$out" | wc -c)))
   printf '%s\n[exit %s]\n' "$out" "$code"
+  # A note says what the reply does not hold, such as rows that were not read.
+  notes="$notes$(printf '%s\n' "$out" | sed -n "s/^ *note: /$ncmd /p")"$'\n'
 }
 # The line of the last reply that says why it failed.
 why_line() {
@@ -451,7 +465,7 @@ run_one() { # run_one SCREEN TASK N
     fi
     put result "$result"; put commands "$ncmd"; put bytes "$nbytes"
     put seconds "$(awk -v a="${t_first:-0}" -v b="${t_last:-0}" 'BEGIN { printf "%.2f", b - a }')"
-    put failed_step "$failed_step"; put error_line "$error_line"
+    put failed_step "$failed_step"; put error_line "$error_line"; put notes "$(short "$notes")"
     echo "run: $result, $ncmd commands, $nbytes bytes of replies"
     stop_all
     exit 0
@@ -476,10 +490,10 @@ done
 
 # ---- the record ----
 version=$("$D" --version 2>/dev/null | awk '{print $2}')
-python3 - "$RES" "$OUT" "$RUNS" "${version:-unknown}" "$SCREENS" "$TASKS" "$harness_failed" <<'PY' || harness_failed=1
+python3 - "$RES" "$OUT" "$RUNS" "${version:-unknown}" "$SCREENS" "$TASKS" "$harness_failed" "$commit" "$changed" <<'PY' || harness_failed=1
 import json, os, re, statistics, subprocess, sys, datetime
 
-res, out, runs, version, screens, tasks, harness_failed = sys.argv[1:8]
+res, out, runs, version, screens, tasks, harness_failed, commit, changed = sys.argv[1:10]
 runs = int(runs)
 names = {"x11": "X11", "wayland": "Wayland"}
 
@@ -509,6 +523,10 @@ system = os_release()
 record = {
     "record": "DeskHawk task record for Linux",
     "deskhawk_version": version,
+    # The checkout around the script. Whoever runs it builds the program from
+    # that: the program itself does not tell its commit.
+    "commit": commit or None,
+    "files_changed_since_commit": {"yes": True, "no": False}.get(changed),
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "system": {
         "name": system.get("NAME", "unknown"),
@@ -548,6 +566,8 @@ for screen in screens.split():
                 row["seconds"] = float(read(os.path.join(d, "seconds")) or 0)
                 row["failed_step"] = read(os.path.join(d, "failed_step")) or None
                 row["error_line"] = read(os.path.join(d, "error_line")) or None
+                notes = [line.partition(" ") for line in (read(os.path.join(d, "notes")) or "").splitlines()]
+                row["notes"] = [{"step": int(step), "note": note} for step, _, note in notes if step]
             rows.append(row)
     record["screens"].append({"screen": names[screen], "runs": rows})
 
@@ -563,8 +583,13 @@ def cell(text):
 
 lines = ["# DeskHawk task record for Linux", ""]
 times = "once" if runs == 1 else f"{runs} times"
-lines.append(f"DeskHawk {version} on {record['system']['name']} {record['system']['version']}, "
-             f"{record['date']}. Each task was run {times}, every run in a new desktop "
+source = f"commit {commit}" if commit else "commit not known"
+if changed == "yes":
+    source += " with changed files"
+elif commit and not changed:
+    source += ", changed files not known"
+lines.append(f"DeskHawk {version} ({source}) on {record['system']['name']} "
+             f"{record['system']['version']}, {record['date']}. Each task was run {times}, every run in a new desktop "
              "with a new home folder, a new engine host and a newly started app.")
 lines.append("")
 lines.append("A task is a fixed list of deskhawk commands with no model. A run passed when a check "
@@ -599,11 +624,17 @@ for part in record["screens"]:
         else:
             med = ["", "", ""]
         # One failure is counted once however long it took: two texts that
-        # differ only in their milliseconds are the same, and the first is shown.
+        # differ only in their milliseconds or in the numbers of their elements
+        # are the same, and the first is shown. A note of the failing step is
+        # part of it.
         why = {}
         for r in bad:
             text = f"{r['failed_step']}: {r['error_line']}"
-            same = why.setdefault(re.sub(r"\d+ ms", "N ms", text), [text, 0])
+            at = re.match(r"step (\d+):", r["failed_step"] or "")
+            told = [n["note"] for n in r["notes"] if at and n["step"] == int(at.group(1))]
+            text += "".join(f" (note: {note})" for note in told)
+            alike = re.sub(r"\be\d+\b", "eN", re.sub(r"\d+ ms", "N ms", text))
+            same = why.setdefault(alike, [text, 0])
             same[1] += 1
         failure = "; ".join(f"{count} of {len(mine)} runs: {text}" for text, count in why.values())
         lines.append(f"| {cell(label)} | {len(good)} of {len(mine)} | {med[0]} | {med[1]} | {med[2]} | {cell(failure)} |")
