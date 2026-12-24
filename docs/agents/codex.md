@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Codex 0.180.0 (the command line program) on Ubuntu 24.04 (x86-64), DeskHawk 0.2.1 in a debug build from source, with the built-in fake desktop behind it: the MCP server was added with the command below, Codex listed its eleven tools, and it listed the skill. No request went to a model. The tests also found that DeskHawk's commands fail inside Codex's default sandbox on Linux, and that Codex leaves out two variables that DeskHawk 0.2.1 needs to find its engine host on a Linux desktop: see below. **Not tested:** Codex on Windows or macOS, its editor extension and desktop app, and a model using DeskHawk through Codex.
+**Status:** tested on 2026-12-24 with Codex 0.180.0 (the command line program) on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below, Codex listed its eleven tools, and it listed the skill. No request went to a model. The tests also found that DeskHawk's commands fail inside Codex's default sandbox on Linux, and that Codex leaves out two variables that DeskHawk 0.2.1 needs to find its engine host on a Linux desktop: see below. **Not tested:** Codex on Windows or macOS, its editor extension and desktop app, and a model using DeskHawk through Codex.
 
 ## What to install
 
@@ -32,9 +32,9 @@ $ codex sandbox -- deskhawk status
 deskhawk: cannot reach the engine host: the system does not permit a connection to /tmp/deskhawk-0/main.sock (Operation not permitted (os error 1)). A sandbox around this command usually does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it.
 ```
 
-That is the message of the code after 0.2.1 (not released yet). DeskHawk 0.2.1 and older say `cannot reach the engine host (Operation not permitted (os error 1))` and then tell you to run `deskhawk serve`, which is the wrong advice here. The exit code is 3 with both. `deskhawk stop` was refused in the same way in the test: inside this sandbox a command cannot stop the engine over the connection. A build made after that test also tries to write the stop to the state folder, which an engine host with a real desktop reads when it is the default one; whether this sandbox lets it write there is not tested. The stop key is not a command and does not pass through the sandbox; on Wayland there is no stop key.
+That is the message of the code after 0.2.1 (not released yet). DeskHawk 0.2.1 says `cannot reach the engine host (Operation not permitted (os error 1))` and then tells you to run `deskhawk serve`, which is the wrong advice here. The exit code is 3 with both. `deskhawk stop` was refused in the same way in the test: inside this sandbox a command cannot stop the engine over the connection. The code after 0.2.1 also tries to write the stop to the state folder, which an engine host with a real desktop reads when it is the default one. With default settings the sandbox does not let it: `Read-only file system`. The stop key is not a command and does not pass through the sandbox; on Wayland there is no stop key.
 
-Running `deskhawk serve` in another terminal does not help, because the sandbox refuses the connection itself. A second test showed that it refuses every connection to a socket file, wherever the file is, also to one that does not exist. The commands worked in the test with these two settings, here as lines for `~/.codex/config.toml` (the test gave the same two with `-c` on the command line):
+Running `deskhawk serve` in another terminal does not help, because the sandbox refuses the connection itself. In a second test it refused all three connections tried, also to a file that does not exist. The commands worked in the test with these two settings, here as lines for `~/.codex/config.toml` (the test gave the same two with `-c` on the command line):
 
 ```toml
 sandbox_mode = "workspace-write"
@@ -65,7 +65,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 Codex hands an MCP server only some of your terminal's variables. In the test the server's process got `TMPDIR`, and neither `XDG_RUNTIME_DIR` nor `XDG_SESSION_ID`.
 
-DeskHawk 0.2.1 and older use those two on Linux to find the engine host of your desktop session. Without them the server looks in another place than a terminal does, which can give two engine hosts for one user.
+DeskHawk 0.2.1 and older use those two on Linux to find the engine host of your desktop session. Without them the server looks in another place than a terminal does, which can give two engine hosts for one user. That was not run with these two variables; with 0.2.1 and the fake desktop, two temporary folders gave one user two hosts.
 
 The code after 0.2.1 (not released yet) takes the socket's folder from the system, and a server that was not told its session uses the engine host of yours that is running, when one session has one. In the test the plain entry reached a host that a terminal with both variables had started, and no second host was started. So with that code, run `deskhawk status` in a terminal of your desktop first, which starts the host there, and then start Codex within ten minutes: a host with no connection and no call ends after that.
 
@@ -78,7 +78,7 @@ args = ["mcp"]
 env_vars = ["XDG_RUNTIME_DIR", "XDG_SESSION_ID"]
 ```
 
-The test machine has neither variable, which is why the plain entry connected there with 0.2.1. A real Linux desktop behind either entry is not tested.
+On the test machine, which has neither variable, the plain entry connected with the code after 0.2.1. A real Linux desktop behind either entry is not tested.
 
 ## Try it
 
@@ -104,11 +104,11 @@ On 2026-12-24, with its own home folder, without a model key and without signing
 | `codex mcp list` | `deskhawk  deskhawk  mcp  -  -  enabled  Unsupported` |
 | The request `mcpServerStatus/list` to `codex app-server` | server `deskhawk`, version 0.2.1, 11 tools: act, apps, clipboard, find, limit, look, see, status, stop, wait, windows |
 | `deskhawk skill --install codex`, then the request `skills/list` | skill `deskhawk`, scope user, enabled, no errors |
-| `codex sandbox -- deskhawk status`, default settings | exit code 3, `cannot reach the engine host (Operation not permitted (os error 1))` |
+| `codex sandbox -- deskhawk status`, default settings, DeskHawk 0.2.1 | exit code 3, `cannot reach the engine host (Operation not permitted (os error 1))` |
 | The same with a build of the code after 0.2.1 | exit code 3, `cannot reach the engine host: the system does not permit a connection to /tmp/deskhawk-0/main.sock`, and no advice to run `deskhawk serve` |
-| `codex sandbox -- deskhawk stop` with that build | exit code 3, the same message |
+| `codex sandbox -- deskhawk stop` with that build | exit code 3, `the stop is not on record: cannot record the stop in` the state folder: `Read-only file system (os error 30)`, then the same message |
 | The same with the two settings above | `deskhawk 0.2.1 on fake: ready` |
-| A small test program in `codex sandbox` that connects to a socket file in the project folder, to one in `/tmp` and to one that does not exist | `EPERM Operation not permitted` for all three; with the two settings above the first two connected |
+| A small test program in `codex sandbox` that connects to a socket file in the project folder, to one in `/tmp` and to one that does not exist | `Operation not permitted` for all three; with the two settings above the first two connected |
 | A script as MCP server that writes down three of its variables, with all three set in the terminal | `XDG_RUNTIME_DIR` and `XDG_SESSION_ID` not set, `TMPDIR` as in the terminal |
 | The same with the line `env_vars` above | all three as in the terminal |
 | With a build of the code after 0.2.1: a host on the name of login session 7, started from a terminal that has both variables; then the plain entry and the request `mcpServerStatus/list` | server `deskhawk`, 11 tools; one engine host before and after |

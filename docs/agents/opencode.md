@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with opencode 2.6.7 on Ubuntu 24.04 (x86-64), DeskHawk 0.2.1 in a debug build from source, with the built-in fake desktop behind it: the MCP server was added with the command below and opencode showed it as connected. **Not tested:** its list of the server's tools, which no command shows without a session, the skill, opencode 1, opencode on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with opencode 2.6.7 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and opencode showed it as connected, and its background service listed the skill. **Not tested:** its list of the server's tools, opencode 1, opencode on Windows or macOS, and a model using DeskHawk through it.
 
 This page is about opencode 2. Version 1 has another package and another shape for the MCP entry.
 
@@ -62,7 +62,7 @@ Use deskhawk to read what the Calculator window shows. Do not click anything.
 
 ## How to see that it works
 
-- `opencode mcp list` should print `✓ deskhawk  connected`. Right after the server was added, and right after `opencode reload`, it printed `No MCP servers configured` in the test; a few seconds later it printed the line above.
+- `opencode mcp list` should print `✓ deskhawk  connected`. Right after the server was added, and right after `opencode reload`, it printed `No MCP servers configured` in the test; when asked again a few seconds later it printed the line above.
 - In the program, `/mcps` shows the servers.
 - The answer should name what the Calculator's display shows. With the skill the agent runs `deskhawk see`; over MCP it calls the tool `see`. Each call is also a line in the audit log, in the folder that `deskhawk status` names.
 
@@ -74,7 +74,8 @@ On 2026-12-24, in an empty test folder with its own home folder, without a model
 |---|---|
 | `opencode mcp add deskhawk --global -- deskhawk mcp` | `MCP server "deskhawk" added to` the file `~/.config/opencode/opencode.json` |
 | `opencode mcp list`, at once | `No MCP servers configured` |
-| `opencode mcp list`, a few seconds later, three times | `✓ deskhawk  connected` |
+| `opencode mcp list`, five seconds later | `✓ deskhawk  connected` |
+| `deskhawk skill --install agents`, then `opencode api GET /api/skill` | lists the skill `deskhawk`, from `~/.agents/skills/deskhawk/SKILL.md` |
 
 opencode started a background service of its own for this. `opencode service stop` ended it.
 

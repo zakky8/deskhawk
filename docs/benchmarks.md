@@ -105,7 +105,7 @@ As a rule of thumb, a model pays about one token for four bytes of English text.
 
 ### What MCP adds
 
-The program also has an optional [MCP server](mcp.md). An app that uses it loads the tool list and the instructions in every session. Measured on 2026-12-23:
+The program also has an optional [MCP server](mcp.md). An app that uses it loads the tool list and the instructions in every session. Measured on 2026-12-24 ([record](https://github.com/zakky8/deskhawk/blob/main/records/2026-12-24-agent-programs-linux.md)):
 
 | Item | Size |
 |---|---|
@@ -113,7 +113,7 @@ The program also has an optional [MCP server](mcp.md). An app that uses it loads
 | Instructions | 899 bytes |
 | Both, in every session | 8,929 bytes |
 
-A reply carries the same text as the command and is wrapped in one JSON message. These replies were measured on the same day in an earlier build, and come from the built-in fake desktop, which has two small windows:
+A reply carries the same text as the command and is wrapped in one JSON message. These replies were measured on 2026-12-23 in an earlier build, and come from the built-in fake desktop, which has two small windows:
 
 | Reply | Command | MCP message | Of that, text | MCP with `DESKHAWK_MCP_STRUCTURED=1` |
 |---|---|---|---|---|

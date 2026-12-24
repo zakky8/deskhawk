@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Qwen Code 0.31.0 on Ubuntu 24.04 (x86-64), DeskHawk 0.2.1 in a debug build from source, with the built-in fake desktop behind it: the MCP server was added with the command below and connected. **Not tested:** its list of the server's tools and its list of skills, which both need a sign-in, Qwen Code on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with Qwen Code 0.31.1 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected. **Not tested:** its list of the server's tools, whether it finds the skill, Qwen Code on Windows or macOS, and a model using DeskHawk through it.
 
 ## What to install
 
@@ -70,7 +70,8 @@ On 2026-12-24, in an empty test folder with its own home folder, without a model
 |---|---|
 | `qwen mcp add deskhawk deskhawk mcp` | `MCP server "deskhawk" added to user settings. (stdio)` |
 | `qwen mcp list` | `✓ deskhawk: deskhawk mcp (stdio) - Connected` |
-| `qwen skills list` | refused: `No auth type is selected` |
+
+Qwen Code has no command that lists skills.
 
 ## Where these facts come from
 
