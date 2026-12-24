@@ -3,7 +3,9 @@
 //!
 //! Nothing may hold it up. The record is written first; then the command's
 //! own host is told, then all others at once. Each of the two parts has one
-//! time limit for everything in it, [`STOP_WAIT`].
+//! time limit for everything in it, [`STOP_WAIT`]. A record that got no
+//! thread of its own is written last, because a disk that hangs would keep
+//! the stop from the hosts.
 
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -136,24 +138,22 @@ impl Record {
         }
     }
 
+    /// Give the writing this long before the first host is asked.
     fn wait(&mut self, until: Instant) {
-        if self.done.is_none() {
-            self.done = match self.writing.result(until) {
-                Ok(done) => Some(done),
-                Err(Missed::Late) => None,
-                // The record matters more than the time limit.
-                Err(Missed::NotDone(_)) => Some((self.write)()),
-            };
-        }
+        self.done = self.writing.result(until).ok();
     }
 
-    /// How it ended. A failure is tried once more: a host that was told in
-    /// the meantime may have written it, where this program is not let.
+    /// How it ended, for when all hosts have been asked. A failure is tried
+    /// once more: a host that was told in the meantime may have written it,
+    /// where this program is not let.
     fn settle(&mut self, until: Instant) -> Result<(), Unrecorded> {
-        self.wait(until);
-        match self.done.take() {
-            Some(Ok(())) => Ok(()),
-            Some(Err(first)) => {
+        let done = match self.done.take() {
+            Some(done) => Ok(done),
+            None => self.writing.result(until),
+        };
+        match done {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(first)) => {
                 let write = self.write.clone();
                 match Aside::begin(move || write()).result(Instant::now() + RECORD_FIRST) {
                     Ok(Ok(())) => Ok(()),
@@ -161,7 +161,7 @@ impl Record {
                     Err(_) => Err(Unrecorded::Failed(first)),
                 }
             }
-            None => Err(Unrecorded::Unfinished(match &self.dir {
+            Err(Missed::Late) => Err(Unrecorded::Unfinished(match &self.dir {
                 Some(dir) => format!(
                     "writing it in {} did not end within {} s",
                     dir.display(),
@@ -169,6 +169,30 @@ impl Record {
                 ),
                 None => "writing it did not end".to_string(),
             })),
+            Err(Missed::NotDone(why)) => self.write_last(until, &why),
+        }
+    }
+
+    /// Write a record that no thread has written, because of `why`. When there
+    /// is still no thread for it, nothing can end a writing that hangs. So
+    /// that comes after everything else, and is said before.
+    fn write_last(&self, until: Instant, why: &str) -> Result<(), Unrecorded> {
+        let write = self.write.clone();
+        let last = Aside::begin(move || write());
+        if last.0.is_err() {
+            crate::warn(&format!(
+                "the stop is not on record yet ({why}); writing it now, without a time limit"
+            ));
+            return (self.write)().map_err(Unrecorded::Failed);
+        }
+        match last.result(until.max(Instant::now() + RECORD_FIRST)) {
+            Ok(done) => done.map_err(Unrecorded::Failed),
+            Err(Missed::NotDone(again)) => {
+                Err(Unrecorded::Failed(format!("cannot write it: {again}")))
+            }
+            Err(Missed::Late) => Err(Unrecorded::Unfinished(format!(
+                "writing it could begin only after the engine hosts were asked ({why}), and did not end in time"
+            ))),
         }
     }
 }
@@ -700,6 +724,46 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// The same disk when the system had no thread for the writing: no host
+    /// waits for the record, which then comes last.
+    #[test]
+    fn a_record_without_a_thread_keeps_no_host_waiting_and_is_told() {
+        for hangs in [true, false] {
+            let (stop, dir) = asked(&format!("last{hangs}"), false);
+            let (place, listener) = listening(&format!("last{hangs}"));
+            let host = answering(listener, stopped());
+            let (tell, written) = mpsc::channel();
+            let record = Record {
+                dir: Some(dir.clone()),
+                write: Arc::new(move || {
+                    let _ = tell.send(Instant::now());
+                    if hangs {
+                        std::thread::sleep(Duration::from_secs(30));
+                    }
+                    Ok(())
+                }),
+                writing: Aside(Err("no thread could be started for it: none left".into())),
+                done: None,
+            };
+            let begun = Instant::now();
+            let end = stop.carry_out(record, move || Ok(place.clone()), no_others);
+            let took = begun.elapsed();
+            let asked = host.join().unwrap()[1].1;
+            let after = asked.duration_since(begun);
+            assert!(after < Duration::from_secs(2), "asked after {after:?}");
+            assert!(took < Duration::from_millis(6_500), "{took:?}");
+            assert!(written.recv().unwrap() > asked, "the record held it up");
+            if hangs {
+                let why = unreachable(end);
+                let says = "the stop is not on record: writing it could begin only after the engine hosts were asked (no thread could be started for it: none left), and did not end in time\n";
+                assert!(why.starts_with(says), "{why}");
+            } else {
+                assert!(matches!(end, Ok(0)));
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// With a host that has stopped, too: the next one would not.
