@@ -1307,6 +1307,77 @@ class Film(Quiet):
             self.assertEqual((chunk[:4], struct.unpack("<I", chunk[4:8])[0]), (b"00dc", length))
             self.assertTrue(length == 0 or chunk[8:10] == b"\xff\xd8")
 
+    def record_with_films(self, *films):
+        tries = []
+        for number, shown in enumerate(films, 1):
+            folder = self.folder / f"p{number}"
+            folder.mkdir()
+            for at, data in enumerate(shown):
+                (folder / f"{at * 1000:09}.jpg").write_bytes(data)
+            live.film(folder, self.folder / f"note-{number}.avi")
+            tries.append({"try": f"note-{number}", "task": "t", "state": "finished", **live.outcome(live.new_result(), 0)})
+        record = {"tries": tries, "guard": {"checks": [], "chords": []}, "model": live.StandIn.name, "limit": [], "ended_early": ""}
+        record |= dict.fromkeys(("date", "commit", "desktop", "run", "cost_usd", "under_way_usd"), "x")
+        live.save(self.folder / "record.json", json.dumps(record))
+
+    def look(self, **odd):
+        def look(folder, to):
+            names = sorted(p.stem for p in pathlib.Path(folder).glob("*.jpg"))
+            for name in names:
+                if name.endswith("-last"):
+                    (to / f"{name[:-5]}.png").touch()
+            usual = {"width": 1024, "height": 768, "colours": 900, "darkest": 3, "brightest": 250}
+            return {n: {**usual, **odd} for n in names}
+
+        return look
+
+    def test_the_pictures_of_a_film_come_back_as_they_went_in(self):
+        shown = [self.jpeg(640, 480, n) for n in (1, 2, 3, 4)]
+        self.record_with_films(shown)
+        self.assertEqual(live.pictures_of(self.folder / "note-1.avi"), shown)
+
+    def test_a_film_has_to_show_something_and_to_change(self):
+        a, b = self.jpeg(640, 480, 1), self.jpeg(640, 480, 2)
+        self.record_with_films([a, b, a], [a, b])
+        to = self.folder / "to"
+        self.assertEqual(live.films(self.folder, to, self.look()), 0)
+        record = json.loads((self.folder / "record.json").read_text(encoding="utf-8"))
+        first = record["tries"][0]
+        self.assertEqual([f["frame"] for f in first["frames"]], ["first", "middle", "last"])
+        self.assertEqual((first["pictures"], first["different_pictures"], first["film_shows_something"]), (3, 2, True))
+        self.assertIn("| note-2 | 2 | last | 1024 x 768 | 900 | 3 to 250 |", (self.folder / "record.md").read_text(encoding="utf-8"))
+        # Black, one colour, and a picture that could not be decoded.
+        for odd in ({"brightest": 3}, {"colours": 1}):
+            self.assertEqual(live.films(self.folder, to, self.look(**odd)), 1, odd)
+        self.assertEqual(live.films(self.folder, to, lambda *_: {}), 1)
+        (self.folder / "note-2.avi").unlink()
+        self.assertEqual(live.films(self.folder, to, self.look()), 1, "a film is missing")
+
+    def test_a_film_that_never_changes_fails(self):
+        a = self.jpeg(640, 480, 1)
+        self.record_with_films([a, a])
+        self.assertEqual(live.films(self.folder, self.folder / "to", self.look()), 1)
+
+    @unittest.skipUnless(sys.platform == "win32", "needs PowerShell on Windows")
+    def test_windows_decodes_the_frames(self):
+        # Pictures that are drawn here. Nothing looks at the screen.
+        draw = """Add-Type -AssemblyName System.Drawing
+        $b = New-Object Drawing.Bitmap 1024, 768; $g = [Drawing.Graphics]::FromImage($b)
+        foreach ($n in 'black-first', 'black-last') { $g.Clear('Black'); $b.Save("$PWD\\$n.jpg", [Drawing.Imaging.ImageFormat]::Jpeg) }
+        for ($i = 0; $i -lt 64; $i++) {
+            $p = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb($i * 4, 255 - $i * 4, 128)); $g.FillRectangle($p, $i * 16, 0, 16, 700) }
+        $b.Save("$PWD\\many-last.jpg", [Drawing.Imaging.ImageFormat]::Jpeg)"""
+        folder, to = self.folder / "it's in", self.folder / "it's out"
+        folder.mkdir()
+        to.mkdir()
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command", draw], cwd=folder, env=live.bare_env(), check=True, timeout=60)
+        seen = live.look_at(folder, to)
+        self.assertEqual({n: (s["width"], s["height"]) for n, s in seen.items()}, dict.fromkeys(("black-first", "black-last", "many-last"), (1024, 768)))
+        self.assertEqual((seen["black-last"]["colours"], seen["black-last"]["brightest"]), (1, 0))
+        self.assertGreater(seen["many-last"]["colours"], 40)
+        self.assertEqual({p.name for p in to.iterdir()}, {"black.png", "many.png"})
+        self.assertEqual((to / "many.png").read_bytes()[16:24], struct.pack(">II", 640, 480))
+
     def test_no_picture_makes_no_film(self):
         self.assertEqual(live.film(self.folder, self.folder / "x.avi"), 0)
 
@@ -1363,7 +1434,8 @@ class Workflow(unittest.TestCase):
             return re.findall(rf"{action}@.*?\n +name: (\S+)", self.job(job), re.S)
 
         self.assertEqual(names("keep", "download-artifact"), names("model", "upload-artifact"))
-        self.assertNotEqual(names("model", "upload-artifact"), names("rehearsal", "upload-artifact"))
+        self.assertNotIn(names("model", "upload-artifact")[0], names("rehearsal", "upload-artifact"))
+        self.assertNotIn("live_run.py films", self.job("model"))
         self.assertNotRegex(self.code, "gh release|contents: write")
 
     def test_both_guards_are_the_same_and_come_before_the_tries(self):

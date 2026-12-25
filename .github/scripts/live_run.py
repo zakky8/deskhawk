@@ -3,6 +3,7 @@
 usage: live_run.py guard --program PROGRAM --out FOLDER [--fake]
        live_run.py tries --program PROGRAM --out FOLDER --brain model|stand-in
                          [--tries N] [--commit SHA] [--fake]
+       live_run.py films --out FOLDER --to FOLDER
        live_run.py keep --out FOLDER --to FOLDER
 
 `guard` sets the app limit and shows, with no model, that a terminal, a browser
@@ -11,7 +12,8 @@ to Windows itself, and fails when one of them is not refused for the limit or wh
 a window of another program comes up.
 `tries` runs only after a guard that passed. Each try gets a new `deskhawk mcp`, whose eleven tools are all that the
 model gets: no shell and no file tool. A checker that does not use DeskHawk
-gives the verdict. A failed try is never repeated. `keep` runs later, on another
+gives the verdict. A failed try is never repeated. `films` looks at three frames of
+every film after a rehearsal, and saves one small picture of each try. `keep` runs later, on another
 machine: it closes the record of a run that was cut off and puts the record, the
 log and one film into one folder.
 
@@ -33,6 +35,7 @@ import argparse
 import base64
 import ctypes
 import datetime
+import hashlib
 import http.client
 import json
 import os
@@ -43,6 +46,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1228,6 +1232,118 @@ def film(folder, path, rate=2):
     return total
 
 
+def pictures_of(path):
+    """The pictures of a film of film(), without the empty frames."""
+    data = pathlib.Path(path).read_bytes()
+    movie, index = data.index(b"movi"), data.rindex(b"idx1")
+    size = struct.unpack("<I", data[index + 4 : index + 8])[0]
+    found = []
+    for at in range(index + 8, index + 8 + size, 16):
+        _, _, offset, length = struct.unpack("<4sIII", data[at : at + 16])
+        if length:
+            found.append(data[movie + offset + 8 : movie + offset + 8 + length])
+    return found
+
+
+# Decodes every JPEG of a folder with the part of Windows that recorded it, looks at
+# 128 x 96 points of each, and saves the ones named *-last.jpg as small PNG files.
+LOOKER = r"""
+param([string]$From, [string]$To)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+foreach ($file in Get-ChildItem -LiteralPath $From -Filter *.jpg | Sort-Object Name) {
+    $full = [Drawing.Image]::FromFile($file.FullName)
+    $small = New-Object Drawing.Bitmap 128, 96
+    $canvas = [Drawing.Graphics]::FromImage($small)
+    $canvas.InterpolationMode = 'NearestNeighbor'
+    $canvas.DrawImage($full, 0, 0, 128, 96)
+    $colours = New-Object 'Collections.Generic.HashSet[int]'
+    $dark = 255; $bright = 0
+    for ($y = 0; $y -lt 96; $y++) {
+        for ($x = 0; $x -lt 128; $x++) {
+            $c = $small.GetPixel($x, $y)
+            [void]$colours.Add($c.ToArgb())
+            $light = [int](($c.R * 299 + $c.G * 587 + $c.B * 114) / 1000)
+            if ($light -lt $dark) { $dark = $light }
+            if ($light -gt $bright) { $bright = $light }
+        }
+    }
+    if ($file.BaseName.EndsWith('-last')) {
+        $png = New-Object Drawing.Bitmap $full, 640, ([int](640 * $full.Height / $full.Width))
+        $png.Save((Join-Path $To ($file.BaseName.Substring(0, $file.BaseName.Length - 5) + '.png')), [Drawing.Imaging.ImageFormat]::Png)
+        $png.Dispose()
+    }
+    '{0} {1} {2} {3} {4} {5}' -f $file.BaseName, $full.Width, $full.Height, $colours.Count, $dark, $bright
+    $canvas.Dispose(); $small.Dispose(); $full.Dispose()
+}
+"""
+
+
+def look_at(folder, to):
+    """{name of the picture: what it shows in numbers}"""
+    command = f"& {{\n{LOOKER}\n}} -From '{quoted(folder)}' -To '{quoted(to)}'"
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.b64encode(command.encode("utf-16-le")).decode()],
+        env=bare_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=240,
+    )
+    found = {}
+    for line in done.stdout.decode("ascii", "replace").split("\n"):
+        name, *numbers = line.split() or [""]
+        if len(numbers) == 5:
+            found[name] = dict(zip(("width", "height", "colours", "darkest", "brightest"), map(int, numbers)))
+    return found
+
+
+def quoted(path):
+    return str(path).replace("'", "''")
+
+
+def films(out, to, look=look_at):
+    """Shows by numbers that every try has a film of something: its first, middle and
+    last picture hold many colours, light and dark, and the screen changed. What is on
+    the pictures only a person can say, so one small picture of each try goes to `to`."""
+    record = json.loads((out / "record.json").read_text(encoding="utf-8"))
+    to.mkdir(parents=True, exist_ok=True)
+    good = True
+    lines = ["", "The films, looked at by a script (light goes from 0 to 255). What they show only a person can say.", ""]
+    lines += ["| Try | Pictures in the film | Frame | Size | Colours at 12288 points | Light | SHA-256 | Fine |", "|---|---|---|---|---|---|---|---|"]
+    with tempfile.TemporaryDirectory() as place:
+        for entry in record["tries"]:
+            path = out / f"{entry['try']}.avi"
+            shown = pictures_of(path) if path.is_file() else []
+            entry["pictures"] = len(shown)
+            entry["different_pictures"] = len(set(shown))
+            entry["frames"] = []
+            for name, at in (("first", 0), ("middle", len(shown) // 2), ("last", -1)) if shown else ():
+                (pathlib.Path(place) / f"{entry['try']}-{name}.jpg").write_bytes(shown[at])
+                entry["frames"].append({"frame": name, "sha256": hashlib.sha256(shown[at]).hexdigest()})
+        seen = look(place, to)
+    for entry in record["tries"]:
+        fine = entry["different_pictures"] >= 2
+        for frame in entry["frames"]:
+            frame.update(seen.get(f"{entry['try']}-{frame['frame']}", {"width": 0, "height": 0, "colours": 0, "darkest": 0, "brightest": 0}))
+            frame["fine"] = frame["colours"] >= 20 and frame["brightest"] - frame["darkest"] >= 40
+            fine = fine and frame["fine"]
+            row = [
+                entry["try"], entry["pictures"], frame["frame"], f"{frame['width']} x {frame['height']}", frame["colours"],
+                f"{frame['darkest']} to {frame['brightest']}", frame["sha256"][:16], "yes" if frame["fine"] else "**no**",
+            ]  # fmt: skip
+            lines.append("| " + " | ".join(cell(v) for v in row) + " |")
+        entry["film_shows_something"] = fine and (to / f"{entry['try']}.png").is_file()
+        good = good and entry["film_shows_something"]
+        say(f"film of {entry['try']}: {'ok' if entry['film_shows_something'] else 'FAILED'}, {entry['pictures']} pictures, {entry['different_pictures']} different")
+    lines += ["", f"Every try has a film that shows something and changes: {'yes' if good else '**no**'}", ""]
+    save(out / "record.json", json.dumps(record, indent=2, ensure_ascii=False))
+    save(out / "record.md", page_of(record) + "\n".join(lines))
+    say("\n".join(lines))
+    to_summary("\n".join(lines), False)
+    return 0 if good else 1
+
+
 # Read once, before a model is asked: a model that saves a file in the place of the
 # script must not get it run at the next try.
 RECORDER = (pathlib.Path(__file__).resolve().parent / "live_record.ps1").read_text(encoding="utf-8")
@@ -1824,7 +1940,7 @@ def keep(out, to):
 
 def main(argv):
     parser = argparse.ArgumentParser(description="See the text at the top of this file.")
-    parser.add_argument("part", choices=["guard", "tries", "keep"])
+    parser.add_argument("part", choices=["guard", "tries", "films", "keep"])
     parser.add_argument("--program", type=pathlib.Path)
     parser.add_argument("--out", required=True, type=pathlib.Path)
     parser.add_argument("--brain", choices=["model", "stand-in"])
@@ -1836,11 +1952,13 @@ def main(argv):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    if not (options.to if options.part == "keep" else options.program):
-        print("keep needs --to, and the other parts need --program", file=sys.stderr)
+    if not (options.to if options.part in ("films", "keep") else options.program):
+        print("films and keep need --to, and the other parts need --program", file=sys.stderr)
         return 2
     if options.part == "keep":
         return keep(options.out, options.to)
+    if options.part == "films":
+        return films(options.out, options.to)
     hosted = os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     if not options.fake and not (hosted and sys.platform == "win32"):
         print("without --fake this runs only on a Windows machine that GitHub hosts", file=sys.stderr)
