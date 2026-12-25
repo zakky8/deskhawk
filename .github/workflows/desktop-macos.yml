@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["crates/mac/**", "crates/cli/src/**", "crates/scene/src/keys.rs", "crates/scene/src/system_keys.rs", ".github/workflows/desktop-macos.yml", ".github/scripts/macos-desktop.sh", ".github/scripts/stop-proof.sh"]
+    paths: ["crates/mac/**", "crates/cli/src/**", "crates/core/**", "crates/scene/**", ".github/workflows/desktop-macos.yml", ".github/scripts/macos-desktop.sh", ".github/scripts/stop-proof.sh"]
   # Fewer files than for main: the app limit, its chords, the stop and the
   # scripts.
   pull_request:
