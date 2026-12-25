@@ -64,9 +64,9 @@ use std::sync::Arc;
 use deskhawk_core::Desktop;
 
 const HELP: &str = "\
-Open-source computer use tool for AI agents on Windows.
-It reads apps as text, clicks and types, and reports what changed after
-each step.
+Open-source computer use for AI agents: your agent reads a
+Windows app as text, with no screenshot sent by default, then clicks, types and
+gets back what changed.
 
 Usage:
   deskhawk see [--window SEL] [--scope interactive|all|text] [--max N] [--offscreen] [--colors]
@@ -1175,7 +1175,7 @@ mod tests {
         let (about, _) = HELP.split_once("\n\n").unwrap();
         assert_eq!(
             about.replace('\n', " "),
-            "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step."
+            "Open-source computer use for AI agents: your agent reads a Windows app as text, with no screenshot sent by default, then clicks, types and gets back what changed."
         );
         let shown = format!("deskhawk {}: {about}", env!("CARGO_PKG_VERSION"));
         assert!(shown.lines().all(|line| line.len() <= 80), "{shown}");
