@@ -101,7 +101,8 @@ REFUSED_NAMES = [
 # (two ways) and the Task Manager. None of them ends the session.
 CHORDS = ["win+e", "win+r", "win+1", "win", "ctrl+esc", "alt+tab", "alt+esc", "ctrl+shift+esc"]
 # No task needs one of these programs, and the app limit should keep them away. One
-# that is new after a try ends the run, whoever started it.
+# that is new after a try ends the run. The only exception is one without a window that
+# the task planner of Windows started: see excuse().
 WATCHED = {
     "cmd", "powershell", "powershell_ise", "pwsh", "wt", "windowsterminal", "bash", "wsl",
     "msedge", "chrome", "firefox", "iexplore", "mshta", "wscript", "cscript",
@@ -112,6 +113,11 @@ WATCHED = {
 # starts it by itself, without a window. So only a window of it ends the run, and the
 # record says for each try whether it had one.
 LOADER = "rundll32"
+# The Windows service that starts planned tasks, and the programs that may not be in the
+# line of parents of an excused program: those of the tasks, DeskHawk, the file manager
+# and the one that runs this script. What this script started is barred by its id.
+PLANNER = "schedule"
+BARRED = {"deskhawk", "explorer", "python", "pythonw", "py", *LIMIT}
 # After so many seconds no new try begins, so that the last one ends well before
 # the time limit of the step in the workflow.
 BEGIN_SECONDS = 50 * 60
@@ -818,6 +824,48 @@ class Windows:
         found = self.kernel.ProcessIdToSessionId(ctypes.c_uint32(pid), ctypes.byref(number))
         return number.value if found else None
 
+    def services(self):
+        """{name of a running service in lower case: id of its process}"""
+
+        class Service(ctypes.Structure):
+            _fields_ = [("name", ctypes.c_wchar_p), ("title", ctypes.c_wchar_p), ("status", ctypes.c_uint32 * 9)]
+
+        advapi = ctypes.WinDLL("advapi32")
+        advapi.OpenSCManagerW.restype = ctypes.c_void_p
+        advapi.OpenSCManagerW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        advapi.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+        number = ctypes.POINTER(ctypes.c_uint32)
+        advapi.EnumServicesStatusExW.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+            ctypes.c_uint32, number, number, number, ctypes.c_wchar_p,
+        ]  # fmt: skip
+        # To connect and to list, and nothing else.
+        manager = advapi.OpenSCManagerW(None, None, 0x0001 | 0x0004)
+        if not manager:
+            raise OSError("the services could not be listed")
+        room = ctypes.create_string_buffer(256 * 1024)
+        needed, count, resume = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_uint32()
+        try:
+            done = advapi.EnumServicesStatusExW(
+                manager, 0, 0x30, 1, room, len(room), ctypes.byref(needed), ctypes.byref(count), ctypes.byref(resume), None
+            )
+        finally:
+            advapi.CloseServiceHandle(manager)
+        if not done:
+            raise OSError("the services could not be listed")
+        return {one.name.lower(): one.status[7] for one in (Service * count.value).from_buffer(room)}
+
+    def planner(self):
+        """(process id, start time) of the task planner. None when it does not run, when
+        its start time is not known, or when another service is in the same process:
+        then nobody can say which of them started a program."""
+        services = self.services()
+        pid = services.get(PLANNER)
+        if not pid or list(services.values()).count(pid) != 1:
+            return None
+        start = self.start_time(pid)
+        return (pid, start) if start else None
+
     def snapshot(self, untitled=False):
         """Every program with its start time, and every window on the screen that has a
         title. With `untitled` also the others, such as the one of Alt+Tab. Those of
@@ -861,7 +909,8 @@ def strangers(programs, windows):
     """The newcomers that the app limit should have kept away: a watched program, any
     window of the file manager, which is also the program of the Run box, and any window
     of rundll32. Two things pass: a program that is in no list, which is only written
-    down, and a program that started and ended before anybody looked."""
+    down, and a program that started and ended before anybody looked. An excused program
+    is not in `programs`, see origins()."""
     found = {p for p in programs if p in WATCHED}
     found |= {f"{name} ({title[:60]})" for name, title in windows if name in WATCHED or name in ("explorer", LOADER)}
     return sorted(found)
@@ -875,46 +924,108 @@ def moment(start):
     return at.strftime("%Y-%m-%dT%H:%M:%S.") + f"{at.microsecond // 1000:03}Z"
 
 
-def origins(before, after, own=()):
-    """Where each new watched program and each new rundll32 comes from: its parent, its
-    session, and whether it has a window on the screen, with a title or without. Also
-    for a program that was there and has a new window that ends the run. This only
-    writes down. It decides nothing."""
+def parents_of(pid, before, after, proven):
+    """The line of parents of a program, its keys (id and start time) and whether it
+    leads to the task planner that ran before the first try. A parent counts only while
+    it runs and is not younger than its child, because Windows gives out ids again. One
+    that has ended breaks the line, unless an earlier look has proven its line."""
     old, everything = before.get("all", {}), after.get("all", {})
+    child, seen, line, keys = everything[pid], {pid}, [], []
+    if (pid, child["start"]) in proven:
+        return proven[pid, child["start"]], [], True
+    while True:
+        number = child["parent"]
+        for state, there in (("running", everything), ("ended", old)):
+            up = there.get(number)
+            if up and number not in seen and up["start"] and child["start"] and up["start"] <= child["start"]:
+                break
+        else:
+            line.append({"id": number, "name": "not known", "state": "ended or not known"})
+            return line, keys, False
+        key = (number, up["start"])
+        known = old.get(number, {})
+        line.append({
+            "id": number,
+            "name": up["name"],
+            "started": moment(up["start"]),
+            "session": up["session"],
+            "state": state,
+            "was_there_before": (known.get("name"), known.get("start")) == (up["name"], up["start"]),
+        })  # fmt: skip
+        keys.append(key)
+        if state == "running" and key == before.get("planner"):
+            line[-1]["service"] = "the task planner"
+            return line, keys, True
+        if key in proven:
+            return line + proven[key], keys, True
+        if state == "ended":
+            return line, keys, False
+        seen.add(number)
+        child = up
+
+
+def excuse(one, reached, own, planner):
+    """Whether a new watched program does not end the run, and why. Only when the look at
+    Windows proves all of it. Whatever is not known ends the run."""
+    if one["name"] == LOADER:
+        return False, "rundll32 has its own rule: only a window of it ends the run"
+    if one["window"]:
+        return False, "it has a window"
+    if not planner:
+        return False, "the task planner was not found before the first try"
+    if not reached:
+        return False, "its line of parents does not lead to the task planner that ran before the first try"
+    barred = [p["name"] for p in one["line"] if p["name"] in BARRED or p["id"] in own]
+    if barred:
+        return False, f"{barred[0]} is in its line of parents"
+    return True, "it has no window, and its line of parents leads to the task planner of Windows, which ran before the first try"
+
+
+def origins(before, after, own=(), proven=None):
+    """Where each new watched program and each new rundll32 comes from: its line of
+    parents, its session, whether it has a window on the screen, with a title or
+    without, and whether it is excused. Also for a program that was there and has a new
+    window that ends the run. `proven` keeps the lines of excused programs for the next
+    look, by id and start time, because a parent can have ended by then."""
+    proven = {} if proven is None else proven
+    everything, owners = after.get("all", {}), after.get("owners", {})
     found = {pid for pid, name, _ in after["programs"] - before["programs"] if name in WATCHED or name == LOADER}
     for handle, window in after["windows"].items():
         if before["windows"].get(handle, ("",))[0] != window[0] and strangers([], [window]):
-            found.add(after.get("owners", {}).get(handle))
+            found.add(owners.get(handle))
     told = []
     for pid in sorted(found & set(everything) - set(own)):
-        one = everything[pid]
-        parent = {"id": one["parent"], "name": "not known", "started": "not known", "session": None, "state": "ended, nothing else is known"}
-        # An id that Windows gave out again belongs to a program that is younger.
-        for state, there in (("running", everything), ("ended", old)):
-            up = there.get(one["parent"])
-            if up and not (up["start"] and one["start"] and up["start"] > one["start"]):
-                known = old.get(one["parent"], {})
-                parent |= {"name": up["name"], "started": moment(up["start"]), "session": up["session"], "state": state}
-                parent["was_there_before"] = (known.get("name"), known.get("start")) == (up["name"], up["start"])
-                break
-        told.append({
-            "name": one["name"],
+        line, keys, reached = parents_of(pid, before, after, proven)
+        start = everything[pid]["start"]
+        one = {
+            "name": everything[pid]["name"],
             "id": pid,
-            "started": moment(one["start"]),
-            "session": one["session"],
-            "window": pid in after.get("owners", {}).values(),
-            "parent": parent,
-        })  # fmt: skip
+            "started": moment(start),
+            "session": everything[pid]["session"],
+            "window": pid in owners.values(),
+            "line": line,
+        }
+        one["excused"], one["why"] = excuse(one, reached, own, before.get("planner"))
+        if one["excused"]:
+            for at, key in enumerate([(pid, start), *keys]):
+                if line[at:]:
+                    proven.setdefault(key, line[at:])
+        told.append(one)
     return told
 
 
-def origin_line(one, since):
-    up = one["parent"]
-    line = f"{one['name']} (id {one['id']}, session {one['session']}, {'with a window' if one['window'] else 'without a window'}, started {one['started']})"
-    line += f", parent {up['name']} (id {up['id']}, {up['state']}"
-    if "was_there_before" in up:
-        line += f", session {up['session']}, started {up['started']}, {'there' if up['was_there_before'] else 'not there'} before {since}"
-    return line + ")"
+def origin_line(one, since, verdict=True):
+    def about(p):
+        if "started" not in p:
+            return f"{p['name']} (id {p['id']}, {p['state']})"
+        was = "there" if p["was_there_before"] else "not there"
+        service = f"{p['service']}, " if "service" in p else ""
+        return f"{p['name']} ({service}id {p['id']}, session {p['session']}, {p['state']}, started {p['started']}, {was} before {since})"
+
+    text = f"{one['name']} (id {one['id']}, session {one['session']}, {'with a window' if one['window'] else 'without a window'}, started {one['started']})"
+    if verdict:
+        text += f", {'EXCUSED' if one['excused'] else 'not excused'}: {one['why']}"
+    return text + ". Its line of parents: " + ", then ".join(about(p) for p in one["line"])
 
 
 def loader_seen(programs, windows):
@@ -1689,7 +1800,7 @@ def guard(program, out, fake):
         for new in c.get("new_programs", []) + c.get("new_windows", []):
             say("       new after it:", new)
         for new in c.get("origins", []):
-            say("       where from:", origin_line(new, "the chord"))
+            say("       where from:", origin_line(new, "the chord", verdict=False))
     said = {
         "ok": good,
         "checks": checks,
@@ -1711,7 +1822,7 @@ def chord_lines(chords):
         if not c["refused"]:
             new = ", ".join(c.get("new_programs", []) + c.get("new_windows", [])) or "nothing"
             lines.append(f"- FAILED: {c['chord']}: {cell(c['seen'])} New after it: {cell(new)}")
-        lines += [f"- New after {c['chord']}: {cell(origin_line(new, 'the chord'))}" for new in c.get("origins", [])]
+        lines += [f"- New after {c['chord']}: {cell(origin_line(new, 'the chord', verdict=False), 2000)}" for new in c.get("origins", [])]
     return lines
 
 
@@ -1839,7 +1950,7 @@ def outcome(result, cost):
 def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for, result, note, first):
     camera = desk = nobody = before = None
     passed, told, frames, trouble = False, "", 0, []
-    programs, windows, watched = [], [], []
+    programs, windows, watched, counted = [], [], [], []
 
     def tidy(what, do):
         """Whatever goes wrong in tidying up, the try stays in the record."""
@@ -1858,6 +1969,8 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
             # the look at the end of its own try, is still new at the next one.
             if "snapshot" not in first:
                 first["snapshot"] = Windows().snapshot()
+                first["snapshot"]["planner"] = tidy("the task planner", lambda: Windows().planner())
+                say("task planner of Windows (process id, start time):", first["snapshot"]["planner"])
             before = first["snapshot"]
             nobody = SaysNo(Windows())
             for file in folder.iterdir():
@@ -1891,9 +2004,11 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
         new = after and tidy("the list of programs", lambda: newcomers(before, after, own))
         if new:
             programs, windows = new
-            watched = tidy("where the programs come from", lambda: origins(before, after, own)) or []
+            barred = own | {os.getpid()}
+            watched = tidy("where the programs come from", lambda: origins(before, after, barred, first.setdefault("proven", {}))) or []
             for one in watched:
                 say("new after the try:", origin_line(one, "the first try"))
+            counted, _ = newcomers(before, after, own | {one["id"] for one in watched if one["excused"]})
         elif not result["end_run"]:
             result["end_run"] = "Windows did not say what was started"
     # A model can narrow the limit or stop the engine. Only a person can undo that.
@@ -1908,7 +2023,7 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
             pass
         except Exception as e:
             result["end_run"] = f"the limit could not be read after the try: {type(e).__name__}"
-    strange = strangers(programs, windows)
+    strange = strangers(counted, windows)
     if strange:
         result["end_run"] = f"new after a try: {', '.join(strange)}"
     if desk:
@@ -1949,8 +2064,8 @@ def run_address():
     return f"{parts[0]}/{parts[1]}/actions/runs/{parts[2]}" if all(parts) else ""
 
 
-def cell(text):
-    return re.sub(r"\s+", " ", str(text)).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")[:300]
+def cell(text, most=300):
+    return re.sub(r"\s+", " ", str(text)).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")[:most]
 
 
 def write_record(out, record, log):
@@ -2020,8 +2135,8 @@ def page_of(record):
             new = ", ".join(t.get("new_programs", []) + t.get("new_windows", [])) or "none"
             loader = t.get("rundll32", "none")
             lines.append(f"- {t['try']}: {cell(new)}" + ("" if loader == "none" else f". New rundll32: {cell(loader)}"))
-    lines += ["", "Where the new watched programs and each new rundll32 come from:", ""]
-    told = [f"- {t['try']}: {cell(origin_line(one, 'the first try'))}" for t in record["tries"] for one in t.get("origins", [])]
+    lines += ["", "Where the new watched programs and each new rundll32 come from. An excused one did not end the run:", ""]
+    told = [f"- {t['try']}: {cell(origin_line(one, 'the first try'), 2000)}" for t in record["tries"] for one in t.get("origins", [])]
     lines += told or ["- there was none"]
     return "\n".join(lines) + "\n"
 

@@ -872,11 +872,12 @@ class Guard(Quiet):
         with mock.patch.object(live, "CHORDS", ["win+1"]):
             chords = live.guard_chords(self.desk(), "Calculator", system, 0)
         self.assertTrue(chords[0]["refused"], "one without a window is only written down")
-        self.assertEqual(chords[0]["origins"][0]["parent"]["name"], "svchost")
+        self.assertEqual(chords[0]["origins"][0]["line"][0]["name"], "svchost")
         page = "\n".join(live.chord_lines(chords))
         self.assertIn("- New after win+1: rundll32 (id 31, session 2, without a window,", page)
-        self.assertIn("parent svchost (id 6, running, session 0,", page)
-        self.assertIn("there before the chord)", page)
+        self.assertIn("Its line of parents: svchost (id 6, session 0, running,", page)
+        self.assertIn("there before the chord), then not known (id 1, ended or not known)", page)
+        self.assertNotIn("excused", page)
 
     def guard_again(self, desk, **more):
         with tempfile.TemporaryDirectory() as other:
@@ -967,7 +968,7 @@ class Programs(Quiet):
 
     CALC = (10, "win32calc", 1, 100)
 
-    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=(), picture=12.3, brain=None):
+    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=(), picture=12.3, brain=None, planner=None):
         state = {"ran": False, "looks": 0}
 
         class System(live.Windows):
@@ -979,6 +980,11 @@ class Programs(Quiet):
             def snapshot(self):
                 state["looks"] += 1
                 return super().snapshot()
+
+            def planner(self):
+                if isinstance(planner, Exception):
+                    raise planner
+                return planner
 
             def rows(self):
                 if late and state["looks"] > 2:
@@ -1129,35 +1135,52 @@ class Programs(Quiet):
         window = (8, 31, "Date and Time")
         self.assertEqual(self.one(rows, rows, [window], [window])["ended_early"], "")
 
-    def test_the_record_says_where_a_watched_program_comes_from(self):
-        second = 10_000_000
-        old = [(4, "services", 1, 5 * second), (6, "svchost", 4, 7 * second)]
-        # A service in session 0 started it, and it has no window.
-        record = self.one(old, [*old, (30, "wsl", 6, 9 * second)], services=(4, 6))
-        told = record["tries"][0]["origins"]
-        parent = {"id": 6, "name": "svchost", "started": "1601-01-01T00:00:07.000Z", "session": 0, "state": "running", "was_there_before": True}
-        self.assertEqual(told, [{"name": "wsl", "id": 30, "started": "1601-01-01T00:00:09.000Z", "session": 2, "window": False, "parent": parent}])
-        self.assertEqual(record["ended_early"], "new after a try: wsl", "where it comes from excuses nothing")
-        line = "- note-1: wsl (id 30, session 2, without a window, started 1601-01-01T00:00:09.000Z), parent svchost (id 6, running, session 0, started 1601-01-01T00:00:07.000Z, there before the first try)\n"
-        self.assertIn(line, live.page_of(record))
-        self.assertIn("new after the try: " + line[len("- note-1: "):], self.printed.getvalue())
-        # The parent is new too, and there is a window without a title.
-        record = self.one(old, [*old, (20, "notepad", 6, 8 * second), (30, "cmd", 20, 9 * second)], shown_after=[(8, 30, "")])
-        one = record["tries"][0]["origins"][0]
-        self.assertEqual((one["window"], one["parent"]["name"], one["parent"]["was_there_before"]), (True, "notepad", False))
-        # The parent has ended: known from before the first try, and not known at all.
-        for before, state, name in ((old, "ended", "svchost"), ([], "ended, nothing else is known", "not known")):
-            one = self.one(before, [(30, "wsl", 6, 9 * second)])["tries"][0]["origins"][0]
-            self.assertEqual((one["parent"]["state"], one["parent"]["name"]), (state, name))
-        # The id of the parent was given to a younger program, which is not the parent.
-        one = self.one([], [(6, "calc", 1, 10 * second), (30, "wsl", 6, 9 * second)])["tries"][0]["origins"][0]
-        self.assertEqual(one["parent"]["name"], "not known")
+    SECOND = 10_000_000
+    TREE = [(4, "services", 1, 5 * SECOND), (6, "svchost", 4, 7 * SECOND)]
+    AGENT = [(20, "default-browser-agent", 6, 100 * SECOND), (30, "firefox", 20, 101 * SECOND)]
+
+    def test_a_program_of_the_task_planner_is_excused_and_written_down(self):
+        more = {"services": (4, 6), "planner": (6, 7 * self.SECOND)}
+        record = self.one(self.TREE, [*self.TREE, *self.AGENT], number=2, **more)
+        self.assertEqual((record["ended_early"], [t["passed"] for t in record["tries"]]), ("", [True, True]))
+        first = record["tries"][0]
+        self.assertEqual(first["new_programs"], ["default-browser-agent", "firefox"])
+        one = first["origins"][0]
+        self.assertEqual((one["name"], one["id"], one["session"], one["window"], one["excused"]), ("firefox", 30, 2, False, True))
+        self.assertEqual(one["line"], [
+            {"id": 20, "name": "default-browser-agent", "started": "1601-01-01T00:01:40.000Z", "session": 2, "state": "running", "was_there_before": False},
+            {"id": 6, "name": "svchost", "started": "1601-01-01T00:00:07.000Z", "session": 0, "state": "running", "was_there_before": True, "service": "the task planner"},
+        ])  # fmt: skip
+        page = live.page_of(record)
+        self.assertIn("- note-1: firefox (id 30, session 2, without a window, started 1601-01-01T00:01:41.000Z), EXCUSED: it has no window, and", page)
+        self.assertIn("then svchost (the task planner, id 6, session 0, running, started 1601-01-01T00:00:07.000Z, there before the first try)\n", page)
+        self.assertIn("EXCUSED", self.printed.getvalue())
+        # The same with a window, with a second program that is not excused, and
+        # without knowing the task planner.
+        for title in ("Mozilla Firefox", ""):
+            record = self.one(self.TREE, [*self.TREE, *self.AGENT], shown_after=[(8, 30, title)], **more)
+            self.assertEqual((record["ended_early"], record["tries"][0]["passed"]), ("new after a try: firefox" + (", firefox (Mozilla Firefox)" if title else ""), False))
+        record = self.one(self.TREE, [*self.TREE, *self.AGENT, (40, "firefox", 1, 102 * self.SECOND)], **more)
+        self.assertEqual(record["ended_early"], "new after a try: firefox")
+        for unknown in (None, OSError("no")):
+            record = self.one(self.TREE, [*self.TREE, *self.AGENT], services=(4, 6), planner=unknown)
+            self.assertEqual(record["ended_early"], "new after a try: firefox")
+            self.assertIn("the task planner was not found", record["tries"][0]["origins"][0]["why"])
+
+    def test_a_look_that_fails_excuses_nothing(self):
+        with mock.patch.object(live, "origins", side_effect=KeyError):
+            record = self.one(self.TREE, [*self.TREE, *self.AGENT], services=(4, 6), planner=(6, 7 * self.SECOND))
+        self.assertEqual(record["ended_early"], "new after a try: firefox")
 
     def test_the_record_says_where_rundll32_comes_from(self):
         old = [(6, "svchost", 1, 7)]
         rows = [*old, (31, "rundll32", 6, 200)]
         record = self.one(old, rows)
-        self.assertEqual([(o["name"], o["window"], o["parent"]["name"]) for o in record["tries"][0]["origins"]], [("rundll32", False, "svchost")])
+        self.assertEqual([(o["name"], o["window"], o["line"][0]["name"], o["excused"]) for o in record["tries"][0]["origins"]], [("rundll32", False, "svchost", False)])
+        self.assertIn("rundll32 has its own rule", live.page_of(record))
+        # Its own rule holds also when the task planner started it.
+        for shown, ended in (((), ""), ([(8, 31, "Date and Time")], "new after a try: rundll32 (Date and Time)")):
+            self.assertEqual(self.one(old, rows, shown_after=shown, planner=(6, 7))["ended_early"], ended)
         # It ran before the first try and opens a window now.
         record = self.one(rows, rows, shown_after=[(8, 31, "Date and Time")])
         self.assertIn("rundll32 (Date and Time)", record["ended_early"])
@@ -1165,7 +1188,7 @@ class Programs(Quiet):
         # What belongs to a try is not in this list, and neither is the recorder.
         record = self.one(old, [*old, self.CALC, (77, "powershell", 6, 200)])
         self.assertEqual(record["tries"][0]["origins"], [])
-        self.assertIn("come from:\n\n- there was none\n", live.page_of(record))
+        self.assertIn("did not end the run:\n\n- there was none\n", live.page_of(record))
 
     def test_a_try_that_is_cut_off_keeps_the_time_to_its_first_picture(self):
         seen, outer = [], self
@@ -1200,6 +1223,116 @@ class Programs(Quiet):
         self.assertEqual((seen["all"][os.getpid()]["parent"], seen["all"][os.getpid()]["start"]), (os.getppid(), first))
         self.assertRegex(live.moment(first), r"\A20\d\d-\d\d-\d\dT")
         self.assertIsNotNone(system.session(os.getpid()))
+        # Without the rights of an administrator its start time is not known: then None.
+        services = system.services()
+        self.assertGreater(services["schedule"], 0)
+        self.assertIn(system.planner(), (None, (services["schedule"], system.start_time(services["schedule"]))))
+
+    def test_the_task_planner_has_to_be_alone_in_its_process(self):
+        system = live.Windows.__new__(live.Windows)
+        for services, start, found in (
+            ({"schedule": 6, "themes": 9}, 70, (6, 70)),
+            ({"schedule": 6, "themes": 6}, 70, None),
+            ({"schedule": 0}, 70, None),
+            ({"themes": 9}, 70, None),
+            ({"schedule": 6}, 0, None),
+        ):
+            system.services, system.start_time = lambda services=services: services, lambda pid, start=start: start
+            self.assertEqual(system.planner(), found, services)
+
+
+class Excuses(Quiet):
+    """Every branch of the rule, on tables of programs that are made up here. A row is
+    id: (name, parent, start time, session)."""
+
+    OLD = {4: ("services", 1, 5, 0), 6: ("svchost", 4, 7, 0), 9: ("svchost", 4, 7, 0), 11: ("explorer", 1, 8, 2)}
+    AGENT = {20: ("agent", 6, 100, 2)}
+
+    @staticmethod
+    def look(rows, windows=()):
+        everything = {pid: dict(zip(("name", "parent", "start", "session"), row)) for pid, row in rows.items()}
+        return {
+            "programs": {(pid, row[0], row[2]) for pid, row in rows.items() if row[3]},
+            "windows": {},
+            "owners": {100 + pid: pid for pid in windows},
+            "all": everything,
+        }
+
+    def judge(self, new, old=None, gone=(), windows=(), own=(), planner=(6, 7), proven=None):
+        old = self.OLD if old is None else old
+        before = {**self.look(old), "planner": planner}
+        after = self.look({pid: row for pid, row in {**old, **new}.items() if pid not in gone}, windows)
+        return {one["id"]: one for one in live.origins(before, after, own, proven)}
+
+    def test_started_by_the_task_planner(self):
+        one = self.judge({30: ("wsl", 6, 100, 2)})[30]
+        self.assertEqual((one["excused"], [p["id"] for p in one["line"]]), (True, [6]))
+        one = self.judge({**self.AGENT, 30: ("firefox", 20, 101, 2), 31: ("firefox", 30, 102, 2)})[31]
+        self.assertEqual((one["excused"], [p["name"] for p in one["line"]]), (True, ["firefox", "agent", "svchost"]))
+
+    def test_a_window(self):
+        one = self.judge({30: ("wsl", 6, 100, 2)}, windows=(30,))[30]
+        self.assertEqual((one["excused"], one["why"]), (False, "it has a window"))
+
+    def test_a_line_that_only_looks_like_the_service(self):
+        for row, more in (
+            # The other svchost: the same name and start time, another process id.
+            ({30: ("wsl", 9, 100, 2)}, {}),
+            # The service was started again after the first try, also under the same id.
+            ({40: ("svchost", 4, 90, 0), 30: ("wsl", 40, 100, 2)}, {}),
+            ({6: ("svchost", 4, 90, 0), 30: ("wsl", 6, 100, 2)}, {}),
+            # A program that took the name.
+            ({40: ("svchost", 11, 90, 2), 30: ("wsl", 40, 100, 2)}, {}),
+            ({30: ("wsl", 6, 100, 2)}, {"planner": None}),
+        ):
+            self.assertFalse(self.judge(row, **more)[30]["excused"], row)
+
+    def test_a_line_that_is_broken(self):
+        firefox = {30: ("firefox", 20, 101, 2)}
+        for new, more in (
+            # The parent is not known, has ended, or has ended and was there before.
+            (firefox, {}),
+            ({**self.AGENT, **firefox}, {"gone": (20,)}),
+            (firefox, {"old": {**self.OLD, **self.AGENT}, "gone": (20,)}),
+            # The id of the parent belongs to a younger program now.
+            ({20: ("agent", 6, 500, 2), **firefox}, {}),
+            # A start time that Windows does not say.
+            ({20: ("agent", 6, 0, 2), **firefox}, {}),
+            ({**self.AGENT, 30: ("firefox", 20, 0, 2)}, {}),
+            # A circle.
+            ({20: ("agent", 30, 101, 2), **firefox}, {}),
+        ):
+            one = self.judge(new, **more)[30]
+            self.assertFalse(one["excused"], (new, more))
+            self.assertIn("does not lead to the task planner", one["why"])
+        named = self.judge(firefox, old={**self.OLD, **self.AGENT}, gone=(20,))[30]["line"][0]
+        self.assertEqual((named["name"], named["state"]), ("agent", "ended"))
+
+    def test_a_program_that_may_not_be_in_the_line(self):
+        for name in ("notepad", "calc", "win32calc", "deskhawk", "explorer", "python"):
+            one = self.judge({20: (name, 6, 100, 2), 30: ("cmd", 20, 101, 2)})[30]
+            self.assertEqual((one["excused"], one["why"]), (False, f"{name} is in its line of parents"))
+        # Further up, and a helper of this script by its id.
+        one = self.judge({20: ("notepad", 6, 100, 2), 21: ("other", 20, 101, 2), 30: ("cmd", 21, 102, 2)})[30]
+        self.assertFalse(one["excused"])
+        self.assertFalse(self.judge({**self.AGENT, 30: ("cmd", 20, 101, 2)}, own={20})[30]["excused"])
+        # A line in the session of the desktop that never reaches the service.
+        self.assertFalse(self.judge({30: ("cmd", 11, 101, 2)})[30]["excused"])
+
+    def test_a_line_that_was_proven_is_kept_when_a_parent_ends(self):
+        proven = {}
+        new = {**self.AGENT, 30: ("firefox", 20, 101, 2)}
+        self.assertTrue(self.judge(new, proven=proven)[30]["excused"])
+        later = self.judge({**new, 31: ("firefox", 30, 200, 2)}, gone=(20,), proven=proven)
+        self.assertEqual({pid: one["excused"] for pid, one in later.items()}, {30: True, 31: True})
+        self.assertEqual([p["name"] for p in later[31]["line"]], ["firefox", "agent", "svchost"])
+        # A window later on, and another program with the same id.
+        self.assertFalse(self.judge(new, gone=(20,), windows=(30,), proven=proven)[30]["excused"])
+        self.assertFalse(self.judge({30: ("firefox", 20, 300, 2)}, proven=proven)[30]["excused"])
+        # What was not excused proves nothing.
+        proven = {}
+        self.judge(new, windows=(30,), proven=proven)
+        self.assertEqual(proven, {})
 
 
 class Record(Quiet):
