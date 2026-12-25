@@ -37,7 +37,7 @@ These changes are in the source on `main` and not in a release yet. The [changel
 - `deskhawk --fake pilot` starts nothing and says so. In 0.2.1 it drops `--fake`, the switch for the pretend desktop, and starts the voice pilot on the real one.
 - The audit log holds only the length of a text that a step typed, set or waited for, for every field ([what it can still hold](privacy.md#what-it-keeps-on-your-pc)).
 - `deskhawk stop` puts the stop on record before it asks any engine host, says when one could not be reached, and takes about 10 seconds at most when a host does not answer.
-- On macOS and Linux DeskHawk writes its log and settings so that other users of the computer cannot read them.
+- On macOS and Linux DeskHawk writes its log and settings so that other users of the computer cannot read them ([what this does not cover](privacy.md#what-it-keeps-on-your-pc)).
 - On macOS and Linux `deskhawk status` names the engine host's socket.
 - `deskhawk skill --install` also takes `gemini`, `copilot` and `agents` ([the words](commands.md#skill)).
 - On macOS and Linux the engine host's socket has its place from the system, so a command or MCP server that was started with other folder variables looks in the same place ([where it is](architecture.md#the-engine-host-and-its-transport)).
