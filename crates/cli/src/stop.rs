@@ -444,31 +444,19 @@ enum StopKey {
     /// A host that has stopped holds it, so a press reaches no other one.
     HeldByStopped,
     /// On Wayland no program can take a key.
-    #[cfg_attr(not(all(feature = "engine", target_os = "linux")), allow(dead_code))]
     NoneOnWayland,
     /// Only the engine host knows it, and it did not say.
     Unknown,
 }
 
 impl StopKey {
-    /// Of a session without the word of a host. The backend decides in the
-    /// same way whether to take the key at all.
+    /// Of a session without the word of a host.
     fn of_this_session() -> Self {
-        #[cfg(all(feature = "engine", target_os = "linux"))]
-        {
-            use deskhawk_linux::session::{detect_session, SessionKind};
-
-            let var = |name: &str| std::env::var(name).ok();
-            let kind = detect_session(
-                var("XDG_SESSION_TYPE").as_deref(),
-                var("WAYLAND_DISPLAY").as_deref(),
-                var("DISPLAY").as_deref(),
-            );
-            if kind == SessionKind::Wayland {
-                return Self::NoneOnWayland;
-            }
+        if crate::on_wayland() {
+            Self::NoneOnWayland
+        } else {
+            Self::Unknown
         }
-        Self::Unknown
     }
 
     /// The last line of a stop that may not have arrived.

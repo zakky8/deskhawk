@@ -5,6 +5,7 @@
 # Usage: linux-wayland.sh PATH_TO_DESKHAWK
 set -u
 D="$1"
+. "$(dirname "$0")/stop-proof.sh"
 export XDG_RUNTIME_DIR="$(mktemp -d)"; chmod 700 "$XDG_RUNTIME_DIR"
 unset DISPLAY
 eval "$(dbus-launch --sh-syntax)"
@@ -42,5 +43,18 @@ else
 fi
 unsupported act key 1
 unsupported look window galculator
+# ---- typed text in the audit log, and `deskhawk stop` ----
+proof status
+case "$out" in
+  *'stop key: not available on Wayland'*) ;;
+  *) echo "status does not say that Wayland has no stop key"; fail=1 ;;
+esac
+proof_app=galculator; proof_seven=7
+proof_no_box='this job has no program for the question box and nothing that could press its buttons'
+proof_log
+proof_stop_running
+proof_stop_no_host
+proof_stop_frozen
+
 "$D" serve --shutdown
 exit $fail

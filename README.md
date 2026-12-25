@@ -3,9 +3,49 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/hero-phone-dark.png">
     <source media="(max-width: 600px)" srcset="docs/assets/hero-phone-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png">
-    <img alt="DeskHawk. Give your agent the desktop. Keep the stop key: press Ctrl+Alt+Shift+X, and no step sends input. Open source: reads Windows apps as text, clicks, types and reports what changed. Agent mode is out now. It is made for Claude Code, Codex and agents that run a command or speak MCP, and was tested on Windows 11 with one agent, Claude in the Claude desktop app. Assistant mode, where you type or talk to DeskHawk itself, is in the works and not released yet." src="docs/assets/hero-light.png" width="100%">
+    <img alt="DeskHawk. Give your agent the desktop. Keep the stop key: press Ctrl+Alt+Shift+X, and no step sends input. Open source: reads Windows apps as text, clicks, types and reports what changed. Agent mode is out now. It is made for Claude Code, Codex and agents that run a command or speak MCP, and was tested on Windows 11 with one agent, Claude in the Claude desktop app." src="docs/assets/hero-light.png" width="100%">
   </picture>
 </p>
+
+# DeskHawk: computer use for AI agents on Windows
+
+Open-source computer use for AI agents: your agent reads a Windows app as text, with no screenshot sent by default, then clicks, types and gets back what changed.
+
+## Install
+
+On Windows 11, paste this line in PowerShell ([step by step](#install-step-by-step), [other systems](docs/install.md)):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
+```
+
+Then open a new terminal and give Claude Code the skill (for Codex, write `codex` in place of `claude`):
+
+```powershell
+deskhawk skill --install claude
+```
+
+Start a new session and tell your agent (in the Claude desktop app: quit it completely, start it again and use the Code tab):
+
+```text
+Use deskhawk to open Calculator and work out 127 times 46.
+```
+
+With the skill, Claude can click and type [without asking you each time](docs/claude-code-windows.md#does-claude-ask-me-before-each-step). No agent at hand? `deskhawk demo` works out a sum in Calculator, with no agent and no key.
+
+## See it run
+
+![A screen recording. In Calculator the key 1 is already pressed, with an outline and a tick. Then 2 7 × 4 6 = are pressed one after the other, each with an outline and a pointer on it, and 5,842 appears. Then the word safety is typed into the file search of a GitHub page and the matching file shows. A badge at the top says what each step does and how it ended](docs/assets/demo.gif)
+
+DeskHawk finishes 127 × 46 in Calculator, then types into the file search of a GitHub page. Recorded on Windows 11 on 2026-12-23, not sped up, with one cut and short pauses between steps. A script chose the steps, not a model; `by claude` is only the name it gave.
+
+## What has run so far
+
+CI means automatic runs on GitHub's computers. [What has not been tested](#what-has-been-tested).
+
+- **Whole tasks, by script:** on a hosted Windows Server, a CI job saved a file in Notepad and filled a web form in Edge ([2026-12-20](docs/status.md#windows-11-x64)).
+- **Stop key:** on 2026-12-20, CI jobs pressed it on Windows, macOS and Linux (X11), and a step after it was refused until the job's script answered Yes in a box. [No person has pressed it in a test](docs/safety.md#what-has-been-checked).
+- **With an agent:** the maintainer reports a Calculator task done by Claude in the Claude desktop app on Windows 11 on 2026-12-18; [no log is published](docs/status.md#claude-code).
 
 <p align="center">
   <a href="https://github.com/zakky8/deskhawk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zakky8/deskhawk/actions/workflows/ci.yml/badge.svg"></a>
@@ -15,7 +55,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
-  <a href="#two-modes">Two modes</a> ·
+  <a href="#two-modes">Set up your agent</a> ·
   <a href="https://zakky8.github.io/deskhawk/safety.html">Safety</a> ·
   <a href="https://zakky8.github.io/deskhawk/status.html">Test status</a> ·
   <a href="https://zakky8.github.io/deskhawk/claude-code-windows.html">Claude Code on Windows</a> ·
@@ -23,25 +63,9 @@
   <a href="https://zakky8.github.io/deskhawk/">Docs</a>
 </p>
 
-# DeskHawk: computer use for AI agents on Windows
+## Install step by step
 
-DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step. It is built and tested on Windows 11. macOS has run in CI only (automatic runs on GitHub's computers), Linux in CI and on virtual displays (screens that exist only in software). Install it with [one line in PowerShell](#install) (a Windows program for typed commands); the install needs no administrator rights. [Every test, with dates](docs/status.md).
-
-**Try it on Windows 11:** install it, open a new terminal and run `deskhawk demo`. No agent and no key.
-
-DeskHawk works from an app's real buttons and fields, so a coding agent can control desktop apps without a screenshot at each step. On Windows you see each action as it runs.
-
-![A screen recording. In Calculator the key 1 is already pressed, with an outline and a tick. Then 2 7 × 4 6 = are pressed one after the other, each with an outline and a pointer on it, and 5,842 appears. Then the word safety is typed into the file search of a GitHub page and the matching file shows. A badge at the top says what each step does and how it ended](docs/assets/demo.gif)
-
-Recorded on Windows 11 on 2026-12-23, not sped up, with one cut and short pauses between steps. A script chose the steps, not a model; `by claude` is only the name it gave.
-
-## Install
-
-Press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste this line there and press Enter. The [script](install.ps1) downloads the latest release, checks it against its checksum (a code computed from the contents of the file) and installs it. You need no Rust and no administrator rights.
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))
-```
+Press the Windows key, type `powershell` and press Enter. That opens PowerShell, a terminal: a window for typed commands. Paste [the install line](#install) there and press Enter. The [script](install.ps1) downloads the latest release, checks it against its checksum (a code computed from the contents of the file) and installs it. You need no Rust and no administrator rights.
 
 When it worked, its last two lines begin with `Next: 'deskhawk demo'` and `Then: 'deskhawk skill --install claude'`. Open a new terminal and run `deskhawk demo`. It works out 12 * 12 in Windows Calculator, with no agent and no key, and prints the 144 that it read there. Close Calculator first, and leave mouse and keyboard alone while it runs. [More checks](docs/install.md#check-that-it-works).
 
@@ -145,8 +169,6 @@ Another tool is also the better choice when you need a signed installer, when th
 Read on 2026-12-23 and 2026-12-24 in each project's own pages. None of the other tools was run for this table. [More tools, with sources](docs/alternatives.md).
 
 ## What has been tested
-
-CI means automatic runs on GitHub's computers.
 
 | Part | State |
 |---|---|

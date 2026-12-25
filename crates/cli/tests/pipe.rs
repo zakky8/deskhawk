@@ -3134,6 +3134,8 @@ fn a_stop_outlives_the_host() {
         )),
         "{out}"
     );
+    // The command wrote the record before it asked the host.
+    assert!(!out.contains("not on record"), "{out}");
     // The stop is on record, with its time and its reason.
     let record =
         json_of(&std::fs::read_to_string(bed.state().join("stopped")).expect("the record"));
@@ -3317,6 +3319,19 @@ fn a_limit_holds_for_every_command_and_only_the_person_can_widen_it() {
         let (_, out, _) = bed.run(args);
         names_no_notes(&out);
     }
+    // The allowed window is in front, and the system would answer these chords.
+    for args in [
+        &["--fake", "act", "key", "win+e"][..],
+        &["--fake", "act", "hold", "alt+tab", "50"],
+        &["--fake", "act", "click", "e1", "--with", "win"],
+    ] {
+        let (code, out, _) = bed.run(args);
+        assert_eq!(code, 1, "{args:?}: {out}");
+        assert!(out.contains("out_of_scope"), "{args:?}: {out}");
+        assert!(out.contains("the system answers"), "{args:?}: {out}");
+    }
+    let (code, out, _) = bed.run(&["--fake", "act", "key", "ctrl+s"]);
+    assert_eq!(code, 0, "{out}");
     let (_, out, _) = bed.run(&["--fake", "status"]);
     assert!(out.contains("\nlimit: \"fakeedit\"\n"), "{out}");
     // A window inside the limit is looked at, from its capture alone.

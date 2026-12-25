@@ -803,6 +803,12 @@ fn the_limit_tool_narrows_and_hides_the_rest() {
         "{r}"
     );
     assert!(!r.to_string().contains("Fake Notes"));
+    // A chord that the system answers is refused with the allowed app in front.
+    for (chord, refused) in [("win+r", true), ("ctrl+s", false)] {
+        let r = c.call("act", json!({ "steps": [{ "key": chord }] }));
+        assert_eq!(r["isError"], refused, "{r}");
+        assert_eq!(text_of(&r).contains("out_of_scope"), refused, "{r}");
+    }
     // Wider: with the fake desktop there is nobody to ask.
     let r = c.call("limit", json!({ "off": true }));
     assert_eq!(r["isError"], true);

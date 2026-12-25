@@ -633,18 +633,37 @@ pub fn state_word(state: RunState) -> &'static str {
 /// The stop key of every engine, as a person reads it.
 pub const STOP_KEY: &str = "Ctrl+Alt+Shift+X";
 
-/// The line that says the person's stop key does not work.
-pub const STOP_KEY_INACTIVE: &str =
+/// The line that says the person's stop key does not work, because another
+/// program has it.
+const STOP_KEY_INACTIVE: &str =
     "stop key: not active (another program holds Ctrl+Alt+Shift+X); use the stop command or the stop tool";
+/// The same on Wayland, where no program can take a key.
+const NO_STOP_KEY_ON_WAYLAND: &str =
+    "stop key: not available on Wayland; use deskhawk stop or the stop tool";
 
 /// A real engine (not the fake desktop) whose stop key is not registered.
 pub fn stop_key_inactive(st: &Status) -> bool {
     st.platform != "fake" && !st.capabilities.iter().any(|c| c == "stop_key")
 }
 
+/// The line about a stop key that does not work; `None` when it does.
+/// `wayland`: is this session a Wayland one (see [`crate::on_wayland`])?
+pub fn stop_key_note(st: &Status, wayland: bool) -> Option<&'static str> {
+    stop_key_inactive(st).then_some(if wayland {
+        NO_STOP_KEY_ON_WAYLAND
+    } else {
+        STOP_KEY_INACTIVE
+    })
+}
+
 /// The state of the engine, and the folders its records are in: `None` when
-/// there is none.
-pub fn status_text(st: &Status, audit_dir: Option<&str>, state_dir: Option<&str>) -> String {
+/// there is none. `wayland` as for [`stop_key_note`].
+pub fn status_text(
+    st: &Status,
+    audit_dir: Option<&str>,
+    state_dir: Option<&str>,
+    wayland: bool,
+) -> String {
     let mut s = format!(
         "deskhawk {} on {}: {}",
         plain(&st.version, 24),
@@ -677,8 +696,8 @@ pub fn status_text(st: &Status, audit_dir: Option<&str>, state_dir: Option<&str>
     );
     let _ = write!(s, "\naudit log: {}", audit_dir.unwrap_or("off"));
     let _ = write!(s, "\nstate folder: {}", state_dir.unwrap_or("none"));
-    if stop_key_inactive(st) {
-        let _ = write!(s, "\n{STOP_KEY_INACTIVE}");
+    if let Some(note) = stop_key_note(st, wayland) {
+        let _ = write!(s, "\n{note}");
     }
     if st.state == RunState::Stopped {
         s.push_str("\nstopped: every action is refused until the person at the PC resumes it");
@@ -1572,7 +1591,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             tracked_windows: 2,
         };
         assert_eq!(
-            status_text(&st, None, None),
+            status_text(&st, None, None, false),
             "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstate folder: none\nstop key: not active (another program holds Ctrl+Alt+Shift+X); use the stop command or the stop tool\nstopped: every action is refused until the person at the PC resumes it\n"
         );
         // With the stop key registered there is no such line.
@@ -1580,19 +1599,30 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         keyed.capabilities.push("stop_key".into());
         assert!(!stop_key_inactive(&keyed));
         assert_eq!(
-            status_text(&keyed, Some("C:\\audit"), Some("C:\\state")),
+            status_text(&keyed, Some("C:\\audit"), Some("C:\\state"), false),
             "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act stop_key\naudit log: C:\\audit\nstate folder: C:\\state\nstopped: every action is refused until the person at the PC resumes it\n"
         );
         // The fake desktop has no stop key to miss.
         let mut fake = st.clone();
         fake.platform = "fake".into();
         assert!(!stop_key_inactive(&fake));
-        assert!(!status_text(&fake, None, None).contains("stop key: not active"));
+        for wayland in [false, true] {
+            assert!(!status_text(&fake, None, None, wayland).contains("stop key: not"));
+        }
         for platform in ["windows", "macos", "linux"] {
             let mut real = st.clone();
             real.platform = platform.into();
             assert!(stop_key_inactive(&real), "{platform}");
         }
+        // On Wayland no program holds the key: there is none to hold.
+        let mut linux = st.clone();
+        linux.platform = "linux".into();
+        let text = status_text(&linux, None, None, true);
+        assert!(text.contains(
+            "\nstop key: not available on Wayland; use deskhawk stop or the stop tool\n"
+        ));
+        assert!(!text.contains("another program"), "{text}");
+        assert!(status_text(&linux, None, None, false).contains("another program"));
         let look = Look {
             png: vec![1],
             rect: Rect::new(640, 300, 960, 600),

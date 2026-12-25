@@ -1,6 +1,6 @@
 # Runs the Windows backend against Notepad on the runner's desktop: reading,
-# typing, the app limit, the question box that widens it, and the one before a
-# risky press.
+# typing, the app limit, the question box that widens it, the one before a
+# risky press, what the audit log keeps of typed text, and `deskhawk stop`.
 # Usage: windows-desktop.ps1 PATH_TO_DESKHAWK [PATH_TO_DESKHAWK_CANVAS] [PATH_TO_DESKHAWK_FIXTURE]
 param([Parameter(Mandatory = $true)][string]$D, [string]$Canvas = '', [string]$Fixture = '')
 
@@ -19,6 +19,55 @@ public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, Int
 public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
 [DllImport("user32.dll")]
 public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+[DllImport("user32.dll")]
+public static extern bool IsWindowVisible(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder text, int most);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder text, int most);
+[DllImport("dwmapi.dll")]
+public static extern int DwmGetWindowAttribute(IntPtr hwnd, int which, out int value, int size);
+public delegate bool EachWindow(IntPtr hwnd, IntPtr more);
+[DllImport("user32.dll")]
+public static extern bool EnumWindows(EachWindow each, IntPtr more);
+// Every window at the top level that a person can see. Windows keeps some
+// ready that are visible by name only: those it calls cloaked (14).
+public static IntPtr[] Shown() {
+    var all = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows(delegate(IntPtr hwnd, IntPtr more) {
+        int cloaked = 0;
+        DwmGetWindowAttribute(hwnd, 14, out cloaked, 4);
+        if (IsWindowVisible(hwnd) && cloaked == 0) { all.Add(hwnd); }
+        return true;
+    }, IntPtr.Zero);
+    return all.ToArray();
+}
+public static uint Owner(IntPtr hwnd) {
+    uint pid;
+    GetWindowThreadProcessId(hwnd, out pid);
+    return pid;
+}
+public static string Words(IntPtr hwnd) {
+    var kind = new System.Text.StringBuilder(128);
+    var title = new System.Text.StringBuilder(128);
+    GetClassNameW(hwnd, kind, 128);
+    GetWindowTextW(hwnd, title, 128);
+    return "class '" + kind + "', title '" + title + "'";
+}
+[DllImport("ntdll.dll")]
+public static extern int NtSuspendProcess(IntPtr process);
+[DllImport("ntdll.dll")]
+public static extern int NtResumeProcess(IntPtr process);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll")]
+public static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam, uint flags, uint ms, out IntPtr result);
+[DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+public static extern IntPtr GetTextTimeoutW(IntPtr hwnd, uint msg, IntPtr size, System.Text.StringBuilder text, uint flags, uint ms, out IntPtr result);
 '@
 
 function Step {
@@ -41,6 +90,35 @@ function Refused([string]$word) {
     $r = Step @args
     if ($r.Code -eq 0 -or $r.Out -notmatch [regex]::Escape($word)) { Bad "not refused with '$word'" }
     return $r
+}
+
+# The name of the program that a window belongs to; empty when it has ended.
+function Program-Of([IntPtr]$window) {
+    $p = Get-Process -Id ([int][Native.Win]::Owner($window)) -ErrorAction SilentlyContinue
+    if ($p) { return $p.ProcessName }
+    return ''
+}
+
+# The windows of other programs that are there now and were not before. One
+# whose program has ended does not count, and neither does a notification.
+function New-Strangers($before) {
+    foreach ($window in [Native.Win]::Shown()) {
+        if ($before -contains $window) { continue }
+        $of = Program-Of $window
+        if ($of -and $of -notin 'deskhawk', 'notepad', 'ShellExperienceHost') {
+            [pscustomobject]@{ Window = $window; Of = $of; Says = "$of, $([Native.Win]::Words($window))" }
+        }
+    }
+}
+
+# Ask those of them that belong to the desktop itself, as the Run box and a
+# folder do, to close, and bring Notepad back for the steps that follow.
+function Close-Strangers($found) {
+    foreach ($one in $found | Where-Object { $_.Of -eq 'explorer' }) {
+        $null = [Native.Win]::PostMessageW($one.Window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    }
+    Start-Sleep -Seconds 1
+    $null = Step act focus Notepad
 }
 
 # Look for the box for 20 seconds, every so many milliseconds.
@@ -149,6 +227,23 @@ $r = Step act focus Notepad then type 'deskhawk 42'
 $r = Step see --window Notepad --scope all --max 60
 if ($r.Out -notmatch 'deskhawk 42') { Bad "the typed text was not read back" }
 
+# With no limit Windows+R opens the Run box. This shows that the look for new
+# windows below can see what such a chord opens. The box is closed with nothing
+# in it. A machine that shows none gets a warning, because the limit is not at
+# fault then.
+$null = Step act focus Notepad
+$before = [Native.Win]::Shown()
+$null = Step act key win+r
+$found = @()
+for ($i = 0; $i -lt 10 -and -not $found; $i++) {
+    Start-Sleep -Milliseconds 500
+    $found = @(New-Strangers $before)
+}
+if ($found) { Write-Host "with no limit win+r opened: $($found.Says -join '; ')" }
+else { Write-Host "::warning::win+r opened no window with no limit, so the looks for new windows below prove little" }
+Close-Strangers $found
+if (New-Strangers $before | Where-Object { $_.Of -eq 'explorer' }) { Bad "test setup: what win+r opened did not close" }
+
 # The app limit.
 $r = Step limit Notepad
 if ($r.Out -notmatch '(?m)^limit: "notepad"') { Bad "the limit was not set" }
@@ -159,7 +254,28 @@ $b = Refused out_of_scope act click "$px,$py"
 $c = Refused out_of_scope look screen
 $r = Step act focus Notepad then key a
 if ($r.Out -notmatch 'confirmed') { Bad "a step inside the limit did not run" }
-if (($inside.Out + $a.Out + $b.Out + $c.Out + $r.Out) -match 'Character Map|charmap') { Bad "a reply named the app outside the limit" }
+
+# Chords that Windows answers itself, with the allowed Notepad in front: each is
+# refused for that reason, no window of another program comes up, and Notepad
+# stays in front. The windows are asked of Windows, because DeskHawk's own list
+# leaves out what is outside the limit.
+$chords = ''
+foreach ($chord in 'win+r', 'win+e', 'alt+tab') {
+    $before = [Native.Win]::Shown()
+    $k = Refused out_of_scope act key $chord
+    $chords += $k.Out
+    if ($k.Out -notmatch 'the system answers this chord') { Bad "$chord was refused for another reason, or not at all" }
+    Start-Sleep -Seconds 3
+    $found = @(New-Strangers $before)
+    if ($found) { Bad "after $chord a window came up: $($found.Says -join '; ')" }
+    $front = Program-Of ([Native.Win]::GetForegroundWindow())
+    if ($front -ne 'notepad') { Bad "after $chord the window in front is of '$front'" }
+    if ($found -or $front -ne 'notepad') { Close-Strangers $found }
+}
+$k = Step act key home
+if ($k.Code -ne 0) { Bad "a plain key did not go to Notepad after the refused chords" }
+
+if (($inside.Out + $a.Out + $b.Out + $c.Out + $r.Out + $chords) -match 'Character Map|charmap') { Bad "a reply named the app outside the limit" }
 
 # The question box: DeskHawk cannot answer it, letters and a click that comes
 # too early do nothing, No keeps the limit, and Yes removes it, with the
@@ -342,6 +458,266 @@ if ($Canvas) {
     if ($seen -and $r.Out -match [regex]::Escape($seen.Hex)) { Bad "see --colors read the covering window's colour" }
     if (-not $cv.HasExited) { $cv.Kill() }
 }
+
+# Typed text in the audit log, and `deskhawk stop`: with a running host, with
+# none, and against a frozen one. Each case prints `stop-proof: <case>: ok`, or
+# a line for all that differed. The limit from above, Notepad only, still holds.
+$script:proof = ''
+$script:proofBad = $false
+function Start-Case([string]$name) {
+    $script:proof = $name
+    $script:proofBad = $false
+}
+function Differs([string]$what) {
+    Write-Host "stop-proof: $($script:proof): $what"
+    $script:proofBad = $true
+    $script:fail = 1
+}
+function End-Case {
+    if (-not $script:proofBad) { Write-Host "stop-proof: $($script:proof): ok" }
+}
+function Want($r, [int]$code, [string]$text) {
+    if ($r.Code -ne $code) { Differs "exit code $($r.Code) and not $code" }
+    if (-not $r.Out.Contains($text)) { Differs "the reply does not say: $text" }
+}
+
+# The state, the host's process and the folders, as status tells them.
+function Read-Status {
+    $r = Step status
+    $found = [pscustomobject]@{ Out = $r.Out; Engine = 0; State = ''; Audit = '' }
+    if ($r.Out -match '(?m)^engine host: process (\d+)') { $found.Engine = [int]$Matches[1] }
+    if ($r.Out -match '(?m)^state folder: (.+?)\s*$') { $found.State = $Matches[1] }
+    if ($r.Out -match '(?m)^audit log: (.+?)\s*$') { $found.Audit = $Matches[1] }
+    if ($r.Code -ne 0 -or $found.Engine -eq 0) { Differs "status failed or names no engine host" }
+    return $found
+}
+
+# docs/commands.md gives a stop "about 10 seconds at most". The rest is for the
+# start of the program on a busy machine. End-Off ends it after 20 seconds.
+function Stop-Timed([string]$reason) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Off $reason @('stop', $reason)
+    $r = End-Off $p $reason
+    $seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1)
+    Write-Host "[$seconds s]"
+    if ($seconds -gt 12) { Differs "the stop took $seconds s" }
+    return $r
+}
+
+function Test-Record([string]$folder, [string]$reason) {
+    $text = Get-Content -LiteralPath (Join-Path $folder 'stopped') -Raw -ErrorAction SilentlyContinue
+    if (-not "$text".Contains($reason)) { Differs "the stop is not on record in $folder" }
+}
+
+# Status says that the engine is stopped and why, and a step is refused.
+function Test-Stopped([string]$reason) {
+    $s = Read-Status
+    if (-not $s.Out.Contains("stopped ($reason)")) { Differs "status does not say: stopped ($reason)" }
+    $r = Step act focus Notepad then key a
+    Want $r 1 "stopped: $reason"
+    return $s
+}
+
+# The person lifts the stop, and a step runs again.
+function Resume-Yes([string]$folder, [string]$name) {
+    $script:title = 'DeskHawk: let agents use this PC again?'
+    $p = Start-Off $name @('resume')
+    # At most four boxes come up in a minute. For one more the reply comes at
+    # once and says how long to wait.
+    if ($p.WaitForExit(1500)) {
+        $r = End-Off $p $name
+        if ($r.Out -match 'questions within a minute.* wait (\d+) seconds') {
+            Start-Sleep -Seconds ([int]$Matches[1] + 1)
+            $p = Start-Off $name @('resume')
+        }
+    }
+    $box = Find-Box
+    if ($box -eq [IntPtr]::Zero) { Differs "the resume box did not appear" } else { Press $box 6 }
+    $r = End-Off $p $name
+    Want $r 0 'resumed: '
+    if (Test-Path -LiteralPath (Join-Path $folder 'stopped')) { Differs "the stop is on record after the resume" }
+    $r = Step act focus Notepad then key a
+    Want $r 0 'confirmed'
+}
+
+function Read-Log([string]$folder) {
+    if (-not $folder) { return '' }
+    return (Get-ChildItem -LiteralPath $folder -Recurse -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+}
+# Every text that is typed or set here begins with 7qz, which is nowhere else.
+# So this finds a text that the log has cut too.
+function Test-No-Text([string]$folder) {
+    if ((Read-Log $folder).Contains('7qz')) { Differs "the text of a step, or its beginning, is in the audit log" }
+}
+
+# How many characters without line ends Notepad's text has, asked of its
+# control and not of DeskHawk; -1 when it cannot be read.
+function Get-Typed {
+    $edit = [Native.Win]::FindWindowExW($np.MainWindowHandle, [IntPtr]::Zero, 'Edit', $null)
+    if ($edit -eq [IntPtr]::Zero) { return -1 }
+    $size = [IntPtr]::Zero
+    # WM_GETTEXTLENGTH and WM_GETTEXT, for 5 seconds at most.
+    if ([Native.Win]::SendMessageTimeoutW($edit, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero, 0, 5000, [ref]$size) -eq [IntPtr]::Zero) { return -1 }
+    # It can grow in between.
+    $room = $size.ToInt32() + 4096
+    $text = New-Object System.Text.StringBuilder $room
+    $got = [IntPtr]::Zero
+    if ([Native.Win]::GetTextTimeoutW($edit, 0x000D, [IntPtr]$room, $text, 0, 5000, [ref]$got) -eq [IntPtr]::Zero) { return -1 }
+    return ($text.ToString() -replace '[\r\n]', '').Length
+}
+
+Start-Case 'typed text and the audit log'
+$s = Read-Status
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$typed = "7qz${now}typed"
+$given = "7qz${now}setting"
+$r = Step act focus Notepad then type $typed
+Want $r 0 'confirmed'
+$r = Step see --window Notepad --scope all --max 60
+Want $r 0 $typed
+$field = ''
+if ($r.Out -match '(?m)^\s+(e\d+) (?:document|edit) .*\].* set\b') { $field = $Matches[1] }
+if (-not $field) { Differs "test setup: no field of Notepad can be set" }
+else {
+    $r = Step act set $field $given
+    if ($r.Code -ne 0) { Differs "the set step failed" }
+    $r = Step see --window Notepad --scope all --max 60
+    Want $r 0 $given
+}
+$log = Read-Log $s.Audit
+Test-No-Text $s.Audit
+foreach ($line in "type <$($typed.Length) chars>", "set $field <$($given.Length) chars>") {
+    if (-not $log.Contains("`"step`":`"$line`"")) { Differs "the audit log has no line for: $line" }
+}
+End-Case
+
+Start-Case 'stop with a running host'
+$s = Read-Status
+if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+$r = Stop-Timed 'stop-proof-running'
+Want $r 0 'stopped (stop-proof-running)'
+if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is not on record" }
+Test-Record $s.State 'stop-proof-running'
+$after = Test-Stopped 'stop-proof-running'
+if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
+Resume-Yes $s.State 'resume-running'
+End-Case
+
+# One `act` with 31 `type` steps of 10,000 characters. By the pauses between its
+# keys alone that takes over two minutes, so it is still at work when the stop
+# comes, however slow the machine is. The stop is sent once Notepad has taken
+# some of the text. It can fall between two steps: then no step was cut, and the
+# case is tried again.
+Start-Case 'stop while a step types'
+$text = -join (0..199 | ForEach-Object { '7qz{0:D4}0123456789abcdefghijkmnopqrstuvwxyz0123456\n' -f $_ })
+$steps = @('{"focus":"Notepad"}') + (1..31 | ForEach-Object { "{`"type`":`"$text`"}" })
+Set-Content -LiteralPath 'proof-steps.json' -Encoding ascii -Value "[$($steps -join ',')]"
+$cut = -1
+for ($try = 1; $try -le 3; $try++) {
+    $s = Read-Status
+    if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+    $before = Get-Typed
+    if ($before -lt 0) { Differs "test setup: Notepad's text cannot be read"; break }
+    Write-Host "deskhawk act --json proof-steps.json   (31 times 10000 characters)"
+    $typist = Start-Off 'typing' @('act', '--changes', 'none', '--json', 'proof-steps.json')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $seen = $false
+    while (-not $seen -and $clock.Elapsed.TotalSeconds -lt 30 -and -not $typist.HasExited) {
+        $seen = (Get-Typed) -gt $before
+        if (-not $seen) { Start-Sleep -Milliseconds 100 }
+    }
+    if (-not $seen) { Differs "test setup: no typed text came into Notepad" }
+    if ($typist.HasExited) { Differs "the typing ended before the stop" }
+    $r = Stop-Timed 'stop-proof-typing'
+    Want $r 0 'stopped (stop-proof-typing)'
+    if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is not on record" }
+    Test-Record $s.State 'stop-proof-typing'
+    if (-not $typist.WaitForExit(15000)) { Differs "the typing step went on for 15 s after the stop" }
+    $r = End-Off $typist 'typing'
+    Want $r 1 'stop-proof-typing'
+    $lines = @($r.Out -split "`n" | Where-Object { $_ -match '^\s*\d+\. type ' })
+    $told = 10000 * @($lines | Where-Object { $_ -match '\(input, ' -and $_ -notmatch 'characters had been typed' }).Count
+    foreach ($line in $lines) {
+        if ($line -match 'stop-proof-typing; (\d+) of 10000 characters had been typed') { $cut = [int]$Matches[1]; $told += $cut }
+    }
+    $told -= [Math]::Floor($told / 50)   # every 50th is a line end
+    $after = Test-Stopped 'stop-proof-typing'
+    if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
+    $r = Step act type 7qzafter
+    Want $r 1 'stopped: stop-proof-typing'
+    # Notepad can still be at work on what was sent before the stop.
+    $now = -1
+    for ($i = 0; $i -lt 30; $i++) {
+        $was = $now
+        $now = Get-Typed
+        if ($now -ge 0 -and $now -eq $was) { break }
+        Start-Sleep -Seconds 1
+    }
+    $grown = $now - $before
+    Write-Host "without line ends, the reply says that $told characters went out, and Notepad has $grown more"
+    if ($grown -le 0 -or $grown -ge 303800) { Differs "Notepad took $grown of 303800 characters" }
+    if ($grown -gt $told) { Differs "more was typed than the reply says" }
+    if ($grown -lt $told) { Write-Host "note: Notepad did not take all that was sent" }
+    Test-No-Text $s.Audit
+    Resume-Yes $s.State "resume-typing-$try"
+    if ($cut -ge 0 -or $script:proofBad) { break }
+    Write-Host "try $($try): the stop fell between two type steps"
+}
+if ($cut -lt 0) { Differs "no try cut a step short, so none says how far it got" }
+End-Case
+
+Start-Case 'stop with no host'
+$s = Read-Status
+if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+$p = Start-Off 'shutdown' @('serve', '--shutdown')
+$r = End-Off $p 'shutdown'
+Want $r 0 "(process $($s.Engine)) has exited"
+$r = Stop-Timed 'stop-proof-no-host'
+Want $r 0 'no engine host was found; the stop is on record'
+Test-Record $s.State 'stop-proof-no-host'
+# The status in here starts a host, which has only the record to go by.
+$after = Test-Stopped 'stop-proof-no-host'
+if ($after.Engine -eq $s.Engine) { Differs "no fresh host was started" }
+Resume-Yes $s.State 'resume-no-host'
+End-Case
+
+# The last case: it leaves the stop on record. Windows can suspend a process
+# as a whole through ntdll, which every Windows has.
+Start-Case 'stop against a frozen host'
+$s = Read-Status
+if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+$engine = $null
+if ($s.Engine -ne 0) { $engine = Get-Process -Id $s.Engine -ErrorAction SilentlyContinue }
+if (-not $engine) { Differs "the host's process was not found" }
+else {
+    try {
+        $handle = $engine.Handle
+        try {
+            $status = [Native.Win]::NtSuspendProcess($handle)
+            if ($status -ne 0) { Differs ('the host could not be frozen (0x{0:X8})' -f $status) }
+            $r = Stop-Timed 'stop-proof-frozen'
+            # Read while the host still cannot have written it.
+            Test-Record $s.State 'stop-proof-frozen'
+        }
+        finally { $null = [Native.Win]::NtResumeProcess($handle) }
+        Want $r 3 'the stop is on record in '
+        Want $r 3 'did not answer within 5 s'
+        Want $r 3 'If an agent still acts, '
+        Test-Record $s.State 'stop-proof-frozen'
+        # The stop did not reach it over its pipe. It looks for a record in the
+        # default state folder four times a second.
+        Start-Sleep -Seconds 2
+        $after = Test-Stopped 'stop-proof-frozen'
+        if ($after.Engine -ne $s.Engine) { Differs "another host answered than the one that was frozen" }
+    }
+    finally {
+        $p = Start-Off 'shutdown-frozen' @('serve', '--shutdown')
+        $r = End-Off $p 'shutdown-frozen'
+        if (-not $engine.WaitForExit(10000)) { Differs "the host did not end"; $engine.Kill() }
+    }
+}
+End-Case
 
 Get-Process notepad, charmap -ErrorAction SilentlyContinue | Stop-Process -Force
 & $D serve --shutdown

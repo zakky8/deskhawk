@@ -3,6 +3,7 @@
 # Usage: linux-desktop.sh PATH_TO_DESKHAWK
 set -u
 D="$1"
+. "$(dirname "$0")/stop-proof.sh"
 export DISPLAY=:99
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
 sleep 2
@@ -44,14 +45,28 @@ refused() { # refused WORD args...: the command must fail and its output hold WO
   echo "$out" >> refused.txt
   if [ $code -eq 0 ] || ! echo "$out" | grep -q "$word"; then echo "NOT refused as expected"; fail=1; fi
 }
-box() { timeout 30 xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1; }
+box() { # box [PID]: the question box, once it is there, for 30 seconds at
+  # most, and no longer than the program that asks runs
+  # xdotool ends with BadWindow when any window closes while it looks through them.
+  # A limit of 0 would be none for timeout, so what is left is worked out once.
+  box_until=$((SECONDS + 30))
+  while left=$((box_until - SECONDS)); [ "$left" -gt 0 ]; do
+    [ -z "${1:-}" ] || kill -0 "$1" 2>/dev/null || return
+    [ -z "${1:-}" ] || [ "$left" -le 2 ] || left=2
+    found=$(timeout "$left" xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1)
+    [ -z "$found" ] || { echo "$found"; return; }
+    sleep 0.3
+  done
+}
 closed() { # closed WINDOW: wait up to 3 seconds until that box is gone
   for _ in $(seq 1 15); do xdotool getwindowname "$1" >/dev/null 2>&1 || return 0; sleep 0.2; done
   return 1
 }
 press_yes() { # press_yes PID: a Yes is asked for twice, and counts after a second
+  # The second box can have the window number of the first. Then the first seems
+  # to stay, and the keys for that go to the second.
   for n in 1 2; do
-    win=$(box); [ -n "$win" ] || break
+    win=$(box "$1"); [ -n "$win" ] || break
     sleep 2
     xdotool windowactivate --sync "$win" key alt+y
     closed "$win" || { xdotool windowactivate --sync "$win" key Tab Return; closed "$win"; }
@@ -81,6 +96,28 @@ refused out_of_scope act key a
 refused out_of_scope look screen
 step act invoke "$seven" | tee in.txt
 grep -q 'confirmed' in.txt || { echo "a step inside the limit did not run"; fail=1; }
+
+# Chords that a desktop answers itself, with the allowed app in front: each is
+# refused for that reason, no window comes up and the same one stays in front.
+# Which chords these are is decided from the documentation of GNOME, KDE and
+# Xfce; this desktop has only openbox, so it does not show what those three do.
+shown() { xdotool search --onlyvisible --name '.+' 2>/dev/null | sort; }
+front() { xdotool getactivewindow 2>/dev/null; }
+step act focus galculator
+sleep 1
+for chord in win+e alt+tab ctrl+alt+t; do
+  before=$(shown); had=$(front)
+  [ -n "$had" ] || { echo "test setup: no window is in front"; fail=1; }
+  refused 'out_of_scope.*the system answers this chord' act key "$chord"
+  sleep 2
+  # A window that has gone meanwhile is not the chord's doing.
+  new=$(comm -13 <(echo "$before") <(shown)); has=$(front)
+  for win in $new; do echo "after $chord a window came up: $win $(xdotool getwindowname "$win" 2>/dev/null)"; fail=1; done
+  if [ "$had" != "$has" ]; then
+    echo "after $chord another window is in front: $has instead of $had"; fail=1
+    step act focus galculator
+  fi
+done
 if grep -qi mousepad w3.txt refused.txt in.txt; then echo "a reply named the app outside the limit"; fail=1; fi
 
 # The question box: DeskHawk cannot answer it, No keeps the limit, Yes removes it.
@@ -170,6 +207,45 @@ mkdir -p codex-home && printf 'Use tabs.\n' > codex-home/AGENTS.override.md
 CODEX_HOME="$PWD/codex-home" "$D" skill --install codex --prefer | tee prefer3.txt
 grep -q 'use the deskhawk skill' codex-home/AGENTS.md || { echo "the line did not go into CODEX_HOME"; fail=1; }
 grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not pointed out"; fail=1; }
+
+# ---- typed text in the audit log, and `deskhawk stop` ----
+proof_app=galculator; proof_seven=7
+proof_yes() { press_yes "$1"; }
+# Each try types into an empty file of its own. Ctrl+S, pressed from outside
+# DeskHawk, comes after all that was typed, so the saved file has all of it.
+typing_open() {
+  typing_before=0
+  typing_file="$(mktemp -d)/proof-typed-$1.txt"; : > "$typing_file"
+  mousepad "$typing_file" >/dev/null 2>&1 &
+  for _ in $(seq 1 30); do
+    typing_window=$(timeout 10 "$D" windows | grep -E "^window 0x[0-9a-f]+ \".*proof-typed-$1" | head -1 | awk '{print $2}')
+    [ -z "$typing_window" ] || return 0
+    sleep 0.5
+  done
+  return 1
+}
+typing_grew() { timeout 20 "$D" see --window "$typing_window" --scope all --max 200 | grep -qF 7qz; }
+typing_chars() {
+  for _ in $(seq 1 10); do
+    win=$(timeout 10 xdotool search --onlyvisible --name "$(basename "$typing_file")" | head -1)
+    [ -z "$win" ] || break
+    sleep 0.5
+  done
+  [ -n "$win" ] || return
+  timeout 10 xdotool windowactivate --sync "$win" key ctrl+s
+  size=-1
+  for _ in $(seq 1 30); do
+    was_size=$size; size=$(wc -c < "$typing_file")
+    if [ "$size" -eq "$was_size" ] && [ "$size" -gt 0 ]; then break; fi
+    sleep 1
+  done
+  tr -d '\r\n' < "$typing_file" | wc -c | tr -d ' '
+}
+proof_log mousepad
+proof_stop_running
+proof_stop_typing
+proof_stop_no_host
+proof_stop_frozen
 
 "$D" serve --shutdown
 exit $fail

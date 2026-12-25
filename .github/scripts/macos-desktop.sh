@@ -3,6 +3,7 @@
 # Usage: macos-desktop.sh PATH_TO_DESKHAWK
 set -u
 D="$1"
+. "$(dirname "$0")/stop-proof.sh"
 fail=0
 step() { echo; echo "\$ deskhawk $*"; "$D" "$@"; code=$?; echo "[exit $code]"; return $code; }
 
@@ -90,6 +91,35 @@ refused out_of_scope see --window TextEdit
 refused out_of_scope look screen
 step act invoke "$seven" | tee in.txt
 grep -q 'confirmed' in.txt || { echo "a step inside the limit did not run"; fail=1; }
+
+# Chords that macOS answers itself, with the allowed app in front: each is
+# refused for that reason, and the same app stays in front. Which
+# chords these are is decided from Apple's documentation: what they do without
+# a limit is not tried here. Spotlight and Mission Control are no app of their
+# own in this list, so for cmd+space and ctrl+up only the refusal is tested.
+shown() {
+  osascript -e 'tell application "System Events"' \
+    -e 'set open_apps to name of (every process whose visible is true)' \
+    -e 'set in_front to name of (first process whose frontmost is true)' \
+    -e 'end tell' -e "set AppleScript's text item delimiters to \", \"" \
+    -e 'return (open_apps as text) & "; in front: " & in_front' 2>&1
+}
+step act focus Calculator
+sleep 1
+for chord in cmd+space cmd+tab ctrl+up; do
+  before=$(shown)
+  refused 'out_of_scope.*the system answers this chord' act key "$chord"
+  sleep 2
+  after=$(shown)
+  case "$before$after" in
+    *"; in front: "*"; in front: "*)
+      if [ "${before##*; in front: }" != "${after##*; in front: }" ]; then
+        echo "after $chord another app is in front: $before / $after"; fail=1
+        step act focus Calculator
+      fi ;;
+    *) echo "::warning::the apps could not be listed on this runner: $after" ;;
+  esac
+done
 if grep -qi textedit w3.txt refused.txt in.txt; then echo "a reply named the app outside the limit"; fail=1; fi
 
 # The question box. Pressing its buttons from this script needs the runner's
@@ -193,6 +223,38 @@ mkdir -p codex-home && printf 'Use tabs.\n' > codex-home/AGENTS.override.md
 CODEX_HOME="$PWD/codex-home" "$D" skill --install codex --prefer | tee prefer3.txt
 grep -q 'use the deskhawk skill' codex-home/AGENTS.md || { echo "the line did not go into CODEX_HOME"; fail=1; }
 grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not pointed out"; fail=1; }
+
+# ---- typed text in the audit log, and `deskhawk stop` ----
+proof_app=Calculator; proof_seven='7|seven'
+proof_yes() { press_yes || { pkill -f 'display dialog'; return 1; }; }
+# TextEdit's own window. Its text is read through System Events and not
+# through DeskHawk.
+typing_now() {
+  osascript -e 'tell application "System Events" to tell process "TextEdit"' \
+    -e 'set held to value of text area 1 of scroll area 1 of window 1' -e 'end tell' \
+    -e 'return held' 2>/dev/null > typing-now.txt || return 1
+  tr -d '\r\n' < typing-now.txt | wc -c | tr -d ' '
+}
+typing_open() {
+  typing_window=$("$D" windows | grep -iE '^window 0x[0-9a-f]+ .*" textedit \[' | head -1 | awk '{print $2}')
+  typing_before=$(typing_now)
+  [ -n "$typing_window" ] && [ -n "$typing_before" ]
+}
+typing_grew() { now=$(typing_now); [ "${now:-0}" -gt "$typing_before" ]; }
+typing_chars() {
+  now=-1
+  for _ in $(seq 1 30); do
+    was_now=$now; now=$(typing_now)
+    if [ -n "$now" ] && [ "$now" = "$was_now" ]; then break; fi
+    sleep 1
+  done
+  echo "$now"
+}
+proof_log textedit
+proof_stop_running
+proof_stop_typing
+proof_stop_no_host
+proof_stop_frozen
 
 "$D" serve --shutdown
 exit $fail

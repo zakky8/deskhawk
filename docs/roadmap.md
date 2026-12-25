@@ -36,7 +36,7 @@ These changes are in the source on `main` and not in a release yet. The [changel
 - The install scripts end by naming a demo: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop. In the 0.2.1 source their last line names `deskhawk status`. The one-line install takes the scripts from `main`, so it has this already. `install.ps1` also leaves names such as `%USERPROFILE%` in your PATH as they are.
 - `deskhawk --fake pilot` starts nothing and says so. In 0.2.1 it drops `--fake`, the switch for the pretend desktop, and starts the voice pilot on the real one.
 - The audit log holds only the length of a text that a step typed, set or waited for, for every field ([what it can still hold](privacy.md#what-it-keeps-on-your-pc)).
-- `deskhawk stop` puts the stop on record before it asks any engine host, says when one could not be reached, and takes about 10 seconds at most when a host does not answer.
+- `deskhawk stop` puts the stop on record before it asks any engine host. It waits for the disk half a second at most before it asks the first host, and when the system has no thread for the writing, the stop is written last, after the hosts were asked. It says when a host could not be reached. It takes about 10 seconds at most when a host does not answer; only that last writing has no time limit, when there is still no thread for it.
 - On macOS and Linux DeskHawk writes its log and settings so that other users of the computer cannot read them ([what this does not cover](privacy.md#what-it-keeps-on-your-pc)).
 - On macOS and Linux `deskhawk status` names the engine host's socket.
 - `deskhawk skill --install` also takes `gemini`, `copilot` and `agents` ([the words](commands.md#skill)).
