@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 use deskhawk_core::{Error, ErrorCode, Program, Rect, Result, WindowInfo};
 use deskhawk_scene::paste::Clipboard;
 use deskhawk_scene::scene::RawNode;
+use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_graphics::{CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
@@ -164,6 +166,29 @@ impl Sys for MacSys {
     fn read_window(&self, info: &WindowInfo, deadline: Duration) -> Result<ReadOut> {
         self.accessible()?;
         read::read_window(info, self.held(info).as_ref(), deadline)
+    }
+
+    fn running_app(&self, pid: u32) -> Option<Handle> {
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)?;
+        Some(Arc::new(app))
+    }
+
+    fn same_app(&self, one: &Handle, other: &Handle) -> bool {
+        type App = Retained<NSRunningApplication>;
+        // Apple's page on `processIdentifier` says to compare two apps with
+        // `isEqual:` and not by that number.
+        match (one.downcast_ref::<App>(), other.downcast_ref::<App>()) {
+            (Some(one), Some(other)) => one.isEqual(Some(other)),
+            _ => false,
+        }
+    }
+
+    fn full_tree(&self, pid: u32) -> Result<Option<bool>> {
+        read::full_tree(pid)
+    }
+
+    fn set_full_tree(&self, pid: u32, on: bool) -> Result<bool> {
+        read::set_full_tree(pid, on)
     }
 
     fn pattern(&self, handle: &Handle, op: &PatternOp) -> Result<bool> {

@@ -32,6 +32,7 @@ use crate::guard::{Guard, Watch};
 use crate::permission::no_accessibility;
 use crate::signals::{Signals, Work};
 use crate::sys::{EventSink, Handle, ReadOut, Sys};
+use crate::wake::{Building, Waker};
 use crate::windows::{self, WindowTracker};
 use crate::{debug, MacConfig};
 
@@ -148,6 +149,8 @@ pub(crate) struct Engine {
     poke_wake: Condvar,
     move_pending: AtomicBool,
     events_on: AtomicBool,
+    /// The apps that were asked for their full tree.
+    pub waker: Waker,
     /// One lock per window, so two reads of one window never overlap.
     read_locks: Mutex<HashMap<u64, Arc<Mutex<()>>>>,
 }
@@ -205,6 +208,7 @@ impl Engine {
             poke_wake: Condvar::new(),
             move_pending: AtomicBool::new(false),
             events_on: AtomicBool::new(false),
+            waker: Waker::default(),
             read_locks: Mutex::new(HashMap::new()),
             sys,
             cfg,
@@ -280,6 +284,7 @@ impl Engine {
             let _ = t.refresher_done.recv_timeout(Duration::from_secs(2));
             let _ = t.watcher_done.recv_timeout(Duration::from_secs(2));
         }
+        self.waker.restore(&*self.sys);
         self.sys.shutdown();
         let mut scene = lock(&self.scene);
         scene.tracked.clear();
@@ -334,6 +339,10 @@ impl Engine {
         }
         if allowed.input_monitoring {
             capabilities.push("input_monitoring".to_string());
+        }
+        // A setting, named also while Accessibility is not allowed yet.
+        if self.cfg.full_tree {
+            capabilities.push("full_tree".to_string());
         }
         // Only when really in force: the guard needs the event tap, and the
         // tap needs Input Monitoring.
@@ -647,6 +656,90 @@ impl Engine {
         }
     }
 
+    /// [`Self::ensure_current`] for `see`, `find` and `wait`, whose answer is
+    /// what the window holds: after a read that worked, its app is asked for
+    /// its full tree, once (see `wake`). Not after a stop, because this changes
+    /// something in the app. The reads of a step itself do not ask, because
+    /// controls that appear for that reason would pass for its effect.
+    pub fn ensure_shown(&self, info: &WindowInfo) -> Result<f64> {
+        let read_ms = self.ensure_current(info)?;
+        self.wake(info);
+        Ok(read_ms)
+    }
+
+    fn wake(&self, info: &WindowInfo) {
+        if !self.cfg.full_tree || self.stopped().is_some() {
+            return;
+        }
+        self.waker.wake(&*self.sys, info.pid, || {
+            let now = Instant::now();
+            Building {
+                from: now + Duration::from_millis(self.cfg.full_tree_delay_ms),
+                until: now + Duration::from_millis(self.cfg.full_tree_wait_ms),
+                window: info.id,
+                elements: self.element_count(info.id),
+            }
+        });
+    }
+
+    fn element_count(&self, id: u64) -> usize {
+        let scene = lock(&self.scene);
+        scene.models.get(&id).map_or(0, |m| m.elements.len())
+    }
+
+    /// Wait while the app of this window, just asked for its full tree, builds
+    /// it, but not beyond `end`: until the window has more in it than before
+    /// and a read finds nothing new. That is looked at once the app says that
+    /// the switch is on, or has had the time that it takes. An app that is too
+    /// busy to answer meanwhile is no error: the caller has the read before.
+    /// Returns how long the last read took, or `None` when the app did not
+    /// answer it or there was none.
+    pub fn await_full_tree(&self, info: &WindowInfo, end: Option<Instant>) -> Result<Option<f64>> {
+        let Some(building) = self.waker.building(info.pid) else {
+            return Ok(None);
+        };
+        let before = if building.window == info.id {
+            building.elements
+        } else {
+            self.element_count(info.id)
+        };
+        let until = end.map_or(building.until, |end| end.min(building.until));
+        let pause = Duration::from_millis(self.cfg.settle_quiet_ms.max(10));
+        let mut last = None;
+        loop {
+            let now = Instant::now();
+            if self.stopped().is_some() || (now >= until && now < building.until) {
+                // Cut short: whoever reads next goes on waiting.
+                return Ok(last);
+            }
+            let ready = now >= building.from
+                || now >= until
+                || matches!(self.sys.full_tree(info.pid), Ok(Some(true)));
+            if ready {
+                let changes = match self.refresh(info) {
+                    Ok(read) => {
+                        last = Some(read.read_ms);
+                        read.changes
+                    }
+                    Err(e) if e.code == ErrorCode::Timeout => {
+                        // What was read before may be out of date by now.
+                        last = None;
+                        usize::MAX
+                    }
+                    Err(e) => return Err(e),
+                };
+                if now >= until || (changes == 0 && self.element_count(info.id) > before) {
+                    break;
+                }
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            self.timeline
+                .wait_newer(self.timeline.seq(), pause.min(left));
+        }
+        self.waker.built(info.pid);
+        Ok(last)
+    }
+
     /// For checks that repeat while a caller waits: read the window again
     /// unless it was read a moment ago. The moment is ten times what the
     /// window takes to read (at least 100 ms, at most 5 s), so waiting on a
@@ -836,7 +929,8 @@ impl Engine {
 
     pub fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         let info = self.resolve(window)?;
-        let read_ms = self.ensure_current(&info)?;
+        let read_ms = self.ensure_shown(&info)?;
+        let read_ms = self.await_full_tree(&info, None)?.unwrap_or(read_ms);
         self.track(info.id, info.pid);
         let scene = lock(&self.scene);
         let model = scene
@@ -884,13 +978,33 @@ impl Engine {
     }
 
     /// Does any element of the probed windows satisfy `test`? Windows are
-    /// read again first; one that cannot be read counts as having none.
-    fn any_element(&self, sel: &WindowSel, test: &dyn Fn(&Element) -> bool) -> bool {
+    /// read again first; one that cannot be read counts as having none. `None`
+    /// when none does and an app that was switched on is still building its
+    /// full tree at `end`, or does not answer.
+    fn any_element(
+        &self,
+        sel: &WindowSel,
+        end: Instant,
+        test: &dyn Fn(&Element) -> bool,
+    ) -> Option<bool> {
         let single = !matches!(sel, WindowSel::All);
+        let mut unsure = false;
         for info in self.probe_windows(sel) {
-            if self.ensure_polled(&info).is_err() {
+            let is_building = || {
+                let building = self.waker.building(info.pid);
+                building.is_some_and(|building| Instant::now() < building.until)
+            };
+            if let Err(e) = self.ensure_polled(&info) {
+                // Too busy with its tree to answer, perhaps.
+                unsure |= e.code == ErrorCode::Timeout && self.waker.switched(info.pid);
                 continue;
             }
+            self.wake(&info);
+            let was_building = self.waker.building(info.pid).is_some();
+            let whole = self.await_full_tree(&info, Some(end));
+            let answered = matches!(whole, Ok(Some(_)));
+            let waited = was_building && self.stopped().is_none();
+            unsure |= is_building() || (waited && !answered);
             if single {
                 self.track(info.id, info.pid);
             }
@@ -900,32 +1014,33 @@ impl Engine {
                 .get(&info.id)
                 .is_some_and(|m| m.elements.iter().any(test))
             {
-                return true;
+                return Some(true);
             }
         }
-        false
+        (!unsure).then_some(false)
     }
 
-    fn condition_met(&self, since: u64, until: &WaitUntil) -> bool {
+    fn condition_met(&self, since: u64, until: &WaitUntil, end: Instant) -> bool {
         match until {
             WaitUntil::AnyChange => self.timeline.seq() > since,
             WaitUntil::Quiet { ms } => self.timeline.idle_for() >= Duration::from_millis(*ms),
             WaitUntil::Element { query, present } => {
                 let needle = query.text.to_lowercase();
                 let role = query.role.as_deref().map(str::to_lowercase);
-                let found = self.any_element(&query.window, &|e| {
+                let found = self.any_element(&query.window, end, &|e| {
                     crate::find::match_rank(e, &needle, role.as_deref()).is_some()
                 });
-                found == *present
+                found == Some(*present)
             }
             WaitUntil::Text { contains, window } => {
                 let needle = contains.to_lowercase();
-                self.any_element(window, &|e| {
+                let found = self.any_element(window, end, &|e| {
                     e.name.to_lowercase().contains(&needle)
                         || e.value
                             .as_deref()
                             .is_some_and(|v| v.to_lowercase().contains(&needle))
-                })
+                });
+                found == Some(true)
             }
             WaitUntil::Window {
                 title_contains,
@@ -951,7 +1066,7 @@ impl Engine {
         let deadline = started + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
         let met = loop {
             let seen = self.timeline.seq();
-            if self.condition_met(since, until) {
+            if self.condition_met(since, until, deadline) {
                 break true;
             }
             let now = Instant::now();

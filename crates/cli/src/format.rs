@@ -701,6 +701,15 @@ pub fn status_text(
             caps.join(" ")
         }
     );
+    if st.platform == "macos" {
+        let on = st.capabilities.iter().any(|c| c == "full_tree");
+        let _ = write!(
+            s,
+            "\nfull tree of Electron apps: {} ({}=on or off, read when the engine host starts)",
+            if on { "on" } else { "off" },
+            crate::FULL_TREE_VAR
+        );
+    }
     let _ = write!(s, "\naudit log: {}", audit_dir.unwrap_or("off"));
     let _ = write!(s, "\nstate folder: {}", state_dir.unwrap_or("none"));
     if let Some(note) = stop_key_note(st, wayland) {
@@ -1615,6 +1624,13 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         assert!(!status_text(&missing, None, None, false).contains(&"m".repeat(450)));
         missing.state = RunState::Ready;
         assert!(status_text(&missing, None, None, false).contains(&"m".repeat(450)));
+        // Only a Mac has the switch for the full tree of an app.
+        let mut mac = keyed.clone();
+        assert!(!status_text(&mac, None, None, false).contains("full tree"));
+        mac.platform = "macos".into();
+        assert!(status_text(&mac, None, None, false).contains("\nfull tree of Electron apps: off ("));
+        mac.capabilities.push("full_tree".into());
+        assert!(status_text(&mac, None, None, false).contains("\nfull tree of Electron apps: on ("));
         // The fake desktop has no stop key to miss.
         let mut fake = st.clone();
         fake.platform = "fake".into();

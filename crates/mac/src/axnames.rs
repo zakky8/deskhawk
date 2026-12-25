@@ -43,6 +43,10 @@ pub const WINDOWS: &str = "AXWindows";
 pub const FRONTMOST: &str = "AXFrontmost";
 pub const FOCUSED_UI_ELEMENT: &str = "AXFocusedUIElement";
 pub const FOCUSED_APPLICATION: &str = "AXFocusedApplication";
+/// On an Electron app: the switch for its full tree. Not a name of Apple's:
+/// <https://www.electronjs.org/docs/latest/tutorial/accessibility>, read on
+/// 2026-12-25.
+pub const MANUAL_ACCESSIBILITY: &str = "AXManualAccessibility";
 /// On an app: its menu bar. Read, with the next three, on 2026-12-22.
 pub const MENU_BAR: &str = "AXMenuBar";
 pub const MENU_ITEM_CMD_CHAR: &str = "AXMenuItemCmdChar";

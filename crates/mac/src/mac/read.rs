@@ -572,6 +572,34 @@ pub(crate) fn answers(pid: u32) -> bool {
     !matches!(app.attr(n::ROLE), Err(e) if e == AXError::CannotComplete)
 }
 
+/// Is the app's switch for its full tree on? `None` when it has none, does not
+/// let it be set or does not say how it stands. No Mac has run this and
+/// [`set_full_tree`].
+pub(crate) fn full_tree(pid: u32) -> Result<Option<bool>> {
+    let app = AxEl::app(pid);
+    let said = match app.allows(n::MANUAL_ACCESSIBILITY) {
+        Ok(true) => app.attr(n::MANUAL_ACCESSIBILITY),
+        Ok(false) => return Ok(None),
+        Err(e) => Err(e),
+    };
+    match said {
+        Ok(value) => Ok(ax::as_bool(&value)),
+        Err(e) if e == AXError::CannotComplete => {
+            Err(ax::error_for(e, "asking for the app's full tree"))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// Turn that switch. `Ok(true)` when the app did not answer in time.
+pub(crate) fn set_full_tree(pid: u32, on: bool) -> Result<bool> {
+    match AxEl::app(pid).set_bool(n::MANUAL_ACCESSIBILITY, on) {
+        e if e == AXError::Success => Ok(false),
+        e if e == AXError::CannotComplete => Ok(true),
+        e => Err(ax::error_for(e, "switching the app's full tree")),
+    }
+}
+
 /// The process of the app that has the keyboard, as the accessibility API sees it.
 pub(crate) fn focused_app_pid() -> Option<u32> {
     AxEl::system().element(n::FOCUSED_APPLICATION).ok()?.pid()

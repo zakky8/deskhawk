@@ -56,6 +56,7 @@ mod plan;
 mod roles;
 mod signals;
 mod sys;
+mod wake;
 mod windows;
 
 #[cfg(target_os = "macos")]
@@ -65,6 +66,8 @@ mod mac;
 mod engine_tests;
 #[cfg(test)]
 mod fake;
+#[cfg(test)]
+mod wake_tests;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -121,6 +124,17 @@ pub struct MacConfig {
     /// How often the window list is looked at for windows that opened,
     /// closed, moved or took focus, in milliseconds.
     pub window_poll_ms: u64,
+    /// Ask an app whose window is read for its full accessibility tree, when
+    /// it has the switch that Electron documents (`AXManualAccessibility`),
+    /// and take that back at the end.
+    pub full_tree: bool,
+    /// An app that does not say that its switch is on is given this long
+    /// before its tree is looked at, in milliseconds. Electron's current code
+    /// waits for two seconds before it turns the full tree on.
+    pub full_tree_delay_ms: u64,
+    /// The longest that a read waits for the tree of an app that was just
+    /// switched, in milliseconds.
+    pub full_tree_wait_ms: u64,
 }
 
 impl Default for MacConfig {
@@ -133,6 +147,9 @@ impl Default for MacConfig {
             track_events: true,
             timeline_capacity: 4096,
             window_poll_ms: 250,
+            full_tree: true,
+            full_tree_delay_ms: 2200,
+            full_tree_wait_ms: 4000,
         }
     }
 }
@@ -244,7 +261,10 @@ impl Desktop for MacDesktop {
     }
 
     fn end_input(&self, most: Duration) {
-        self.engine.turn.end(most)
+        self.engine.turn.end(most);
+        // The engine host ends with this call; it drops no engine that another
+        // thread still holds.
+        self.engine.waker.restore(&*self.engine.sys);
     }
 
     fn programs(&self) -> Result<Vec<Program>> {
