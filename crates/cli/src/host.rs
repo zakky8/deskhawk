@@ -334,6 +334,9 @@ impl HostLink for Host {
     }
 
     fn status_notes(&self) -> Vec<String> {
+        // The call that asks may itself be the stop. It is recorded once more
+        // when it has run, but the reply is made now.
+        self.record_stop();
         let mut notes = Vec::new();
         if let Some(why) = self.unrecorded_stop() {
             notes.push(format!(
@@ -1041,6 +1044,34 @@ mod tests {
         assert!(host.status_notes().is_empty());
         assert_eq!(host.shutdown(), Ok(()));
         let _ = fs::remove_dir_all(&own);
+    }
+
+    /// The reply to a stop is made while its call still runs, and also when
+    /// the program that asks has written the record already.
+    #[test]
+    fn the_reply_to_a_stop_does_not_say_that_it_is_not_on_record() {
+        for written_before in [true, false] {
+            let (own, default) = (scratch("reply-own"), scratch("reply-default"));
+            let (host, desktop) = new_host(Some(&own), Some(&default));
+            if written_before {
+                state::write_stop(&own, "the command", SystemTime::now()).unwrap();
+            }
+            host.stop_requested();
+            // Also with the words of the stop key it is not the person's.
+            desktop.stop(STOP_KEY_REASON);
+            assert_eq!(host.status_notes(), [""; 0], "{written_before}");
+            host.stop_request_done();
+            let first = if written_before {
+                "the command"
+            } else {
+                STOP_KEY_REASON
+            };
+            assert_eq!(state::read_stop(&own).unwrap().reason, first);
+            assert_eq!(state::read_stop(&default), None);
+            for dir in [own, default] {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
     }
 
     #[test]
