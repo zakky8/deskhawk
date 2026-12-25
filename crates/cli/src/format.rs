@@ -653,8 +653,13 @@ pub const STOP_KEY: &str = "Ctrl+Alt+Shift+X";
 const STOP_KEY_INACTIVE: &str =
     "stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X); use the stop command or the stop tool";
 /// The same on Wayland, where no program can take a key.
-const NO_STOP_KEY_ON_WAYLAND: &str =
+pub(crate) const NO_STOP_KEY_ON_WAYLAND: &str =
     "stop key: not available on Wayland; use deskhawk stop or the stop tool";
+
+/// The same for an engine that is stopped already, so a press has nothing to
+/// stop in it. It does not try for the key, which can be free.
+const NO_STOP_KEY_WHILE_STOPPED: &str =
+    "stop key: not active in this engine host, which is stopped and does not try for it";
 
 /// A real engine (not the fake desktop) whose stop key is not registered.
 pub fn stop_key_inactive(st: &Status) -> bool {
@@ -666,6 +671,8 @@ pub fn stop_key_inactive(st: &Status) -> bool {
 pub fn stop_key_note(st: &Status, wayland: bool) -> Option<&'static str> {
     stop_key_inactive(st).then_some(if wayland {
         NO_STOP_KEY_ON_WAYLAND
+    } else if st.state == RunState::Stopped {
+        NO_STOP_KEY_WHILE_STOPPED
     } else {
         STOP_KEY_INACTIVE
     })
@@ -1657,8 +1664,15 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         };
         assert_eq!(
             status_text(&st, None, None, false),
-            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstate folder: none\nstop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X); use the stop command or the stop tool\nstopped: every action is refused until the person at the PC resumes it\n"
+            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstate folder: none\nstop key: not active in this engine host, which is stopped and does not try for it\nstopped: every action is refused until the person at the PC resumes it\n"
         );
+        // While it runs, somebody else has the key.
+        let ready = Status {
+            state: RunState::Ready,
+            reason: None,
+            ..st.clone()
+        };
+        assert_eq!(stop_key_note(&ready, false), Some(STOP_KEY_INACTIVE));
         // With the stop key registered there is no such line.
         let mut keyed = st.clone();
         keyed.capabilities.push("stop_key".into());
@@ -1702,6 +1716,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             "\nstop key: not available on Wayland; use deskhawk stop or the stop tool\n"
         ));
         assert!(!text.contains("another program"), "{text}");
+        linux.state = RunState::Ready;
         assert!(status_text(&linux, None, None, false).contains("another program"));
         let look = Look {
             png: vec![1],

@@ -157,6 +157,7 @@ pub struct LinuxSystem {
     x: Option<X>,
     watch: Option<Watch>,
     events: Option<Events>,
+    /// As they were at the start. The stop key can come later: see `caps()`.
     caps: Caps,
     meta: Mutex<HashMap<u64, Meta>>,
     /// Which X window is which of the apps' windows, as far as it is sure.
@@ -207,7 +208,7 @@ impl LinuxSystem {
         let caps = Caps {
             events: events.is_some(),
             guard: watch.as_ref().is_some_and(|w| w.guard),
-            stop_key: watch.as_ref().is_some_and(|w| w.stop_key),
+            stop_key: watch.as_ref().is_some_and(Watch::stop_key),
             input: x.as_ref().is_some_and(X::has_xtest),
             look: x.as_ref().is_some_and(X::can_capture),
         };
@@ -610,7 +611,10 @@ impl Clipboard for LinuxSystem {
 
 impl System for LinuxSystem {
     fn caps(&self) -> Caps {
-        self.caps
+        Caps {
+            stop_key: self.watch.as_ref().is_some_and(Watch::stop_key),
+            ..self.caps
+        }
     }
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>> {

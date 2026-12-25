@@ -519,10 +519,34 @@ impl LeavingHost {
 
     /// Wait until its process has ended too. A host gives up its pipe first
     /// and the stop key later, and only one program at a time can have that.
-    fn process_gone(&self) -> bool {
-        self.process
-            .as_ref()
-            .is_none_or(|process| process.ended_within(PROCESS_EXIT_WAIT))
+    /// `None`: it answered, but its process cannot be seen from here, as from
+    /// a sandbox, so nobody knows.
+    fn process_gone(&self) -> Option<bool> {
+        let process = self.process.as_ref()?;
+        Some(process.ended_within(PROCESS_EXIT_WAIT))
+    }
+}
+
+/// `deskhawk serve --shutdown`: tell this host to end, and wait until it has.
+fn shut_down(mut door: Door) -> Result<String, Fail> {
+    let pid = door.host["pid"].as_u64().unwrap_or(0);
+    let old = LeavingHost::of(&door);
+    door.request("deskhawk/shutdown", json!({}))
+        .map_err(Fail::Runtime)?;
+    drop(door);
+    let gone = if old.pipe_gone() {
+        old.process_gone()
+    } else {
+        Some(false)
+    };
+    match gone {
+        Some(true) => Ok(format!("the engine host (process {pid}) has exited\n")),
+        Some(false) => Err(Fail::Runtime(format!(
+            "the engine host (process {pid}) has not exited in time"
+        ))),
+        None => Err(Fail::Runtime(format!(
+            "the engine host (process {pid}) no longer answers, but its process cannot be seen from here, so it may still be ending"
+        ))),
     }
 }
 
@@ -590,7 +614,16 @@ fn ask_to_resume(fake: bool, question: &str) -> Answer {
 }
 
 /// `deskhawk resume`: only a Yes in the native box lifts a stop.
-fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
+fn resume(rest: &[String], common: Common) -> Result<i32, Fail> {
+    resume_asking(rest, common, ask_to_resume)
+}
+
+/// The same with the way to ask the person, which the tests replace.
+fn resume_asking(
+    rest: &[String],
+    mut common: Common,
+    ask: fn(bool, &str) -> Answer,
+) -> Result<i32, Fail> {
     parse("resume", rest, &[], &[], 0, &mut common)?;
     if common.help {
         return help();
@@ -611,7 +644,7 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         print("deskhawk is not stopped: nothing to resume\n");
         return Ok(0);
     };
-    match ask_to_resume(common.fake, &state::resume_question(&record)) {
+    match ask(common.fake, &state::resume_question(&record)) {
         Ok(true) => {}
         Ok(false) => {
             print("still stopped: nothing was changed\n");
@@ -638,7 +671,7 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         }
         // The stop is lifted, so a fresh host starts also when the old process
         // still runs. The reply then says whether that one has the stop key.
-        old.process_gone();
+        let _ = old.process_gone();
         place = Some(old.place);
     }
     let fresh = match place {
@@ -646,34 +679,55 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         None => Door::open(common.fake, &name),
     };
     match fresh {
-        Ok(mut door) => print(&resumed(&mut door)),
-        Err(_) => print("resumed: the next command starts the engine host\n"),
+        Ok(mut door) => print(&resumed(&mut door, crate::on_wayland())),
+        // A stop during the waits is then only on record.
+        Err(_) => match state::stop_on_record(own.iter().chain(&default)) {
+            Some(record) => print(&format!(
+                "{}no engine host answered, and the next one starts stopped\n",
+                stopped_again(&record.reason)
+            )),
+            None => print("resumed: the next command starts the engine host\n"),
+        },
     }
     Ok(0)
 }
 
 /// What `resume` says about the fresh host. The person is at the PC now, so
-/// they are told here when their stop key does not work.
-fn resumed(door: &mut Door) -> String {
-    let mut said = format!(
-        "resumed: a fresh engine host is running (process {})\n",
-        door.host["pid"].as_u64().unwrap_or(0)
-    );
+/// they are told here when their stop key does not work. `wayland`: no program
+/// can have one in this session (see [`crate::on_wayland`]).
+fn resumed(door: &mut Door, wayland: bool) -> String {
+    let pid = door.host["pid"].as_u64().unwrap_or(0);
     let status = door.call("status", json!({})).unwrap_or_default();
     let status = &status["structuredContent"];
-    // The fake desktop never has one.
-    let missing = status["platform"] != "fake"
-        && status["capabilities"]
-            .as_array()
-            .is_some_and(|all| all.iter().all(|c| c != "stop_key"));
-    if missing {
-        said.push_str(NO_STOP_KEY_AFTER_RESUME);
+    if status["state"] == "stopped" {
+        return format!(
+            "{}the fresh engine host (process {pid}) refuses every action\n",
+            stopped_again(status["reason"].as_str().unwrap_or(""))
+        );
     }
-    said
+    let key = match status["capabilities"].as_array() {
+        // The fake desktop never has one.
+        _ if status["platform"] == "fake" => String::new(),
+        None => STOP_KEY_NOT_KNOWN.into(),
+        Some(all) if all.iter().any(|c| c == "stop_key") => String::new(),
+        Some(_) if wayland => format!("{}\n", crate::format::NO_STOP_KEY_ON_WAYLAND),
+        Some(_) => NO_STOP_KEY_AFTER_RESUME.into(),
+    };
+    format!("resumed: a fresh engine host is running (process {pid})\n{key}")
+}
+
+/// The first line when another stop came after the person's Yes.
+fn stopped_again(reason: &str) -> String {
+    format!(
+        "stopped again ({}): a new stop came while the engine host was replaced\n",
+        crate::format::plain(reason, 200)
+    )
 }
 
 const NO_STOP_KEY_AFTER_RESUME: &str =
     "the stop key does not work now: `deskhawk status` says why, and `deskhawk stop` still stops the engine\n";
+const STOP_KEY_NOT_KNOWN: &str =
+    "the fresh host did not tell whether the stop key works: `deskhawk status` says it, and `deskhawk stop` stops the engine\n";
 
 /// The words of `deskhawk limit`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -865,21 +919,11 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
             return Err(usage("--pipe-name does not go with --shutdown"));
         }
         let name = common.client_name()?;
-        let Some(mut door) = Door::existing(common.fake, &name)? else {
+        let Some(door) = Door::existing(common.fake, &name)? else {
             print("no engine host is running\n");
             return Ok(0);
         };
-        let pid = door.host["pid"].as_u64().unwrap_or(0);
-        let old = LeavingHost::of(&door);
-        door.request("deskhawk/shutdown", json!({}))
-            .map_err(Fail::Runtime)?;
-        drop(door);
-        if !(old.pipe_gone() && old.process_gone()) {
-            return Err(Fail::Runtime(format!(
-                "the engine host (process {pid}) has not exited in time"
-            )));
-        }
-        print(&format!("the engine host (process {pid}) has exited\n"));
+        print(&shut_down(door)?);
         return Ok(0);
     }
     // Ten years is as good as never.
@@ -1031,57 +1075,198 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             drop(input);
         });
-        assert!(host.process_gone());
+        assert_eq!(host.process_gone(), Some(true));
         let ended = child.try_wait().unwrap();
         assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
         end.join().unwrap();
+        // A process that cannot be seen is not one that has ended.
+        let unseen = LeavingHost {
+            process: None,
+            ..host
+        };
+        assert_eq!(unseen.process_gone(), None);
     }
 
-    /// `resume` itself says when the fresh host has no stop key. A stand-in
-    /// for a host answers with the status given here.
+    /// `deskhawk resume` as a program of its own, with a Yes in place of the
+    /// box, against a stand-in for the stopped host. That one gives up its
+    /// pipe when it is told to end, and its process ends a while later. Only
+    /// then may the command go on to the next host. Both programs are this
+    /// test program, run once more.
     #[test]
-    fn resume_says_when_the_fresh_host_has_no_stop_key() {
+    fn resume_waits_for_the_process_of_the_old_host() {
+        const AGAIN: &str = "DESKHAWK_TEST_RESUME";
+        match std::env::var(AGAIN).as_deref() {
+            Ok("host") => {
+                let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+                return;
+            }
+            Ok(_) => {
+                let fake = Common {
+                    fake: true,
+                    ..Common::default()
+                };
+                let code = resume_asking(&[], fake, |_, _| Ok(true));
+                assert_eq!(code.ok(), Some(0));
+                return;
+            }
+            Err(_) => {}
+        }
+        let suffix = format!("test-resume-waits-{}", std::process::id());
+        let dir = std::env::temp_dir().join(format!("deskhawk-{suffix}"));
+        let stop = |why| state::write_stop(&dir, why, std::time::SystemTime::now()).unwrap();
+        let again = |role: &str| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "cli::tests::resume_waits_for_the_process_of_the_old_host",
+                    "--nocapture",
+                ])
+                .env(AGAIN, role)
+                .env(client::PIPE_VAR, &suffix)
+                .env(client::NO_AUTOSTART_VAR, "1")
+                .env(state::DIR_VAR, &dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            command.spawn().unwrap()
+        };
+        for stopped_again in [false, true] {
+            stop("a test");
+            let mut listener = pipe::Listener::bind(&pipe::name_for(&suffix).unwrap()).unwrap();
+            let mut old = again("host");
+            let mut resume = again("resume");
+            let stream = listener.accept(20_000).unwrap().expect("resume connects");
+            let pid = old.id();
+            serve_stand_in(stream, |method| match method {
+                "deskhawk/hello" => Some(json!({ "pid": pid })),
+                "deskhawk/shutdown" => None,
+                _ => {
+                    Some(json!({ "structuredContent": { "state": "stopped", "reason": "a test" } }))
+                }
+            });
+            drop(listener);
+            // Without the wait it is over long before that.
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(resume.try_wait().unwrap(), None, "it did not wait");
+            assert_eq!(old.try_wait().unwrap(), None);
+            assert_eq!(state::read_stop(&dir), None);
+            // `deskhawk stop` finds no host now, and leaves this.
+            if stopped_again {
+                stop("too fast");
+            }
+            drop(old.stdin.take());
+            let done = resume.wait_with_output().unwrap();
+            assert!(old.wait().unwrap().success());
+            let said = String::from_utf8_lossy(&done.stdout);
+            assert!(done.status.success(), "{said}");
+            let resumed = said.contains("resumed: the next command starts the engine host");
+            assert_eq!(resumed, !stopped_again, "{said}");
+            assert_eq!(
+                said.contains("stopped again (too fast): "),
+                stopped_again,
+                "{said}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stand-in for the host gives a process number that no system here
+    /// hands out, as one that cannot be seen from a sandbox would look.
+    #[test]
+    fn a_host_whose_process_cannot_be_seen_is_not_said_to_have_exited() {
+        const PID: u32 = 4_000_000_000;
+        let name = pipe::name_for(&format!("test-unseen-{}", std::process::id())).unwrap();
+        let mut listener = pipe::Listener::bind(&name).unwrap();
+        let host = std::thread::spawn(move || {
+            let stream = listener.accept(20_000).unwrap().expect("a client");
+            serve_stand_in(stream, |method| match method {
+                "deskhawk/hello" => Some(json!({ "pid": PID })),
+                _ => Some(json!({})),
+            });
+        });
+        let door = Door::existing_at("test", &name).ok().flatten().unwrap();
+        let Err(Fail::Runtime(why)) = shut_down(door) else {
+            panic!("it was said to have exited");
+        };
+        assert_eq!(
+            why,
+            "the engine host (process 4000000000) no longer answers, but its process cannot be seen from here, so it may still be ending"
+        );
+        host.join().unwrap();
+    }
+
+    /// Answer every request on this connection until it closes, as a host
+    /// does. `None` is an answer that never comes: the connection closes.
+    fn serve_stand_in(stream: pipe::Stream, answer: impl Fn(&str) -> Option<Value>) {
         use std::io::Write as _;
 
+        let (reader, mut writer) = stream.split().unwrap();
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(reader));
+        for line in lines.map_while(Result::ok) {
+            let ask: Value = serde_json::from_str(&line).unwrap();
+            let Some(result) = answer(ask["method"].as_str().unwrap_or("")) else {
+                return;
+            };
+            let reply = json!({ "jsonrpc": "2.0", "id": ask["id"], "result": result });
+            writeln!(writer, "{reply}").unwrap();
+        }
+    }
+
+    /// `resume` itself says how it is with the fresh host: stopped again, and
+    /// whether its stop key works. A stand-in answers with the status given
+    /// here.
+    #[test]
+    fn resume_says_how_the_fresh_host_is() {
         let name = pipe::name_for(&format!("test-resumed-{}", std::process::id())).unwrap();
         let mut listener = pipe::Listener::bind(&name).unwrap();
         let real = |keys: &[&str]| json!({ "platform": "windows", "capabilities": keys });
+        let resumed_with =
+            |more: &str| format!("resumed: a fresh engine host is running (process 7)\n{more}");
+        let wayland = format!("{}\n", crate::format::NO_STOP_KEY_ON_WAYLAND);
         let cases = [
-            (real(&["see", "act"]), true),
-            (real(&["see", "stop_key"]), false),
             (
-                json!({ "platform": "fake", "capabilities": ["see"] }),
+                Some(real(&["see", "act"])),
                 false,
+                resumed_with(NO_STOP_KEY_AFTER_RESUME),
             ),
-            // An answer that does not tell is no reason to alarm anybody.
-            (json!({}), false),
+            // Where no program can have the key, nothing is wrong.
+            (Some(real(&["see", "act"])), true, resumed_with(&wayland)),
+            (Some(real(&["see", "stop_key"])), false, resumed_with("")),
+            (
+                Some(json!({ "platform": "fake", "capabilities": ["see"] })),
+                false,
+                resumed_with(""),
+            ),
+            // An answer that does not tell, and none at all.
+            (Some(json!({})), false, resumed_with(STOP_KEY_NOT_KNOWN)),
+            (None, false, resumed_with(STOP_KEY_NOT_KNOWN)),
+            (
+                Some(json!({
+                    "platform": "windows",
+                    "capabilities": ["see"],
+                    "state": "stopped",
+                    "reason": "too fast",
+                })),
+                false,
+                "stopped again (too fast): a new stop came while the engine host was replaced\n\
+                 the fresh engine host (process 7) refuses every action\n"
+                    .to_string(),
+            ),
         ];
         let answers = cases.clone();
         let host = std::thread::spawn(move || {
-            for (status, _) in answers {
+            for (status, _, _) in answers {
                 let stream = listener.accept(20_000).unwrap().expect("a client");
-                let (reader, mut writer) = stream.split().unwrap();
-                let lines = std::io::BufRead::lines(std::io::BufReader::new(reader));
-                for line in lines.map_while(Result::ok) {
-                    let ask: Value = serde_json::from_str(&line).unwrap();
-                    let result = match ask["method"].as_str() {
-                        Some("deskhawk/hello") => json!({ "pid": 7 }),
-                        _ => json!({ "structuredContent": status }),
-                    };
-                    let reply = json!({ "jsonrpc": "2.0", "id": ask["id"], "result": result });
-                    writeln!(writer, "{reply}").unwrap();
-                }
+                serve_stand_in(stream, |method| match method {
+                    "deskhawk/hello" => Some(json!({ "pid": 7 })),
+                    _ => Some(json!({ "structuredContent": status.as_ref()? })),
+                });
             }
         });
-        for (status, missing) in cases {
+        for (status, wayland, said) in cases {
             let mut door = Door::existing_at("test", &name).ok().flatten().unwrap();
-            let first = "resumed: a fresh engine host is running (process 7)\n";
-            let more = if missing {
-                NO_STOP_KEY_AFTER_RESUME
-            } else {
-                ""
-            };
-            assert_eq!(resumed(&mut door), format!("{first}{more}"), "{status}");
+            assert_eq!(resumed(&mut door, wayland), said, "{status:?}");
         }
         host.join().unwrap();
     }

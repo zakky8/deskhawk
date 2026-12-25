@@ -100,7 +100,7 @@ pub struct Caps {
     pub events: bool,
     /// The person's own mouse and keyboard input is seen.
     pub guard: bool,
-    /// The stop key is in force.
+    /// The stop key is in force now.
     pub stop_key: bool,
     /// Real mouse and keyboard input can be sent.
     pub input: bool,

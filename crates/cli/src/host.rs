@@ -634,9 +634,7 @@ pub fn run(
         host.obey_shared_records();
         host.record_stop();
         if let Some(presence) = &presence {
-            if desktop.status().state == RunState::Stopped {
-                presence.stopped();
-            }
+            presence.follow(&desktop.status());
         }
         if host.shutdown.load(Ordering::SeqCst) {
             let since = *shutdown_since.get_or_insert_with(Instant::now);

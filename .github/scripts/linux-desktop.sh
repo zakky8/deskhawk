@@ -213,6 +213,7 @@ grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not po
 # ---- typed text in the audit log, and `deskhawk stop` ----
 proof_app=galculator; proof_seven=7
 proof_yes() { press_yes "$1"; }
+proof_press_key() { xdotool key ctrl+alt+shift+x; }
 # Each try types into an empty file of its own. Ctrl+S, pressed from outside
 # DeskHawk, comes after all that was typed, so the saved file has all of it.
 typing_open() {
@@ -245,8 +246,11 @@ typing_chars() {
 }
 proof_log mousepad
 proof_stop_running
+proof_stop_key
 proof_stop_typing
 proof_stop_no_host
+proof_key_left_alone
+proof_key_let_go
 proof_stop_frozen
 
 "$D" serve --shutdown
