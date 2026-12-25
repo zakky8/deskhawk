@@ -187,8 +187,9 @@ Environment:
   DESKHAWK_PRESENCE      Default for serve --presence (otherwise on). Read once, when
                           a command starts the host.
   DESKHAWK_PACE          Default for serve --pace (otherwise fast). Read then too.
-  DESKHAWK_MAC_FULL_TREE On macOS: off, and no app is asked for its full tree of
-                          controls (otherwise on). Read then too.
+  DESKHAWK_MAC_FULL_TREE On macOS: on, and an Electron app that is read is asked
+                          for its full tree of controls (otherwise off). Read then
+                          too.
   DESKHAWK_DEBUG         Set it to get method names and timings on stderr.
 ";
 
@@ -612,18 +613,20 @@ pub(crate) fn start_engine(fake: bool) -> Result<Arc<dyn Desktop>, String> {
 }
 
 /// `on` or `off`: may the engine on macOS switch on the full accessibility
-/// tree of an app that it reads? Read once, when the host starts.
+/// tree of an app that it reads? Off unless the person turns it on: it changes
+/// something in another app. Read once, when the host starts.
 pub(crate) const FULL_TREE_VAR: &str = "DESKHAWK_MAC_FULL_TREE";
 
-/// What the variable asks for, and a warning when that is neither word. Such
-/// a value counts as off: whoever set it most likely wanted less, not more.
+/// What the variable asks for, and a warning when that is neither word. Only
+/// `on` turns it on.
 #[cfg(any(test, all(feature = "engine", target_os = "macos")))]
 fn full_tree_wanted(value: Option<&str>) -> (bool, Option<String>) {
     let word = value.unwrap_or_default().trim();
-    if word.is_empty() || word.eq_ignore_ascii_case("on") {
+    if word.eq_ignore_ascii_case("on") {
         return (true, None);
     }
-    let warning = (!word.eq_ignore_ascii_case("off")).then(|| {
+    let known = word.is_empty() || word.eq_ignore_ascii_case("off");
+    let warning = (!known).then(|| {
         format!(
             "{FULL_TREE_VAR} must be on or off, not {}; it counts as off",
             format::plain(word, 40)
@@ -955,13 +958,13 @@ mod tests {
     }
 
     #[test]
-    fn the_full_tree_is_on_unless_the_variable_says_otherwise() {
-        for on in [None, Some(""), Some(" "), Some("on"), Some(" ON ")] {
-            assert_eq!(full_tree_wanted(on), (true, None), "{on:?}");
+    fn the_full_tree_is_off_unless_the_variable_says_on() {
+        for off in [None, Some(""), Some(" "), Some("off"), Some(" Off ")] {
+            assert_eq!(full_tree_wanted(off), (false, None), "{off:?}");
         }
-        assert_eq!(full_tree_wanted(Some("off")), (false, None));
-        assert_eq!(full_tree_wanted(Some(" Off ")), (false, None));
-        for unknown in ["0", "false", "no", "yes"] {
+        assert_eq!(full_tree_wanted(Some("on")), (true, None));
+        assert_eq!(full_tree_wanted(Some(" ON ")), (true, None));
+        for unknown in ["1", "true", "no", "yes", "onn"] {
             let (on, warning) = full_tree_wanted(Some(unknown));
             assert!(!on, "{unknown}");
             assert!(warning.unwrap().contains(unknown), "{unknown}");
