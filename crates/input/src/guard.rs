@@ -144,8 +144,9 @@ pub struct Guard {
 
 impl Guard {
     /// Start the guard. An unparsable `stop_hotkey` is `Invalid`. A hotkey
-    /// that another program already holds is not an error: see
-    /// [`Guard::hotkey_registered`].
+    /// that another program holds is tried again for
+    /// [`deskhawk_core::stop_key::WAIT`]. That it stays held is not an error:
+    /// see [`Guard::hotkey_registered`].
     pub fn start(config: GuardConfig) -> Result<Arc<Guard>> {
         let hotkey = hotkey_parts(&config.stop_hotkey)?;
         let shared = Arc::new(Shared {
@@ -261,7 +262,10 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
-    use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+    use deskhawk_core::stop_key::{self, Try};
+    use windows::Win32::Foundation::{
+        ERROR_HOTKEY_ALREADY_REGISTERED, HINSTANCE, LPARAM, LRESULT, WPARAM,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -363,23 +367,34 @@ mod imp {
         // SAFETY: no arguments.
         let thread_id = unsafe { GetCurrentThreadId() };
 
-        let mut registered = false;
-        if let Some((modifiers, vk)) = hotkey {
-            // SAFETY: a hotkey for this thread (no window); removed below.
-            match unsafe {
-                RegisterHotKey(
-                    None,
-                    HOTKEY_ID,
-                    HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
-                    vk,
-                )
-            } {
-                Ok(()) => registered = true,
-                // Most often another program holds the same hotkey. The guard
-                // still runs; `hotkey_registered` tells the caller.
-                Err(e) => debug(|| format!("stop hotkey not registered: {}", e.message())),
-            }
-        }
+        // Before the hooks: all input would wait for this thread's pauses.
+        let registered = hotkey.is_some_and(|(modifiers, vk)| {
+            // An engine host that is just ending can still hold it.
+            stop_key::take(|| {
+                // SAFETY: a hotkey for this thread (no window); removed below.
+                match unsafe {
+                    RegisterHotKey(
+                        None,
+                        HOTKEY_ID,
+                        HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
+                        vk,
+                    )
+                } {
+                    Ok(()) => Try::Taken(()),
+                    // The guard runs without it too; `hotkey_registered` tells
+                    // the caller.
+                    Err(e) => {
+                        debug(|| format!("stop hotkey not registered: {}", e.message()));
+                        if e.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
+                            Try::Held
+                        } else {
+                            Try::Refused
+                        }
+                    }
+                }
+            })
+            .is_some()
+        });
 
         let mut hooks: Vec<HHOOK> = Vec::new();
         let mut failure = None;

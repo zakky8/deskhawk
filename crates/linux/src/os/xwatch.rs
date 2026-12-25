@@ -25,14 +25,16 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use deskhawk_core::stop_key::{self, Try};
 use deskhawk_core::Result;
 use x11rb::connection::Connection;
+use x11rb::errors::ReplyError;
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
     ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, ModMask,
     WindowClass,
 };
-use x11rb::protocol::Event;
+use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 
 use super::x11::{x_error, Atoms, X};
@@ -139,10 +141,51 @@ impl StopKey {
 }
 
 /// Take the stop key: a passive grab on the root window, once for every
-/// state of Caps Lock and Num Lock. Returns the key, or `None` when
-/// the layout has no such key or another program already holds it; nothing
-/// stays grabbed then.
-fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Option<StopKey> {
+/// state of Caps Lock and Num Lock. Unless it is taken, nothing stays grabbed.
+fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Try<StopKey> {
+    let Some((key, masks)) = find_stop_key(conn, hot) else {
+        return Try::Refused;
+    };
+    let mut cookies = Vec::with_capacity(masks.len());
+    for mask in &masks {
+        let Ok(cookie) = conn.grab_key(
+            false,
+            root,
+            ModMask::from(*mask),
+            key.code,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        ) else {
+            return Try::Refused;
+        };
+        cookies.push(cookie);
+    }
+    // A grab that another client holds is refused with an Access error.
+    let (mut held, mut refused) = (false, false);
+    for cookie in cookies {
+        match cookie.check() {
+            Ok(()) => {}
+            Err(ReplyError::X11Error(e)) if e.error_kind == ErrorKind::Access => held = true,
+            Err(_) => refused = true,
+        }
+    }
+    if !held && !refused {
+        return Try::Taken(key);
+    }
+    for mask in &masks {
+        let _ = conn.ungrab_key(key.code, root, ModMask::from(*mask));
+    }
+    let _ = conn.flush();
+    if refused {
+        Try::Refused
+    } else {
+        Try::Held
+    }
+}
+
+/// The stop key on this keyboard and the modifier states to grab it in;
+/// `None` when the layout has no such key.
+fn find_stop_key(conn: &RustConnection, hot: &Hotkey) -> Option<(StopKey, Vec<u16>)> {
     let setup = conn.setup();
     let (min, max) = (setup.min_keycode, setup.max_keycode);
     let mapping = conn
@@ -184,37 +227,11 @@ fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Option<StopK
     }
     let num = bit_of(XK_NUM_LOCK).unwrap_or(0);
 
-    let masks = guard::grab_masks(base, LOCK, num);
-    let mut cookies = Vec::with_capacity(masks.len());
-    for mask in &masks {
-        cookies.push(
-            conn.grab_key(
-                false,
-                root,
-                ModMask::from(*mask),
-                code,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            )
-            .ok()?,
-        );
-    }
-    // A grab another client already holds is refused with an error.
-    let mut held = true;
-    for cookie in cookies {
-        held &= cookie.check().is_ok();
-    }
-    if !held {
-        for mask in &masks {
-            let _ = conn.ungrab_key(code, root, ModMask::from(*mask));
-        }
-        let _ = conn.flush();
-        return None;
-    }
-    Some(StopKey {
+    let key = StopKey {
         code,
         modifiers: base,
-    })
+    };
+    Some((key, guard::grab_masks(base, LOCK, num)))
 }
 
 struct State {
@@ -326,12 +343,14 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
     .check()
     .map_err(x_error)?;
 
+    // An engine host that is just ending can still hold the key. This comes
+    // before the input is watched, so that no input waits for it.
+    let stop_key = hot.and_then(|hot| stop_key::take(|| grab_stop_key(&conn, root, &hot)));
     let xtest = if cfg.watch_input {
         watch_input(&conn, root)
     } else {
         None
     };
-    let stop_key = hot.and_then(|hot| grab_stop_key(&conn, root, &hot));
     conn.flush().map_err(x_error)?;
 
     let (guard, stops) = (xtest.is_some(), stop_key.is_some());
