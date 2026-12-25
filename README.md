@@ -3,7 +3,7 @@
     <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/hero-phone-dark.png">
     <source media="(max-width: 600px)" srcset="docs/assets/hero-phone-light.png">
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png">
-    <img alt="DeskHawk. Give your agent the desktop. Keep the stop key: press Ctrl+Alt+Shift+X, and no step sends input. Open source: reads Windows apps as text, clicks, types and reports what changed. Agent mode is out now. It is made for Claude Code, Codex and agents that run a command or speak MCP, and was tested on Windows 11 with one agent, Claude in the Claude desktop app. Assistant mode, where you type or talk to DeskHawk itself, is in the works and not released yet." src="docs/assets/hero-light.png" width="100%">
+    <img alt="DeskHawk. Give your agent the desktop. Keep the stop key: press Ctrl+Alt+Shift+X, and no step sends input. Open source: reads Windows apps as text, clicks, types and reports what changed. Agent mode is out now. It is made for Claude Code, Codex and agents that run a command or speak MCP, and was tested on Windows 11 with one agent, Claude in the Claude desktop app." src="docs/assets/hero-light.png" width="100%">
   </picture>
 </p>
 
