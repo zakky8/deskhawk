@@ -107,7 +107,20 @@ The Scoop manifest installs the same release archive and checks its SHA-256. CI 
 
 The [latest release](https://github.com/zakky8/deskhawk/releases/latest) has `deskhawk-<version>-macos-arm64.tar.gz`, `deskhawk-<version>-macos-x64.tar.gz` and `deskhawk-<version>-linux-x64.tar.gz`. Check the download against `SHA256SUMS.txt` with `shasum -a 256` or `sha256sum`, unpack it, and put the folder on your `PATH`.
 
-These programs are built in CI. The same source has run against a real calculator app in CI on macOS and on a virtual X11 desktop (see [Status](status.md)), but no person has reported using them on their own desktop. They are not signed or notarised, so macOS blocks a downloaded copy until you allow it; building from source avoids that. The Linux programs are built on Ubuntu 22.04, and `deskhawk-pilot` needs the ALSA library (`libasound2`) at run time. On macOS, grant your terminal the Accessibility permission. See the [platforms page](platforms.md) before you try them.
+These programs are built in CI. The same source has run against a real calculator app in CI on macOS and on a virtual X11 desktop (see [Status](status.md)), but no person has reported using them on their own desktop. They are not signed or notarised, so macOS can stop a downloaded copy until you allow it ([below](#when-macos-stops-the-program)); building from source avoids that. The Linux programs are built on Ubuntu 22.04, and `deskhawk-pilot` needs the ALSA library (`libasound2`) at run time. See the [platforms page](platforms.md) before you try them.
+
+**The Accessibility permission on macOS.** DeskHawk cannot read a window without it. You turn it on by hand in System Settings > Privacy & Security. Which program macOS lists there for a command that you run in a terminal has not been checked on a Mac: probably the terminal app, and perhaps `deskhawk` itself. If neither is in the list, Apple's page says how to add an app ([Apple](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac), read 2026-12-25). The other permissions are on the [platforms page](platforms.md#macos).
+
+### When macOS stops the program
+
+Check the download against `SHA256SUMS.txt` first, and go on only when it matches. Apple describes these steps for an app from an unknown developer ([steps](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), [what the warning means](https://support.apple.com/en-us/102445), read 2026-12-25):
+
+1. Try to open it once, so that macOS shows its warning.
+2. Open System Settings > Privacy & Security and scroll down to Security.
+3. Click **Open Anyway**. Apple says that the button is there for about an hour after you tried.
+4. Confirm, with your login password when macOS asks for it.
+
+Apple's two pages speak of apps and do not name commands that run in a terminal. Nobody has reported these steps with DeskHawk on a Mac. On a Mac that an administrator manages the choice can be missing. In CI, on a hosted macOS machine, the copy that `install.sh` had downloaded ran without them ([workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/install.yml)); whether that is so on your Mac is not known.
 
 ## Any system, with cargo
 
@@ -145,7 +158,7 @@ This writes `~/.claude/skills/deskhawk/SKILL.md`, a text file that teaches Claud
 
 Calculator should open, and the answer is 5,842. The maintainer reports that this worked with Claude in the Claude desktop app (Code tab); no log is published. In a terminal it is not tested with a model. [More on Claude Code on Windows](claude-code-windows.md).
 
-Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act, `deskhawk act` among them, so Claude Code does not ask you before each of those ([what that means](safety.md#what-deskhawk-does-not-protect-against)); `limit`, `confirm`, `apps`, `clipboard`, `resume`, `serve`, `skill`, `bench`, `mcp` and `pilot` still ask you.
+Claude Code loads the skill when a task needs the desktop and runs `deskhawk` commands in its shell. The skill pre-approves the nine commands that read and act, `deskhawk act` among them, so Claude Code does not ask you before each of those ([what that means](safety.md#what-deskhawk-does-not-protect-against)); for the others, such as `limit`, `confirm`, `apps`, `clipboard`, `resume`, `demo`, `serve`, `skill`, `bench`, `mcp` and `pilot`, it still asks you.
 
 An agent can still reach for its own desktop tool first unless the request names DeskHawk. One standing line fixes that: "For anything in a desktop app or window on this computer, use the deskhawk skill." Putting that line in your `CLAUDE.md` is the way to make DeskHawk the default: `deskhawk skill --install claude --prefer` adds it in a marked block, only when you run it, and `--no-prefer` takes it out ([details](commands.md#skill)). Test results are on the [status page](status.md#claude-code).
 
