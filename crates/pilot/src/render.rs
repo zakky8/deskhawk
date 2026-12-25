@@ -378,7 +378,12 @@ impl TextRenderer for PlainRenderer {
                 let _ = write!(out, " {}", code_word(code));
             }
             if !r.detail.is_empty() {
-                let _ = write!(out, ": {}", plain(&r.detail, 160));
+                // What it says about a missing permission has a warning in it.
+                let most = match r.error {
+                    Some(ErrorCode::NoAccess) => 300,
+                    _ => 160,
+                };
+                let _ = write!(out, ": {}", plain(&r.detail, most));
             }
             if !r.changes.is_empty() {
                 let _ = write!(out, " ({} changes, sent as events)", r.changes.len());
@@ -564,6 +569,27 @@ mod tests {
             text,
             "1 invoke e2 confirmed pattern (1 changes, sent as events)"
         );
+    }
+
+    #[test]
+    fn a_missing_permission_is_told_further_than_other_details() {
+        let r = PlainRenderer;
+        let told = |error: ErrorCode| {
+            let text = r.step_results(&[StepResult {
+                index: 0,
+                step: "invoke e2".into(),
+                effect: Effect::Refused,
+                route: "none".into(),
+                detail: "m".repeat(400),
+                error: Some(error),
+                changes: vec![],
+                ms: 3.0,
+                window: None,
+            }]);
+            text.matches('m').count()
+        };
+        assert_eq!(told(ErrorCode::NoAccess), 300);
+        assert_eq!(told(ErrorCode::Refused), 160);
     }
 
     #[test]

@@ -34,9 +34,9 @@ macro_rules! off {
 }
 
 /// The warning comes first and the name of the override last, because the
-/// message is cut in places (after 160 characters in the pilot, after 300 on
-/// the command line, there also with words in front of it): whoever reads the
-/// name has read the warning.
+/// message is cut after 300 characters on the command line and in the pilot,
+/// there also with words in front of it: whoever reads the name has read the
+/// warning.
 macro_rules! maybe_override {
     () => {
         " From 27.3 never click Bypass System Protections; read zakky8.github.io/deskhawk/install.html#mac-permission: it may be System & App Protection Override (untested)."
