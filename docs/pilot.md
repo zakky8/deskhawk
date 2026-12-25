@@ -1,15 +1,15 @@
 ---
 title: Voice pilot (experimental)
 description: An optional program that connects a realtime voice model to DeskHawk. Tested only against local stand-ins and never connected to a live provider.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # The DeskHawk voice pilot
 
 **Status: tested only against local stand-ins; never connected to a live
 provider.** Every provider detail in the pilot comes from the providers'
-documentation and has been checked only against test servers on this
-machine. Expect the first run with a real key to need a correction.
+documentation and has been checked only against stand-in servers on
+the computer that ran the tests. Expect the first run with a real key to need a correction.
 
 ## What it is
 

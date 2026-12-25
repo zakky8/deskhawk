@@ -22,7 +22,7 @@ Give it a tool that can read a window and act on it. With DeskHawk the agent run
 
 ## Is there a free, open-source way for an AI agent to control Windows apps?
 
-Yes. DeskHawk is free and open source under MIT OR Apache-2.0, and your agent runs it as a command. Other open-source choices for a coding agent on Windows include agent-desktop, Windows-MCP and Cua Driver. The comparison page also covers Freefall, Opensky and DeskDive. None of these other tools was run for that comparison.
+Yes. DeskHawk is free and open source under MIT OR Apache-2.0, and your agent runs it as a command. Other open-source choices for a coding agent on Windows include agent-desktop, Windows-MCP and Cua Driver. The comparison page also covers OpenAI Skydive, which is not open source, and Freefall, Opensky and DeskDive. None of these other tools was run for that comparison.
 
 | Tool | Choose it when |
 |---|---|
@@ -142,7 +142,7 @@ Backends for both are in the source. CI builds them, runs their unit tests, and 
 
 ## Is DeskHawk a Skydive alternative? Does it have voice control?
 
-Not a full one. Skydive is OpenAI's own interface for controlling a computer with words. OpenAI's page says, in a note dated 2026-12-18, that it is available in the ChatGPT desktop app for Windows ([OpenAI](https://openai.com/index/meet-skydive/), read 2026-12-23). DeskHawk is a command-line tool that lets coding agents control desktop apps. Its voice mode, the [voice pilot](pilot.md), is experimental and has never been connected to a live provider.
+Not a full one. Skydive is OpenAI's own interface for controlling a computer with words. OpenAI's page says that it is in the ChatGPT desktop app for macOS and, by a note dated 2026-12-18, for Windows ([OpenAI](https://openai.com/index/meet-skydive/), read 2026-12-25). DeskHawk is a command-line tool that lets coding agents control desktop apps. Its voice mode, the [voice pilot](pilot.md), is experimental and has never been connected to a live provider.
 
 ## What is the difference between DeskHawk and agent-desktop?
 
