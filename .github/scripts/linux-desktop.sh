@@ -249,6 +249,7 @@ proof_stop_running
 proof_stop_key
 proof_stop_typing
 proof_stop_no_host
+proof_key_left_alone
 proof_key_let_go
 proof_stop_frozen
 

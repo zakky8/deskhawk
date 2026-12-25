@@ -736,6 +736,45 @@ else {
 }
 End-Case
 
+# A second host, on a pipe and with a state folder of its own, that is stopped
+# has no use for the key. When the first one ends, the second must leave the key
+# alone, so that the next host that runs has it.
+function Use-Second([bool]$second) {
+    if ($second) { $env:DESKHAWK_PIPE = 'stop-proof-second'; $env:DESKHAWK_STATE_DIR = $secondState }
+    else { Remove-Item Env:DESKHAWK_PIPE, Env:DESKHAWK_STATE_DIR -ErrorAction SilentlyContinue }
+}
+Start-Case 'stop key and a stopped host'
+$secondState = Join-Path $env:TEMP 'stop-proof-second'
+$s = Read-Status
+if ($s.Out -match 'stopped' -or $s.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "test setup: the first host does not run with the stop key" }
+try {
+    Use-Second $true
+    $second = Read-Status
+    if (-not $second.Out.Contains('stop key: not active (another program or another DeskHawk engine host holds')) { Differs "the second host does not say that the stop key is held" }
+    $r = Step stop stop-proof-second
+    Want $r 0 'stopped (stop-proof-second)'
+    Use-Second $false
+    $p = Start-Off 'shutdown-first' @('serve', '--shutdown')
+    $r = End-Off $p 'shutdown-first'
+    Want $r 0 'has exited'
+    # Two of its tries would come in this time.
+    Start-Sleep -Seconds 7
+    Use-Second $true
+    $after = Read-Status
+    if (-not $after.Out.Contains('stop key: not active in this engine host, which is stopped')) { Differs "the stopped host does not say that it has no stop key" }
+    if ($after.Engine -ne $second.Engine) { Differs "another host answered than the second one" }
+    Use-Second $false
+    $s = Read-Status
+    if ($s.Out -match 'stopped' -or $s.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "a host that runs has no stop key while a stopped one is there" }
+}
+finally {
+    Use-Second $true
+    $p = Start-Off 'shutdown-second' @('serve', '--shutdown')
+    $r = End-Off $p 'shutdown-second'
+    Use-Second $false
+}
+End-Case
+
 # The last case: it leaves the stop on record. Windows can suspend a process
 # as a whole through ntdll, which every Windows has.
 Start-Case 'stop against a frozen host'

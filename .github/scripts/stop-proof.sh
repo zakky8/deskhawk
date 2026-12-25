@@ -169,6 +169,7 @@ proof_key_let_go() {
   want_not 'stopped'
   has_stop_key || differs "test setup: the first host has no stop key"
   first=$proof_host
+  second_state=$(mktemp -d)
   second_host
   proof_status
   want 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)'
@@ -191,8 +192,41 @@ proof_key_let_go() {
   proof_resume
   proof_done
 }
+# A second host that is stopped has no use for the key. When the first one ends,
+# the second must leave the key alone, so that the next host that runs has it.
+proof_key_left_alone() {
+  proof_case 'stop key and a stopped host'
+  proof_status
+  want_not 'stopped'
+  has_stop_key || differs "test setup: the first host has no stop key"
+  second_state=$(mktemp -d)
+  second_host
+  proof_status
+  want 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)'
+  second=$proof_host
+  proof stop stop-proof-second
+  want_code 0
+  first_host
+  proof serve --shutdown
+  want_code 0
+  # Two of its tries would come in this time.
+  sleep 7
+  second_host
+  proof_status
+  want 'stopped (stop-proof-second)'
+  want 'stop key: not active in this engine host, which is stopped'
+  [ "$proof_host" = "$second" ] || differs "another host answered than the second one"
+  first_host
+  proof_status
+  want_not 'stopped'
+  has_stop_key || differs "a host that runs has no stop key while a stopped one is there"
+  second_host
+  proof serve --shutdown
+  want_code 0
+  first_host
+  proof_done
+}
 second_host() {
-  second_state=${second_state:-$(mktemp -d)}
   export DESKHAWK_PIPE=stop-proof-second DESKHAWK_STATE_DIR="$second_state"
 }
 first_host() { unset DESKHAWK_PIPE DESKHAWK_STATE_DIR; }

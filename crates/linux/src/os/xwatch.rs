@@ -304,6 +304,12 @@ fn run(
                 if m.data.as_data32()[0] != TRY_KEY {
                     break;
                 }
+                // A stopped engine never runs again, and leaves the key to
+                // one that does: there a press stops something.
+                if hub.guard.stopped() {
+                    state.reminder = None;
+                    continue;
+                }
                 let (None, Some(hot)) = (state.stop_key, &state.hot) else {
                     continue;
                 };

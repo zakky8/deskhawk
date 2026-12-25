@@ -12,7 +12,9 @@ pub const WAIT: Duration = Duration::from_secs(2);
 /// The pause between two tries.
 const PAUSE: Duration = Duration::from_millis(50);
 /// An engine that still has no stop key after that goes on trying for as long
-/// as it runs, with this pause between two tries.
+/// as it runs, with this pause between two tries. Once it is stopped it does
+/// not: it stays stopped until its process ends, and another engine that runs
+/// can need the key.
 pub const RETRY: Duration = Duration::from_secs(3);
 
 /// What one try to take the key gave.
