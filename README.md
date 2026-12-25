@@ -19,6 +19,7 @@
   <a href="https://zakky8.github.io/deskhawk/safety.html">Safety</a> ·
   <a href="https://zakky8.github.io/deskhawk/status.html">Test status</a> ·
   <a href="https://zakky8.github.io/deskhawk/claude-code-windows.html">Claude Code on Windows</a> ·
+  <a href="https://zakky8.github.io/deskhawk/agents.html">Agent programs</a> ·
   <a href="https://zakky8.github.io/deskhawk/">Docs</a>
 </p>
 
