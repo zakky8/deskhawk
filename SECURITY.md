@@ -14,7 +14,7 @@ Please include what you did, what happened, what you expected, your system and t
 - **Hands off when you touch.** While you use the mouse or keyboard, steps that send real input wait up to three seconds and are then refused, and typing or scrolling under way stops part-way.
 - **Questions for you in a box.** A wider app limit, a lifted stop and a look at the clipboard each need your Yes in a box on the PC. A Yes counts only after a pause of one second, so that keys you were typing are not taken for one, and an agent cannot put the box up over and over through DeskHawk. No DeskHawk command answers the box. Another program running as you, which an agent with a shell can start, can press Yes ([details](docs/safety.md#the-question-box)).
 - **A question before a risky press, off by default.** After `deskhawk confirm on`, a press on a control whose name says that it sends, deletes, pays or publishes needs your Yes in such a box. It goes by names and cannot catch everything ([what it misses](docs/safety.md#the-question-before-a-risky-press)). Until you turn it on, DeskHawk does not ask before such a press.
-- **Audit log.** Every step is written to a local file with its time, the caller's name, step, effect, route, error code and duration. After 0.2.1, a step for a whole window has the id of that window there too, and a text that a step typed, set or waited for is logged as its length only, for every field. Up to 0.2.1 only typed and set text was, and only for a password field or one where DeskHawk could not tell ([what the log can still hold](docs/privacy.md#what-it-keeps-on-your-pc)).
+- **Audit log.** Every step is written to a local file with its time, the caller's name, step, effect, route, error code and duration. Since 0.2.2, a step for a whole window has the id of that window there too, and a text that a step typed, set or waited for is logged as its length only, for every field. Up to 0.2.1 only typed and set text was, and only for a password field or one where DeskHawk could not tell ([what the log can still hold](docs/privacy.md#what-it-keeps-on-your-pc)).
 - **Fields that an app marks as password fields are never read back.** A field that does not tell the system it is one is read like any other.
 - **No shell tool, no network listener, no tracking.** The engine and the command line contain no network library. Only the voice pilot, a separate program, connects to the internet, to the AI provider you choose, with a key you create. It has never been connected to a live provider.
 - **Narrow `open` and `bench`.** `open` refuses network and device paths, URL schemes outside a short list, and script files of a fixed list of extensions. Others, such as `.py` or `.jar` on Windows, open with their default program ([details](docs/safety.md#limits-on-what-an-agent-can-ask-for)). `bench` starts only the `deskhawk-fixture` test program next to `deskhawk`.
@@ -29,7 +29,7 @@ The programs are not code-signed. Windows SmartScreen judges a downloaded file b
 **1. Check the SHA-256 value.** Download the archive and `SHA256SUMS.txt` from the same [release](https://github.com/zakky8/deskhawk/releases/latest). In PowerShell, with the version you downloaded:
 
 ```powershell
-(Get-FileHash .\deskhawk-0.2.1-windows-x64.zip -Algorithm SHA256).Hash
+(Get-FileHash .\deskhawk-0.2.2-windows-x64.zip -Algorithm SHA256).Hash
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -38,7 +38,7 @@ The first value must match the one on the line with the same file name; capital 
 **2. Check where it was built.** With the [GitHub CLI](https://cli.github.com/), signed in, for version 0.1.5 and later:
 
 ```
-gh attestation verify deskhawk-0.2.1-windows-x64.zip --repo zakky8/deskhawk
+gh attestation verify deskhawk-0.2.2-windows-x64.zip --repo zakky8/deskhawk
 ```
 
 This confirms that a workflow of this repository built the file. A changed file fails. It is stronger than the checksum, because the checksum file comes from the same place as the download.
@@ -49,7 +49,7 @@ This confirms that a workflow of this repository built the file. A changed file 
 cargo install --git https://github.com/zakky8/deskhawk --locked deskhawk
 ```
 
-Add `--tag v0.2.1` to build a release instead of the newest source.
+Add `--tag v0.2.2` to build a release instead of the newest source.
 
 If check 1 or 2 says that the file does not match, do not run the file, and report it as described above.
 

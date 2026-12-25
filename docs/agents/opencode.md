@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with opencode 2.6.7 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and opencode showed it as connected, and its background service listed the skill. **Not tested:** its list of the server's tools, opencode 1, opencode on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with opencode 2.6.7 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still called itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and opencode showed it as connected, and its background service listed the skill. **Not tested:** its list of the server's tools, opencode 1, opencode on Windows or macOS, and a model using DeskHawk through it.
 
 This page is about opencode 2. Version 1 has another package and another shape for the MCP entry.
 
@@ -25,7 +25,7 @@ opencode has a shell tool and reads skills from `~/.config/opencode/skills`, and
 deskhawk skill --install agents
 ```
 
-The word `agents` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file.
+The word `agents` is new in 0.2.2. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file.
 
 Its standing instructions for all projects are in `~/.config/opencode/AGENTS.md`, and it reads `AGENTS.md` of a project ([instructions](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/content/instructions.mdx)). `deskhawk skill` does not edit that file. opencode's documentation says that every agent starts with a rule that allows every action, and asks only before it reads a `.env` file, so a shell command runs without a question; its [permissions page](https://github.com/anomalyco/opencode/blob/dev/services/site/src/docs/content/permissions.mdx) shows how to make it ask. Do that before you let it use a desktop.
 
@@ -54,7 +54,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

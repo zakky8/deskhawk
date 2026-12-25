@@ -61,8 +61,8 @@ It goes through the same engine host, so the same controls apply:
 
 - `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it. Only your Yes in the box that `deskhawk resume` shows lifts it through DeskHawk.
 - Real input waits while you use the mouse or keyboard, and is refused after three seconds.
-- An app limit holds for every tool, whoever set it: windows outside it are refused, hidden or only counted. An agent can narrow it with the `limit` tool; only your Yes makes it wider.
-- Without an app limit an agent can open a terminal and type into it, so MCP does not keep a shell away from an app. Set `deskhawk limit` if that matters.
+- An app limit holds for every tool of this server, whoever set it: windows outside it are refused, hidden or only counted. An agent can narrow it with the `limit` tool; only your Yes makes it wider. The limit binds the steps that DeskHawk itself takes and does not contain an agent that also has a shell or other tools.
+- Without an app limit an agent can open a terminal and type into it, so MCP does not keep a shell away from an app. Set `deskhawk limit` if that matters; it closes this way through DeskHawk only.
 - Fields marked as password fields are listed without their values.
 - Every step, and every change of the limit, is written to the local audit log with the name the app gives itself. That name is also what the badge on the screen shows. The app chooses it, so it is a label and not a proof. An app that gives no name, a name with "deskhawk" in it, or one of DeskHawk's own (`cli`, `bench`, `pilot`) is shown as `mcp`.
 - The server opens no network connection. What the app then sends to its model provider is up to that app.

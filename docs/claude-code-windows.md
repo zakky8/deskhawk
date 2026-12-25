@@ -63,7 +63,7 @@ With the skill installed and a request that did not name DeskHawk, Claude chose 
 
 ## Can I keep Claude inside one app?
 
-Yes. Run `deskhawk limit Calculator` yourself with Calculator open. DeskHawk then shows and touches only that app, and widening the limit needs your Yes in a box on the PC. To see that it holds for Claude too, ask Claude to run `deskhawk limit`: it prints the limit in force. The limit is kept in your profile folder, which an engine inside the desktop app and one outside it both see; that was measured with test files, not yet with DeskHawk itself. It is not a lock against an agent with a free shell; the [safety page](safety.md#the-app-limit) says what it does not cover. `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it.
+Yes. Run `deskhawk limit Calculator` yourself with Calculator open. DeskHawk then shows and touches only that app, and widening the limit needs your Yes in a box on the PC. To see that it holds for Claude too, ask Claude to run `deskhawk limit`: it prints the limit in force. The limit is kept in your profile folder, which an engine inside the desktop app and one outside it both see; that was measured with test files, not yet with DeskHawk itself. The limit binds the steps that DeskHawk itself takes and does not contain an agent that also has a shell or other tools. The [safety page](safety.md#the-app-limit) says what else it does not cover. `Ctrl+Alt+Shift+X` stops the engine: no step sends input after it.
 
 ## When is the built-in tool the better choice?
 

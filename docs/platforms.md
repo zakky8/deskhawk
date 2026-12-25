@@ -20,7 +20,7 @@ On every system the engine host refuses to run with raised rights: as administra
 
 To build it, you need Rust 1.95 or newer on every system.
 
-This page describes version 0.2.1. What is newer is marked "after 0.2.1". The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack. Windows 10 has not been tested.
+This page describes version 0.2.2. What came with it is marked "since 0.2.2" or "new in 0.2.2". The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack. Windows 10 has not been tested.
 
 ## Windows
 
@@ -85,7 +85,7 @@ The ignored tests in `crates/win/tests/desktop.rs` move a window of Notepad and 
 
 - The menu bar is not part of any window's tree, so `see` and `find` do not show it. Only `menu` reads it.
 - A sheet read through its own id gives a frame only; read the window it belongs to.
-- Chromium and Electron apps may read as nearly empty until they are asked for their full tree. After 0.2.1 you can let DeskHawk ask Electron apps for it, with the switch that Electron documents ([below](#apps-that-show-few-controls)); this is off by default. Other apps built on Chromium, browsers among them, are read as before.
+- Chromium and Electron apps may read as nearly empty until they are asked for their full tree. Since 0.2.2 you can let DeskHawk ask Electron apps for it, with the switch that Electron documents ([below](#apps-that-show-few-controls)); this is off by default. Other apps built on Chromium, browsers among them, are read as before.
 - Typing into an element inside a popover may be refused: as not in front when the popover hangs outside its window, and also when the app names the popover as the window with the keyboard.
 - `type --into` is refused while the app says that a panel, a dialog or an alert of its own has the keyboard. When the app does not answer or names no window, the window list decides. It holds no floating panel and no alert, so the text can go there.
 - `key`, `hold`, `type` and `paste` without a ref go to a floating panel or an alert of the app in front that has the keyboard.
@@ -113,11 +113,11 @@ The ignored tests in `crates/win/tests/desktop.rs` move a window of Notepad and 
 
 Which permission covers which call is itself one of the things to confirm on a Mac. `look` needs macOS 14 or later.
 
-After 0.2.1 (not released yet), `deskhawk status` and the errors name the entry for your version of macOS: Accessibility up to macOS 26, and Device Control and Data Access on 27.0 to 27.2. From 27.3 on they name Accessibility, warn you never to click Bypass System Protections, point to [the steps for 27.3](install.md#mac-permission), and say that the entry may be System & App Protection Override, which is untested. When they cannot tell the version, they say all of this. These messages are type-checked and tested on another system only; they have not run on a Mac.
+Since 0.2.2, `deskhawk status` and the errors name the entry for your version of macOS: Accessibility up to macOS 26, and Device Control and Data Access on 27.0 to 27.2. From 27.3 on they name Accessibility, warn you never to click Bypass System Protections, point to [the steps for 27.3](install.md#mac-permission), and say that the entry may be System & App Protection Override, which is untested. When they cannot tell the version, they say all of this. The automated tests of these messages also run on a hosted Mac in CI. Nobody has reported seeing one on a Mac where the permission is off.
 
 ### Apps that show few controls
 
-An app built with Electron builds its full list of controls only when an assistive tool is there. For such tools Electron documents a switch on the app, the attribute `AXManualAccessibility` ([Electron](https://www.electronjs.org/docs/latest/tutorial/accessibility)). After 0.2.1 (not released yet) DeskHawk can use it. That is opt-in, because it changes something in another app: set `DESKHAWK_MAC_FULL_TREE=on` before the engine host starts. Without the variable, with `off` and with any other value, DeskHawk does not set the switch in any app. A program that can run commands as you can also start the host with the variable set. The line `full tree of Electron apps:` in `deskhawk status` says whether it is on. It is type-checked and tested against a pretend desktop only; it has not run on a Mac.
+An app built with Electron builds its full list of controls only when an assistive tool is there. For such tools Electron documents a switch on the app, the attribute `AXManualAccessibility` ([Electron](https://www.electronjs.org/docs/latest/tutorial/accessibility)). Since 0.2.2 DeskHawk can use it. That is opt-in, because it changes something in another app: set `DESKHAWK_MAC_FULL_TREE=on` before the engine host starts. Without the variable, with `off` and with any other value, DeskHawk does not set the switch in any app. A program that can run commands as you can also start the host with the variable set. The line `full tree of Electron apps:` in `deskhawk status` says whether it is on. Its automated tests use a pretend desktop, also on a hosted Mac in CI; it has not been tried with a real Electron app.
 
 With `on`:
 

@@ -26,7 +26,7 @@ deskhawk skill --dir ~/.cline/skills
 deskhawk skill --install agents
 ```
 
-The word `agents` is new after version 0.2.1; with 0.2.1 use the first line. For one project, Cline also reads `AGENTS.md` and the files in `.clinerules/` ([rules](https://github.com/cline/cline/blob/main/docs/customization/cline-rules.mdx)).
+The word `agents` is new in 0.2.2; with 0.2.1 use the first line. For one project, Cline also reads `AGENTS.md` and the files in `.clinerules/` ([rules](https://github.com/cline/cline/blob/main/docs/customization/cline-rules.mdx)).
 
 ## MCP
 
@@ -57,7 +57,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

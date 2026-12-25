@@ -37,12 +37,12 @@ From 0.1.5 on, every release archive has signed build provenance, a record of wh
 **Windows.** Put an option at the end of the line:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1))) -Version 0.2.1
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1))) -Version 0.2.2
 ```
 
 | Option | What it does | Example |
 |---|---|---|
-| `-Version` | Installs the release you name, not the latest | `-Version 0.2.1` |
+| `-Version` | Installs the release you name, not the latest | `-Version 0.2.2` |
 | `-Dir` | Installs into the folder you name. Give the full path. A name such as `%LOCALAPPDATA%` in it is replaced by the folder it stands for, and that folder goes on your `PATH` | `-Dir "$HOME\DeskHawk"` |
 | `-NoPath` | Leaves your user `PATH` as it is | `-NoPath` |
 
@@ -50,14 +50,14 @@ Two environment variables do the same as the first two options. Set them in the 
 
 | Variable | Same as | Example |
 |---|---|---|
-| `DESKHAWK_VERSION` | `-Version` | `$env:DESKHAWK_VERSION = '0.2.1'` |
+| `DESKHAWK_VERSION` | `-Version` | `$env:DESKHAWK_VERSION = '0.2.2'` |
 | `DESKHAWK_INSTALL_DIR` | `-Dir` | `$env:DESKHAWK_INSTALL_DIR = "$HOME\DeskHawk"` |
 
 **macOS and Linux.** `install.sh` takes a version after `sh -s --` and reads the same two variables. A version given after `sh -s --` wins over the variable. The script never changes your `PATH`; it tells you when the folder is not on it. One example each:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh -s -- 0.2.1
-curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | DESKHAWK_VERSION=0.2.1 sh
+curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | sh -s -- 0.2.2
+curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | DESKHAWK_VERSION=0.2.2 sh
 curl -fsSL https://raw.githubusercontent.com/zakky8/deskhawk/main/install.sh | DESKHAWK_INSTALL_DIR="$HOME/bin" sh
 ```
 
@@ -138,10 +138,10 @@ Apple's two pages speak of apps and do not name commands that run in a terminal.
 cargo is the build tool that comes with Rust. You need Rust 1.95 or newer. On Windows you also need the MSVC build tools.
 
 ```
-cargo install --git https://github.com/zakky8/deskhawk --locked --tag v0.2.1 deskhawk
+cargo install --git https://github.com/zakky8/deskhawk --locked --tag v0.2.2 deskhawk
 ```
 
-Without `--tag v0.2.1` you get the newest source.
+Without `--tag v0.2.2` you get the newest source.
 
 ## Any system, from source
 
@@ -188,7 +188,7 @@ deskhawk skill --install gemini
 deskhawk skill --install copilot
 ```
 
-The first writes `~/.gemini/skills/deskhawk/SKILL.md`, the second `~/.copilot/skills/deskhawk/SKILL.md`. With `--prefer` each also adds the one line to that program's own instructions file, `~/.gemini/GEMINI.md` or `~/.copilot/copilot-instructions.md`. These two words are new after version 0.2.1. More: [Gemini CLI](agents/gemini-cli.md), [GitHub Copilot CLI](agents/copilot-cli.md).
+The first writes `~/.gemini/skills/deskhawk/SKILL.md`, the second `~/.copilot/skills/deskhawk/SKILL.md`. With `--prefer` each also adds the one line to that program's own instructions file, `~/.gemini/GEMINI.md` or `~/.copilot/copilot-instructions.md`. These two words are new in 0.2.2. More: [Gemini CLI](agents/gemini-cli.md), [GitHub Copilot CLI](agents/copilot-cli.md).
 
 ### Every other program
 
@@ -196,7 +196,7 @@ Each agent program has a page with the lines to add and with what was tested: [a
 
 ### Any other agent
 
-For any other agent, print the skill with `deskhawk skill` and put the text where that agent reads its instructions, or write it to a folder with `deskhawk skill --dir PATH`. `deskhawk skill --install agents`, new after version 0.2.1, writes it to `~/.agents/skills/deskhawk/SKILL.md`, a folder that several agent programs read. `--install` never replaces a different file that is already there unless you add `--force`.
+For any other agent, print the skill with `deskhawk skill` and put the text where that agent reads its instructions, or write it to a folder with `deskhawk skill --dir PATH`. `deskhawk skill --install agents`, new in 0.2.2, writes it to `~/.agents/skills/deskhawk/SKILL.md`, a folder that several agent programs read. `--install` never replaces a different file that is already there unless you add `--force`.
 
 ## Uninstall
 

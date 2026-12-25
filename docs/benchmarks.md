@@ -6,7 +6,7 @@ last_modified_at: 2026-12-24
 
 # DeskHawk benchmarks: speed and reply size
 
-On one Windows 11 PC, reading a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory; the slowest calls took 21 to 646 ms, depending on the window. The replies of a four-command Calculator task come to an estimated 1,220 to 1,620 tokens, not counting the commands the agent writes or the skill file, which is read once in a session. The times are from 2026-12-18, with a build from before 0.1.6, and were not measured again for 0.2.0 or 0.2.1. The Calculator task is one run of 2026-12-20.
+On one Windows 11 PC, reading a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory; the slowest calls took 21 to 646 ms, depending on the window. The replies of a four-command Calculator task come to an estimated 1,220 to 1,620 tokens, not counting the commands the agent writes or the skill file, which is read once in a session. The times are from 2026-12-18, with a build from before 0.1.6, and were not measured again for 0.2.0, 0.2.1 or 0.2.2. The Calculator task is one run of 2026-12-20.
 
 Every number on this page was measured on one PC, with `deskhawk bench` unless a section says otherwise. Run it on yours:
 
@@ -29,7 +29,7 @@ target/release/deskhawk bench --runs 30 --fixture target/release/deskhawk-fixtur
 | Build | a build from before 0.1.6, release profile, Rust 1.95.0 |
 | Runs | 30 per measurement |
 
-Timings are wall-clock milliseconds for one whole call, seen from the caller. They were not measured again for 0.2.0 or 0.2.1.
+Timings are wall-clock milliseconds for one whole call, seen from the caller. They were not measured again for 0.2.0, 0.2.1 or 0.2.2.
 
 ## Reading
 

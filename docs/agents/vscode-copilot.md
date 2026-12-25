@@ -27,7 +27,7 @@ deskhawk skill --install copilot
 
 Add `--prefer` to put one marked line into `~/.copilot/copilot-instructions.md`, which the Copilot harness reads for every project ([instructions reference](https://code.visualstudio.com/docs/agents/reference/custom-instructions-reference)). To see that VS Code found them, run **Chat: Open Customizations** and look under **Skills** and **Instructions**.
 
-The word `copilot` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.copilot/skills` writes the same file.
+The word `copilot` is new in 0.2.2. With 0.2.1, `deskhawk skill --dir ~/.copilot/skills` writes the same file.
 
 Two things to know. The shell tool does not load your shell profile unless the setting `chat.agentHost.shellTool.initScript.enabled` is on, so `deskhawk` must be on the `PATH` without it. And VS Code's list of skill fields has no `allowed-tools`, so expect a question before each command.
 
@@ -54,7 +54,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

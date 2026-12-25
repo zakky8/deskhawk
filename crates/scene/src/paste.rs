@@ -856,53 +856,72 @@ mod tests {
     }
 
     /// Whichever look is the last one, what the answered ones saw is told.
+    /// Every one of these ends with its time: `settled` is longer than that,
+    /// so no field comes to rest before, however slowly the looks follow each
+    /// other. They run side by side, because each takes the whole time.
     #[test]
     fn a_last_look_without_an_answer_does_not_decide_what_is_told() {
-        let told = |app: &Editor| {
-            let done = app.paste_at(&BRIEF).unwrap();
+        const TO_THE_END: Pace = Pace {
+            settled: Duration::from_secs(60),
+            most: Duration::from_secs(2),
+            ..QUICK
+        };
+        let told = |set_up: &dyn Fn(&mut Editor)| {
+            let clipboard = Pretend::with(plain(OLD));
+            let mut app = Editor::new(&clipboard, Some("$ "));
+            set_up(&mut app);
+            let done = app.paste_at(&TO_THE_END).unwrap();
             assert!(!done.shown);
-            assert_eq!(app.clipboard.now(), plain(OLD));
+            assert_eq!(clipboard.now(), plain(OLD));
             done.detail
         };
-        let other = format!("{OTHER_BUSY}; {LATE}");
-        // It takes the text in a changed form and answers every second look.
-        for silent in [|n| n % 2 == 0, |n| n % 2 == 1] {
-            let clipboard = Pretend::with(plain(OLD));
-            let mut app = Editor::new(&clipboard, Some("$ "));
-            app.takes = |text| text.to_uppercase();
-            app.silent = silent;
-            assert_eq!(told(&app), other);
-        }
+        let other = &format!("{OTHER_BUSY}; {LATE}");
         let back = "the field changed and is again as it was before";
         let gone = "the field showed the text for a moment and does not any more";
-        // It answers no more after these.
-        for (by_itself, says) in [
-            (vec![(1, "$ else")], other),
-            (vec![(1, "$ else"), (2, "$ ")], format!("{back}; {LATE}")),
-            (
-                vec![(1, "$ a\nnew text"), (2, "$ ")],
-                format!("{gone}; {LATE}"),
-            ),
-        ] {
-            let clipboard = Pretend::with(plain(OLD));
-            let mut app = Editor::new(&clipboard, Some("$ "));
-            app.by_itself = by_itself;
-            app.after = usize::MAX;
-            app.silent = |n| n > 2;
-            assert_eq!(told(&app), says);
-        }
-        // One that never changed was too busy, and so was one that says so
-        // itself, whatever else its field did.
-        for by_itself in [vec![], vec![(1, "$ else")]] {
-            let clipboard = Pretend::with(plain(OLD));
-            let mut app = Editor::new(&clipboard, Some("$ "));
-            app.busy.set(!by_itself.is_empty());
-            app.by_itself = by_itself;
-            app.after = usize::MAX;
-            app.silent = |n| n > 2;
-            let says = told(&app);
-            assert!(says.starts_with("the app was too busy"), "{says}");
-        }
+        std::thread::scope(|cases| {
+            // It takes the text in a changed form and answers every second
+            // look.
+            for silent in [|n| n % 2 == 0, |n| n % 2 == 1] {
+                cases.spawn(move || {
+                    let says = told(&|app| {
+                        app.takes = |text| text.to_uppercase();
+                        app.silent = silent;
+                    });
+                    assert_eq!(says, *other);
+                });
+            }
+            // It answers no more after these.
+            for (by_itself, says) in [
+                (vec![(1, "$ else")], other.clone()),
+                (vec![(1, "$ else"), (2, "$ ")], format!("{back}; {LATE}")),
+                (
+                    vec![(1, "$ a\nnew text"), (2, "$ ")],
+                    format!("{gone}; {LATE}"),
+                ),
+            ] {
+                cases.spawn(move || {
+                    let told = told(&|app| {
+                        app.by_itself = by_itself.clone();
+                        app.after = usize::MAX;
+                        app.silent = |n| n > 2;
+                    });
+                    assert_eq!(told, says);
+                });
+            }
+            // One that never changed was too busy, and so was one that says so
+            // itself, whatever else its field did.
+            for by_itself in [vec![], vec![(1, "$ else")]] {
+                cases.spawn(move || {
+                    let says = told(&|app| {
+                        app.busy.set(!by_itself.is_empty());
+                        app.by_itself = by_itself.clone();
+                        app.after = usize::MAX;
+                        app.silent = |n| n > 2;
+                    });
+                    assert!(says.starts_with("the app was too busy"), "{says}");
+                });
+            }
+        });
     }
 
     /// The field shows the text by itself, and then its app stalls.

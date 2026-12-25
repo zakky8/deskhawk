@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Codex 0.180.0 (the command line program) on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below, Codex listed its eleven tools, and it listed the skill. No request went to a model. The tests also found that DeskHawk's commands fail inside Codex's default sandbox on Linux, and that Codex leaves out two variables that DeskHawk 0.2.1 needs to find its engine host on a Linux desktop: see below. **Not tested:** Codex on Windows or macOS, its editor extension and desktop app, and a model using DeskHawk through Codex.
+**Status:** tested on 2026-12-24 with Codex 0.180.0 (the command line program) on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still called itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below, Codex listed its eleven tools, and it listed the skill. No request went to a model. The tests also found that DeskHawk's commands fail inside Codex's default sandbox on Linux, and that Codex leaves out two variables that DeskHawk 0.2.1 needs to find its engine host on a Linux desktop: see below. **Not tested:** Codex on Windows or macOS, its editor extension and desktop app, and a model using DeskHawk through Codex.
 
 ## What to install
 
@@ -32,7 +32,7 @@ $ codex sandbox -- deskhawk status
 deskhawk: cannot reach the engine host: the system does not permit a connection to /tmp/deskhawk-0/main.sock (Operation not permitted (os error 1)). A sandbox around this command usually does that, and `deskhawk serve` does not help. Ask the person to let this command run outside the sandbox, or to allow it in the settings of the program that runs it. Do not try another way around it.
 ```
 
-That is the message of the code after 0.2.1 (not released yet). DeskHawk 0.2.1 says `cannot reach the engine host (Operation not permitted (os error 1))` and then tells you to run `deskhawk serve`, which is the wrong advice here. The exit code is 3 with both. `deskhawk stop` was refused in the same way in the test: inside this sandbox a command cannot stop the engine over the connection. The code after 0.2.1 also tries to write the stop to the state folder, which an engine host with a real desktop reads when it is the default one. With default settings the sandbox does not let it: `Read-only file system`. The stop key is not a command and does not pass through the sandbox; on Wayland there is no stop key.
+That is the message since 0.2.2, printed in the test by a build of the code before that release. DeskHawk 0.2.1 says `cannot reach the engine host (Operation not permitted (os error 1))` and then tells you to run `deskhawk serve`, which is the wrong advice here. The exit code is 3 with both. `deskhawk stop` was refused in the same way in the test: inside this sandbox a command cannot stop the engine over the connection. Since 0.2.2 `deskhawk stop` also tries to write the stop to the state folder, which an engine host with a real desktop reads when it is the default one. With default settings the sandbox does not let it: `Read-only file system`. The stop key is not a command and does not pass through the sandbox; on Wayland there is no stop key.
 
 Running `deskhawk serve` in another terminal does not help, because the sandbox refuses the connection itself. In a second test it refused all three connections tried, also to a file that does not exist. The commands worked in the test with these two settings, here as lines for `~/.codex/config.toml` (the test gave the same two with `-c` on the command line):
 
@@ -43,7 +43,7 @@ sandbox_mode = "workspace-write"
 network_access = true
 ```
 
-That lets every command Codex runs use the network, not only `deskhawk`. Decide whether you want that. DeskHawk has no other way in for a sandboxed command and will not add one: a way around the sandbox would defeat it. With the code after 0.2.1, `deskhawk status` in a normal terminal ends with the line `engine host listens on:` and the socket's path, for a program whose sandbox settings take a path. The MCP way below needed no such change in the test, but see what it needs on a Linux desktop. How the sandbox of Codex on Windows and macOS treats DeskHawk is not tested.
+That lets every command Codex runs use the network, not only `deskhawk`. Decide whether you want that. DeskHawk has no other way in for a sandboxed command and will not add one: a way around the sandbox would defeat it. Since 0.2.2, `deskhawk status` in a normal terminal ends with the line `engine host listens on:` and the socket's path, for a program whose sandbox settings take a path. The MCP way below needed no such change in the test, but see what it needs on a Linux desktop. How the sandbox of Codex on Windows and macOS treats DeskHawk is not tested.
 
 ## MCP
 
@@ -67,7 +67,7 @@ Codex hands an MCP server only some of your terminal's variables. In the test th
 
 DeskHawk 0.2.1 and older use those two on Linux to find the engine host of your desktop session. Without them the server looks in another place than a terminal does, which can give two engine hosts for one user. That was not run with these two variables; with 0.2.1 and the fake desktop, two temporary folders gave one user two hosts.
 
-The code after 0.2.1 (not released yet) takes the socket's folder from the system, and a server that was not told its session uses the engine host of yours that is running, when one session has one. In the test the plain entry reached a host that a terminal with both variables had started, and no second host was started. So with that code, run `deskhawk status` in a terminal of your desktop first, which starts the host there, and then start Codex within ten minutes: a host with no connection and no call ends after that.
+Since 0.2.2 DeskHawk takes the socket's folder from the system, and a server that was not told its session uses the engine host of yours that is running, when one session has one. In the test, with a build of the code after 0.2.1, the plain entry reached a host that a terminal with both variables had started, and no second host was started. So with 0.2.2 or later, run `deskhawk status` in a terminal of your desktop first, which starts the host there, and then start Codex within ten minutes: a host with no connection and no call ends after that.
 
 When no host is running, the server starts one itself, and that host gets only the variables that Codex handed on. Whether such a host sees your desktop is not tested. This line hands variables on by name, and did so for these two in the test. With 0.2.1 or older you need it in any case:
 
@@ -82,7 +82,7 @@ On the test machine, which has neither variable, the plain entry connected with 
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

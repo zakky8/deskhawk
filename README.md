@@ -131,7 +131,7 @@ In the reply every step that is tried ends with one of these words. On Windows t
 
 - **Stop key.** `Ctrl+Alt+Shift+X` stops the engine, the part of DeskHawk that reads and acts, while it runs. Only your Yes in a box lifts the stop through DeskHawk. If another program holds the key, [`deskhawk status` says so](docs/safety.md#what-the-person-at-the-pc-controls).
 - **Pause.** The agent's real clicks and keys wait while you use the PC, three seconds at most. If you have not let go in time, the step is refused. A press through a control's own action does not wait.
-- **App limit.** With Calculator open, `deskhawk limit Calculator` keeps agents in that app. They can narrow the limit; widening it needs your Yes.
+- **App limit.** With Calculator open, `deskhawk limit Calculator` keeps DeskHawk's own steps in that app, and key shortcuts that would leave it, such as Windows+E, are refused ([the list](docs/safety.md#the-app-limit)). The limit binds the steps that DeskHawk itself takes and does not contain an agent that also has a shell or other tools. An agent can narrow it; widening it needs your Yes.
 - **A question before a risky press.** It goes by names and is [off until you run `deskhawk confirm on`](docs/safety.md#the-question-before-a-risky-press).
 - **Passwords.** Fields marked as password fields are listed without their values.
 - **No telemetry** (data about your use, sent to the makers). The engine and the command open no network connection. Only the voice pilot connects, to the provider you choose. What your agent reads can go to its model provider: [privacy](docs/privacy.md).

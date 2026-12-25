@@ -1,6 +1,6 @@
 [package]
 name = "deskhawk"
-description = "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step."
+description = "Open-source computer use for AI agents: your agent reads a Windows app as text, with no screenshot sent by default, then clicks, types and gets back what changed."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

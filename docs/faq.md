@@ -94,7 +94,7 @@ Not without risk: through DeskHawk an agent has the same reach on your desktop t
 | Part | What to know |
 |---|---|
 | Stop key | After `Ctrl+Alt+Shift+X` no step sends input. CI jobs pressed it; no person has in a test |
-| App limit | With Calculator open, `deskhawk limit Calculator` keeps agents in that app. It is not a lock against an agent with a free shell |
+| App limit | With Calculator open, `deskhawk limit Calculator` keeps DeskHawk's own steps in that app. The limit binds the steps that DeskHawk itself takes and does not contain an agent that also has a shell or other tools. |
 | What is read | Titles of windows, names and values of controls, and text on the screen. Fields marked as password fields are listed without their values. The agent can also take a picture with `deskhawk look`, list the installed programs, and read the clipboard after your Yes. The key `ctrl+v` can paste the clipboard into a field without a question, and the agent can read it there |
 | What is sent | The engine and the `deskhawk` command open no network connection and send no telemetry. Your agent can send what it reads to its provider |
 | Sending and deleting | DeskHawk does not ask you first, unless you turn that on (see the next question) |
@@ -132,7 +132,7 @@ No. Windows does not let a program with normal rights read or drive the User Acc
 
 Yes, with `deskhawk limit`. Run `deskhawk limit Calculator` yourself and the engine shows and touches only that app, for every agent: other windows are left out of every list and change list, and reading them, clicking them or typing into them is refused with `out_of_scope`. An agent can make the limit narrower but not wider; a wider limit, or `deskhawk limit --off`, needs your Yes in a box on the PC.
 
-Two things to know. The limit is a file in DeskHawk's state folder. A running engine host keeps its limit when that file is deleted or widened, and logs it, but the file is not a lock: an agent with an unrestricted shell could stop the host and delete the file. So the limit holds for agents that reach the desktop through DeskHawk's commands. And an allowed terminal, file manager or browser gives an agent whatever that app can reach. The [safety page](safety.md#the-app-limit) lists every limit of the limit.
+Two things to know. The limit is a file in DeskHawk's state folder. A running engine host keeps its limit when that file is deleted or widened, and logs it, but the file is not a lock: an agent with an unrestricted shell could stop the host and delete the file. The limit binds the steps that DeskHawk itself takes and does not contain an agent that also has a shell or other tools. And an allowed terminal, file manager or browser gives an agent whatever that app can reach. The [safety page](safety.md#the-app-limit) lists every limit of the limit.
 
 Separately, `--changes <window>` on a command only shortens what that reply lists. It is a convenience, not a permission.
 
@@ -158,7 +158,7 @@ In one run on 2026-12-20, the replies of a four-command Calculator task came to 
 
 ## How fast is it?
 
-On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6; not measured again for 0.2.0 or 0.2.1). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
+On one Windows 11 PC, a `see` of a focused window with 395 elements took 1.490 ms at the median for calls in quick succession, most of them answered from memory. A `see` more than 100 ms after the last read reads the window again. The slowest calls took 21 to 646 ms, depending on the window. In the same test an `act invoke` took 142.085 ms including a 120 ms wait for the screen to settle (30 runs, 2026-12-18, a release build from before 0.1.6; not measured again for 0.2.0, 0.2.1 or 0.2.2). The time a model takes to decide is not included. All numbers and conditions are on the [benchmarks page](benchmarks.md).
 
 ## What does it cost?
 

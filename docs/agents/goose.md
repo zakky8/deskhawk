@@ -25,7 +25,7 @@ goose has a shell tool and reads skills from `~/.agents/skills/`, which its docu
 deskhawk skill --install agents
 ```
 
-The word `agents` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file. `goose skills list` lists the skills goose found. For standing text goose reads `AGENTS.md` and `.goosehints` in a project, and `~/.config/goose/.goosehints` for all projects ([hints](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-goosehints.md)). `deskhawk skill` does not edit those files.
+The word `agents` is new in 0.2.2. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file. `goose skills list` lists the skills goose found. For standing text goose reads `AGENTS.md` and `.goosehints` in a project, and `~/.config/goose/.goosehints` for all projects ([hints](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/context-engineering/using-goosehints.md)). `deskhawk skill` does not edit those files.
 
 goose runs tools without asking by default. Its documentation names the modes `approve` and `smart_approve` for asking first ([permissions](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/managing-tools/goose-permissions.md)). Set one before you let it use a desktop.
 
@@ -54,7 +54,7 @@ These lines follow the shape of the documentation's example. `goose info -v` rea
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.
