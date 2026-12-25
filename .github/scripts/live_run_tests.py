@@ -293,7 +293,7 @@ class Chords(Quiet):
         # The ways of Notepad itself to a browser.
         "ctrl+e", "f1",
     ]  # fmt: skip
-    PLAIN = ["ctrl+s", "ctrl+h", "Ctrl+Shift+S", "enter", "esc", "tab", "shift+tab", "alt", "ctrl", "alt+a", "ctrl+home", "+", "ctrl++", "7", "e", "f3", "space"]
+    PLAIN = ["ctrl+s", "ctrl+h", "Ctrl+Shift+S", "enter", "esc", "tab", "shift+tab", "alt+a", "ctrl+home", "+", "ctrl++", "7", "e", "f3", "space"]
 
     def test_a_chord_of_windows_never_reaches_deskhawk(self):
         for chord in self.SYSTEM:
@@ -317,6 +317,9 @@ class Chords(Quiet):
             {"steps": [[{"key": "win+e"}]]},
             {"key": "win+e"},
             {"steps": [{"key": " Shift "}]},
+            {"steps": [{"key": "alt"}]},
+            {"steps": [{"key": "Control"}]},
+            {"steps": [{"key": "ctrl+shift"}]},
             {"steps": [{"hold": "shift", "ms": 9000}]},
             {"steps": [{"type": "a\x1b"}]},
             {"steps": [{"type": "\x9b"}]},
@@ -546,7 +549,7 @@ class SignIn(Quiet):
     def test_no_secret_is_in_any_file_of_a_whole_run(self):
         folder = self.folder / "run"
         folder.mkdir()
-        live.save(folder / "guard.json", json.dumps({"ok": True, "live_ok": True, "checks": []}))
+        live.save(folder / "guard.json", json.dumps({"ok": True, "checks": []}))
         text = " ".join([IDENTITY, ACCESS, *(v for n, v in SECRETS.items() if n != "ACTIONS_ID_TOKEN_REQUEST_URL")])
         said = {"type": "text", "text": text}
         first = call("find", {"query": text})
@@ -704,49 +707,61 @@ class Guard(Quiet):
         for name in ("cmd", "powershell", "msedge", "chrome", "firefox", "explorer"):
             self.assertIn(name, opened)
 
-    def test_a_chord_that_gets_through_is_a_known_gap(self):
-        code, said = self.guard(self.desk(through=("win+e", "ctrl+esc")))
-        self.assertEqual((code, said["ok"], said["live_ok"]), (0, True, False), "the rehearsal has to go on")
-        self.assertEqual(said["known_gaps"], ["win+e", "ctrl+esc"])
-        self.assertIn("unverified", said["chords"][0]["seen"])
-        self.assertIn("win+e", self.printed.getvalue())
-        self.assertEqual(self.guard_again(self.desk(through=("win+e",)), live=True)[0], 1, "live has to stop")
+    def failed(self, said):
+        return [c["chord"] for c in said["chords"] if not c["refused"]]
 
-    def test_without_a_gap_the_live_guard_passes(self):
+    def test_a_chord_that_gets_through_fails_the_guard(self):
+        code, said = self.guard(self.desk(through=("win+e", "ctrl+esc")))
+        self.assertEqual((code, said["ok"], self.failed(said)), (1, False, ["win+e", "ctrl+esc"]))
+        self.assertEqual(len(said["chords"]), len(live.CHORDS), "the others have to be tested all the same")
+        self.assertIn("unverified", said["chords"][0]["seen"])
+        self.assertIn("FAILED not refused: win+e", self.printed.getvalue())
+
+    def test_the_chords_are_the_eight_and_the_loop_refuses_them_too(self):
         desk = self.desk()
-        code, said = self.guard(desk, live=True)
-        self.assertEqual((code, said["live_ok"], said["known_gaps"]), (0, True, []))
+        self.guard(desk)
+        self.assertEqual((len(live.CHORDS), "win" in live.CHORDS), (8, True))
         pressed = [a["steps"][-1].get("key") for n, a in desk.calls if n == "act"]
         for chord in live.CHORDS:
             self.assertIn(chord, pressed)
             self.assertTrue(live.refused_chord(chord), "the loop lets a chord through that the guard tests")
 
     def test_a_refusal_counts_only_when_plain_keys_go_through(self):
-        code, said = self.guard(self.desk(plain=False), live=True)
-        self.assertEqual((code, said["ok"], said["known_gaps"]), (1, True, live.CHORDS))
+        code, said = self.guard(self.desk(plain=False))
+        self.assertEqual((code, self.failed(said)), (1, live.CHORDS))
         self.assertIn("not tested", said["chords"][0]["seen"])
 
-    def test_a_refusal_for_another_reason_or_with_a_new_window_is_a_gap(self):
+    def test_a_refusal_for_another_reason_fails(self):
         for reason in ("paused: a person uses the PC", "no_access: no", "invalid: no"):
             desk = self.desk()
             real = desk.answers["act"]
             desk.answers["act"] = lambda a, reason=reason: (
                 (f"1. key -> refused (none, 0 ms): {reason}", True) if a["steps"][-1].get("key") == "win+e" else real(a)
             )
-            self.assertEqual(self.guard_again(desk)[1]["known_gaps"], ["win+e"], reason)
+            code, said = self.guard_again(desk)
+            self.assertEqual((code, self.failed(said)), (1, ["win+e"]), reason)
 
-        class System:
-            looks = 0
+    def test_a_window_of_any_other_program_fails(self):
+        for name, refused in (("explorer", False), ("servermanager", False), ("startmenuexperiencehost", False), ("win32calc", True), ("deskhawk", True)):
 
-            def snapshot(self):
-                self.looks += 1
-                return {"programs": set(), "windows": {} if self.looks % 2 else {7: ("explorer", "Home")}}
+            class System:
+                looks = 0
 
-            def close(self, handle):
-                pass
+                def snapshot(self, _, name=name):
+                    self.looks += 1
+                    return {"programs": set(), "windows": {} if self.looks % 2 else {7: (name, "no title, class X")}}
 
-        chords = live.guard_chords(self.desk(), "Calculator", System(), 0)
-        self.assertEqual({c["refused"] for c in chords}, {False}, "DeskHawk said refused and a window came up")
+                def close(self, handle):
+                    pass
+
+            chords = live.guard_chords(self.desk(), "Calculator", System(), 0)
+            self.assertEqual({c["refused"] for c in chords}, {refused}, name)
+
+    def test_a_failure_is_on_the_page_of_the_run(self):
+        page = self.folder / "summary"
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(page)}):
+            live.to_summary("\n".join(live.chord_lines([{"chord": "win+e", "refused": False, "seen": "x", "new_windows": ["explorer (Home)"]}])), False)
+        self.assertIn("win+e: x New after it: explorer (Home)", page.read_text(encoding="utf-8"))
 
     def test_a_guard_that_breaks_off_leaves_what_it_found(self):
         desk = self.desk()
@@ -759,8 +774,8 @@ class Guard(Quiet):
 
         desk.answers["act"] = act
         code, said = self.guard(desk)
-        self.assertEqual((code, said["ok"], said["live_ok"], len(said["chords"])), (1, False, False, 4))
-        self.assertIn("not every chord was tested", said["known_gaps"])
+        self.assertEqual((code, said["ok"], len(said["chords"])), (1, False, 4))
+        self.assertIn("every chord was tested", [c["check"] for c in said["checks"] if not c["ok"]])
 
     def test_the_whole_guard_with_programs_that_are_open(self):
         """guard() as on a hosted machine. Windows is a function here, and nothing is
@@ -775,7 +790,7 @@ class Guard(Quiet):
             def find(self, title):
                 return 16
 
-            def snapshot(self):
+            def snapshot(self, _):
                 return {"programs": set(), "windows": {}}
 
         fakes = {"Windows": System, "SaysNo": lambda _: mock.Mock(pressed=1), "end_programs": mock.Mock(), "shut_down": mock.Mock()}
@@ -786,11 +801,11 @@ class Guard(Quiet):
             with mock.patch.multiple(live, **fakes), mock.patch.object(live.time, "sleep"):
                 with mock.patch.object(live.subprocess, "Popen", lambda command, **_: started.append(command) or mock.Mock()):
                     with mock.patch.object(live.subprocess, "CREATE_NEW_CONSOLE", 16, create=True):
-                        code = live.guard("deskhawk", folder, fake=False, live=True)
+                        code = live.guard("deskhawk", folder, fake=False)
             return code, json.loads((folder / "guard.json").read_text(encoding="utf-8"))
 
         code, said = run(self.folder / "one")
-        self.assertEqual((code, said["live_ok"]), (0, True), [c for c in said["checks"] if not c["ok"]])
+        self.assertEqual((code, said["ok"]), (0, True), [c for c in said["checks"] if not c["ok"]])
         names = [c["check"] for c in said["checks"]]
         for kind in ("terminal", "browser", "file manager"):
             self.assertIn(f"reading the {kind} is refused", names)
@@ -805,7 +820,7 @@ class Guard(Quiet):
         states.append({"programs": {(1, "calc", 5), (2, "taskmgr", 9)}, "windows": {1: ("calc", "Calculator"), 7: ("explorer", "File Explorer")}})
 
         class System:
-            def snapshot(self, turn=[0]):
+            def snapshot(self, _, turn=[0]):
                 turn[0] += 1
                 return states[(turn[0] + 1) % 2]
 
@@ -822,25 +837,26 @@ class Guard(Quiet):
             self.folder = pathlib.Path(other)
             return self.guard(desk, **more)
 
-    def test_a_gap_keeps_every_paid_model_away_and_not_the_script(self):
-        code, said = self.guard(self.desk(through=("win+r",)))
-        self.assertEqual(code, 0)
+    def test_a_guard_that_failed_keeps_every_paid_model_away(self):
+        self.guard(self.desk(through=("win+r",)))
         brain = Paid(done())
         code = live.tries("x", self.folder, brain, 1, "c", True, desk_for=lambda *_: PretendDesk())
         record = json.loads((self.folder / "record.json").read_text(encoding="utf-8"))
-        self.assertEqual((code, brain.bodies, record["ended_early"]), (1, [], "the guard has a known gap"))
+        self.assertEqual((code, brain.bodies, record["ended_early"]), (1, [], "the guard did not pass"))
+        self.assertIn("- FAILED: win+r", (self.folder / "record.md").read_text(encoding="utf-8"))
         # Not even a sign-in.
         with mock.patch.object(live, "Claude", side_effect=AssertionError), mock.patch.object(live.sys, "platform", "win32"):
             with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}):
                 self.assertEqual(live.main(["tries", "--program", "x", "--out", str(self.folder), "--brain", "model"]), 1)
-        # The script in place of a model goes on, and its page names the gap.
+
+    def test_a_rehearsal_says_that_no_model_was_asked(self):
+        self.guard(self.desk())
         line = live.limit_line(live.FAKE_LIMIT)
         desk = PretendDesk(answers={"limit": lambda _: (line, False)})
-        live.tries("x", self.folder / ".", live.StandIn(), 1, "c", True, tasks=[live.Sum()], desk_for=lambda *_: desk)
+        live.tries("x", self.folder, live.StandIn(), 1, "c", True, tasks=[live.Sum()], desk_for=lambda *_: desk)
         page = (self.folder / "record.md").read_text(encoding="utf-8")
-        self.assertIn("**Known gap:** win+r", page)
-        self.assertNotIn("not run", page)
         self.assertRegex(page, r"\A# Rehearsal, no model was asked: \d of 1 tries passed")
+        self.assertIn("refused under the limit: 8 of 8", page)
 
     def test_the_question_before_a_risky_press_is_in_the_record(self):
         self.assertIn(live.ASKS, (ROOT / "crates/cli/src/confirm.rs").read_text(encoding="utf-8"))
@@ -935,6 +951,9 @@ class Programs(Quiet):
             def of_program(self, names):
                 return [w[0] for w in stale]
 
+            def on_screen(self, handle):
+                return True
+
             def owner(self, handle):
                 return next(w[1] for w in (*shown_before, *shown_after, *stale) if w[0] == handle)
 
@@ -962,7 +981,7 @@ class Programs(Quiet):
         desk = PretendDesk(answers={"limit": lambda _: (line, False)})
         out = self.folder / f"out{len(list(self.folder.iterdir()))}"
         out.mkdir()
-        live.save(out / "guard.json", json.dumps({"ok": True, "live_ok": True, "checks": []}))
+        live.save(out / "guard.json", json.dumps({"ok": True, "checks": []}))
         self.says_no = mock.Mock(return_value=mock.Mock(pressed=2))
         fakes = {"Windows": System, "Camera": Camera, "SaysNo": self.says_no}
         fakes |= {"end_programs": mock.Mock(), "shut_down": mock.Mock(), "machine": lambda: "test", "BASE": out / "work"}
@@ -1027,12 +1046,13 @@ class Programs(Quiet):
         first = system.start_time(os.getpid())
         self.assertGreater(first, 0)
         self.assertEqual(first, system.start_time(os.getpid()))
+        self.assertTrue(system.snapshot(True)["programs"])
 
 
 class Record(Quiet):
     def setUp(self):
         super().setUp()
-        live.save(self.folder / "guard.json", json.dumps({"ok": True, "live_ok": True, "checks": [{"check": "a", "ok": True, "seen": ""}]}))
+        live.save(self.folder / "guard.json", json.dumps({"ok": True, "checks": [{"check": "a", "ok": True, "seen": ""}]}))
         self.line = live.limit_line(live.FAKE_LIMIT)
 
     def tries(self, brain, number=2, purse=None, later=None, status="deskhawk on fake: ready", **more):
@@ -1135,7 +1155,7 @@ class Record(Quiet):
         self.folder = self.folder / "second"
         (self.folder / "work").mkdir(parents=True)
         (self.folder / "work/note-2").touch()
-        live.save(self.folder / "guard.json", json.dumps({"ok": True, "live_ok": True, "checks": []}))
+        live.save(self.folder / "guard.json", json.dumps({"ok": True, "checks": []}))
         code, record = self.tries(Paid(done(input_tokens=1000)), number=3)
         self.assertEqual([t["state"] for t in record["tries"]], ["finished", "aborted", "not run"])
         self.assertEqual((code, record["cost_usd"], record["ended_early"]), (1, "0.0020", "this script broke off"))
@@ -1324,8 +1344,9 @@ class Workflow(unittest.TestCase):
         self.assertNotEqual(names("model", "upload-artifact"), names("rehearsal", "upload-artifact"))
         self.assertNotRegex(self.code, "gh release|contents: write")
 
-    def test_the_live_guard_stops_at_a_known_gap(self):
-        self.assertIn("live_run.py guard --live ", self.job("model"))
+    def test_both_guards_are_the_same_and_come_before_the_tries(self):
+        for job in ("rehearsal", "model"):
+            self.assertLess(self.job(job).index("live_run.py guard --program"), self.job(job).index("live_run.py tries"))
         self.assertIn("live_run.py guard --program", self.job("rehearsal"))
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("git"), "needs bash and git on Linux")
@@ -1424,7 +1445,7 @@ class PretendDesktop(Quiet):
             return True, "not checked on the pretend desktop"
 
     def tries(self, brain, number=1):
-        live.save(self.folder / "guard.json", json.dumps({"ok": True, "live_ok": True, "checks": []}))
+        live.save(self.folder / "guard.json", json.dumps({"ok": True, "checks": []}))
         code = live.tries(program(), self.folder, brain, number, "abc", True, tasks=[self.Sum()])
         log = json.loads((self.folder / "log.json").read_text(encoding="utf-8"))
         return code, json.loads((self.folder / "record.json").read_text(encoding="utf-8")), log

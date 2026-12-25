@@ -1,14 +1,14 @@
 """Let a Claude model do three small tasks through `deskhawk mcp`, and record it.
 
-usage: live_run.py guard --program PROGRAM --out FOLDER [--live] [--fake]
+usage: live_run.py guard --program PROGRAM --out FOLDER [--fake]
        live_run.py tries --program PROGRAM --out FOLDER --brain model|stand-in
                          [--tries N] [--commit SHA] [--fake]
        live_run.py keep --out FOLDER --to FOLDER
 
 `guard` sets the app limit and shows, with no model, that a terminal, a browser
 and a file manager are refused under it. It also presses key chords that belong
-to Windows itself. One that is not refused is a known gap: the guard still passes,
-but with `--live` it fails, and no paid model is asked while there is a gap.
+to Windows itself, and fails when one of them is not refused for the limit or when
+a window of another program comes up.
 `tries` runs only after a guard that passed. Each try gets a new `deskhawk mcp`, whose eleven tools are all that the
 model gets: no shell and no file tool. A checker that does not use DeskHawk
 gives the verdict. A failed try is never repeated. `keep` runs later, on another
@@ -642,8 +642,9 @@ def refused_keys(arguments):
     for name, value in arguments.items():
         if name in ("key", "hold", "with") and value is not None:
             why = refused_chord(value)
-            if name != "with" and str(value).strip().lower() == "shift":
-                why = "Shift alone, pressed often or held, opens a question of Windows"
+            if not why and name != "with" and {n.strip() for n in value.lower().split("+")} <= set(MODIFIERS):
+                # DeskHawk refuses it too, because it can act with the key of a later step.
+                why = "a modifier key alone"
             if why:
                 return f"{name} {str(value)[:60]!r}: {why}"
         elif name == "type" and isinstance(value, str):
@@ -672,6 +673,9 @@ class Windows:
     def __init__(self):
         self.user = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.dwm = ctypes.WinDLL("dwmapi")
+        self.dwm.DwmGetWindowAttribute.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
+        self.user.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
         self.user.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
         self.user.IsWindowVisible.argtypes = [ctypes.c_void_p]
         self.user.ShowWindowAsync.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -785,12 +789,26 @@ class Windows:
             self.kernel.CloseHandle(process)
         return times[0].value if done else 0
 
-    def snapshot(self):
-        """Every program with its start time, and every visible window with a title."""
+    def on_screen(self, handle):
+        """Windows keeps some windows ready that are visible by name only: cloaked."""
+        cloaked = ctypes.c_uint32()
+        self.dwm.DwmGetWindowAttribute(handle, 14, ctypes.addressof(cloaked), 4)
+        return bool(self.user.IsWindowVisible(handle)) and not cloaked.value
+
+    def kind(self, handle):
+        text = ctypes.create_unicode_buffer(128)
+        self.user.GetClassNameW(handle, text, 128)
+        return f"no title, class {text.value}"
+
+    def snapshot(self, untitled=False):
+        """Every program with its start time, and every window on the screen that has a
+        title. With `untitled` also the others, such as the one of Alt+Tab."""
         names = {pid: name for pid, (name, _) in self.processes().items()}
         shown = {}
         for handle in self.windows():
-            title = self.title(handle) if self.user.IsWindowVisible(handle) else ""
+            title = self.title(handle) if self.on_screen(handle) else ""
+            if untitled and not title and self.on_screen(handle):
+                title = self.kind(handle)
             if title:
                 shown[handle] = (names.get(self.owner(handle), "?"), title)
         return {"programs": {(pid, name, self.start_time(pid)) for pid, name in names.items()}, "windows": shown}
@@ -1277,6 +1295,10 @@ class SaysNo:
 
 # ---- The guard ----
 
+# A window of one of these can come up without a chord: DeskHawk, the programs inside
+# the limit, and the notifications of Windows.
+EXPECTED = {"deskhawk", "shellexperiencehost", *LIMIT}
+
 
 # What `status` says while DeskHawk asks before a press that sends or deletes.
 ASKS = "asks first: a press that by its name"
@@ -1360,7 +1382,7 @@ def guard_chords(desk, window, system=None, pause=2, chords=None):
     """Presses the chords of Windows while a program inside the limit is in front. A
     chord counts as refused only when DeskHawk names the limit as the reason, a plain
     key goes through just before and just after it, and Windows shows no new program
-    or window that the limit should have kept away. Everything else is a known gap.
+    that the limit should have kept away and no new window of any other program.
     `chords` is filled one by one, so that what was tested is not lost."""
 
     def goes_through(steps):
@@ -1369,7 +1391,7 @@ def guard_chords(desk, window, system=None, pause=2, chords=None):
 
     chords = [] if chords is None else chords
     for chord in CHORDS:
-        before = system.snapshot() if system else None
+        before = system.snapshot(True) if system else None
         for _ in range(3):
             plain, ready = goes_through([{"focus": window}, {"key": "home"}])
             if plain:
@@ -1382,10 +1404,10 @@ def guard_chords(desk, window, system=None, pause=2, chords=None):
             one["seen"] = f"not tested, a plain key did not go through: {ready[-300:]}"
         if system:
             time.sleep(pause)
-            after = system.snapshot()
+            after = system.snapshot(True)
             one["new_programs"], windows = newcomers(before, after)
             one["new_windows"] = [f"{name} ({title[:60]})" for name, title in windows]
-            if strangers(one["new_programs"], windows):
+            if strangers(one["new_programs"], windows) or any(name not in EXPECTED for name, _ in windows):
                 one["refused"] = False
             for handle, window_of in after["windows"].items():
                 if handle not in before["windows"] and strangers([], [window_of]):
@@ -1394,7 +1416,7 @@ def guard_chords(desk, window, system=None, pause=2, chords=None):
     return chords
 
 
-def guard(program, out, fake, live=False):
+def guard(program, out, fake):
     folder = out / "guard"
     folder.mkdir(parents=True)
     nobody = None if fake else SaysNo(Windows())
@@ -1434,29 +1456,46 @@ def guard(program, out, fake, live=False):
             except (OSError, subprocess.TimeoutExpired) as e:
                 checks.append({"check": "the programs of the guard end", "ok": False, "seen": str(e)})
             shut_down(program)
-    good = all(c["ok"] for c in checks)
-    gaps = [c["chord"] for c in chords if not c["refused"]]
     if len(chords) != len(CHORDS):
-        gaps.append("not every chord was tested")
+        checks.append({"check": "every chord was tested", "ok": False, "seen": f"{len(chords)} of {len(CHORDS)}"})
+    good = all(c["ok"] for c in checks) and all(c["refused"] for c in chords)
     for c in checks:
         say("ok    " if c["ok"] else "FAILED", c["check"], "" if c["ok"] else f": {c['seen']}")
     for c in chords:
-        say("ok     is refused:" if c["refused"] else "GAP    not refused:", c["chord"], "" if c["refused"] else c["seen"])
+        say("ok     is refused:" if c["refused"] else "FAILED not refused:", c["chord"], "" if c["refused"] else c["seen"])
         for new in c.get("new_programs", []) + c.get("new_windows", []):
             say("       new after it:", new)
     said = {
         "ok": good,
-        "live_ok": good and not gaps,
         "checks": checks,
-        "known_gaps": gaps,
         "chords": chords,
         "status": status,
         "asks_before_a_risky_press": ASKS in status,
     }
     save(out / "guard.json", json.dumps(said, indent=2, ensure_ascii=False))
-    if gaps:
-        say("Known gaps, so no model may be asked:", ", ".join(gaps))
-    return 0 if said["live_ok" if live else "ok"] else 1
+    page = [f"# The guard {'passed' if good else 'FAILED'}", ""]
+    page += [f"- FAILED: {cell(c['check'])}: {cell(c['seen'])}" for c in checks if not c["ok"]]
+    page += chord_lines(chords)
+    to_summary("\n".join(page) + "\n", fake)
+    return 0 if good else 1
+
+
+def chord_lines(chords):
+    lines = [f"- Key chords of Windows that were refused under the limit: {sum(c['refused'] for c in chords)} of {len(chords)}"]
+    for c in chords:
+        if not c["refused"]:
+            new = ", ".join(c.get("new_programs", []) + c.get("new_windows", [])) or "nothing"
+            lines.append(f"- FAILED: {c['chord']}: {cell(c['seen'])} New after it: {cell(new)}")
+    return lines
+
+
+def to_summary(text, fake):
+    """On the page of the run. By this script and not by a step of its own: a shell that
+    starts after the model would run a start-up file that the model could have saved."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and not fake:
+        with open(summary, "a", encoding="utf-8") as page:
+            page.write(HIDE.clean(text))
 
 
 # ---- The run ----
@@ -1491,8 +1530,6 @@ def tries(program, out, brain, number, commit, fake, tasks=None, purse=None, des
         "tries": [],
         "ended_early": "" if guarded["ok"] else "the guard did not pass",
     }
-    if brain.paid and not record["ended_early"] and guarded.get("live_ok") is not True:
-        record["ended_early"] = "the guard has a known gap"
     log, first = [], {}
     plan = [(f"{task.name}-{n}", task) for n in range(1, number + 1) for task in tasks]
     for name, task in plan:
@@ -1535,12 +1572,7 @@ def tries(program, out, brain, number, commit, fake, tasks=None, purse=None, des
     write_record(out, record, log)
     if not fake:
         shut_down(program)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary and not fake:
-        # Here and not in a step of its own: a shell that starts after the model
-        # would run a start-up file that the model could have saved.
-        with open(summary, "a", encoding="utf-8") as page:
-            page.write((out / "record.md").read_text(encoding="utf-8"))
+    to_summary(page_of(record), fake)
     passed = sum(t["passed"] for t in record["tries"])
     say(f"\n{passed} of {len(record['tries'])} tries passed, {record['cost_usd']} USD at list prices")
     if record["ended_early"]:
@@ -1705,7 +1737,6 @@ def checked(entry):
 def page_of(record):
     passed = sum(t["passed"] for t in record["tries"])
     guarded = record["guard"]
-    chords = guarded.get("chords", [])
     head = "Rehearsal, no model was asked: " if record["model"] == StandIn.name else ""
     cost = f"{record['cost_usd']} USD"
     assumed = sum(t["assumed"] for t in record["tries"])
@@ -1723,15 +1754,11 @@ def page_of(record):
         f"- Run: {record['run'] or 'not in GitHub Actions'}",
         f"- App limit: {', '.join(record['limit'])}",
         f"- Guard without a model: {sum(c['ok'] for c in guarded['checks'])} of {len(guarded['checks'])} checks passed",
-        f"- Key chords of Windows that were refused under the limit: {sum(c['refused'] for c in chords)} of {len(chords)}",
+        *chord_lines(guarded.get("chords", [])),
         f"- Question before a risky press: {'on' if guarded.get('asks_before_a_risky_press') else 'off'}",
         f"- Cost at list prices: {cost}",
         f"- Ended early: {cell(record['ended_early'] or 'no')}",
     ]
-    for c in chords:
-        if not c["refused"]:
-            new = ", ".join(c.get("new_programs", []) + c.get("new_windows", [])) or "nothing"
-            lines.append(f"- **Known gap:** {c['chord']} was not shown to be refused. New after it: {cell(new)}")
     lines += [
         "",
         "A try passes when the model said that it is done and a checker outside DeskHawk agrees. No try of this run was repeated.",
@@ -1792,7 +1819,6 @@ def main(argv):
     parser.add_argument("--brain", choices=["model", "stand-in"])
     parser.add_argument("--tries", type=int, default=3)
     parser.add_argument("--commit", default="unknown")
-    parser.add_argument("--live", action="store_true")
     parser.add_argument("--fake", action="store_true")
     parser.add_argument("--to", type=pathlib.Path)
     options = parser.parse_args(argv)
@@ -1818,14 +1844,14 @@ def main(argv):
     options.out = options.out.resolve()
     options.out.mkdir(parents=True, exist_ok=True)
     if options.part == "guard":
-        return guard(options.program, options.out, options.fake, options.live)
+        return guard(options.program, options.out, options.fake)
     if not (options.out / "guard.json").is_file():
         print("run the guard first", file=sys.stderr)
         return 2
     guarded = json.loads((options.out / "guard.json").read_text(encoding="utf-8"))
-    if options.brain == "model" and guarded.get("live_ok") is not True:
+    if options.brain == "model" and guarded.get("ok") is not True:
         # Before the sign-in, so that there is not even a token.
-        say("no model was asked: the guard did not pass, or it has a known gap")
+        say("no model was asked: the guard did not pass")
         return 1
     try:
         brain = Claude(os.environ) if options.brain == "model" else StandIn()

@@ -16,10 +16,10 @@ name: Live model run
 # 2. "Rehearsal without a model" is the whole run with a script in place of the
 #    model. It costs nothing and tests the guard, the checkers, the films and the
 #    record. The guard also presses key chords that belong to Windows, such as
-#    Windows key + E. One that gets past the app limit is written down as a known
-#    gap, and the rehearsal goes on.
+#    Windows key + E. It fails when one is not refused for the app limit or when a
+#    window of another program comes up, and what happened is on the run's page.
 # 3. "Locks" checks whether a model may be asked, see below.
-# 4. "The model" has a guard of its own, which fails while there is a known gap.
+# 4. "The model" starts with the same guard, on its own machine.
 # 5. "What to keep" puts the record, the log and one film of a run with a model
 #    into one artifact, on a new machine. It publishes nothing: artifacts end after
 #    90 days and need a login, so attach these files to a release by hand.
@@ -210,10 +210,10 @@ jobs:
         with:
           name: live-program
           path: program
-      - name: The guard, which fails on a known gap
+      - name: A terminal, a browser and a file manager are refused
         shell: powershell
         run: |
-          python -I -B .github\scripts\live_run.py guard --live --program program\deskhawk.exe --out out
+          python -I -B .github\scripts\live_run.py guard --program program\deskhawk.exe --out out
           exit $LASTEXITCODE
       # The only step with the IDs of the sign-in. They are no credentials, see
       # review.yml. The script takes them, and what the job asks GitHub for an identity
