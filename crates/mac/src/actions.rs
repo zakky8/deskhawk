@@ -24,9 +24,10 @@ use deskhawk_scene::scene::{self, RefState};
 use deskhawk_scene::set::SetCheck;
 
 use crate::down::{Board, Button};
-use crate::engine::{lock, Engine, RefTarget, NO_ACCESSIBILITY};
+use crate::engine::{lock, Engine, RefTarget};
 use crate::guard::Watch;
 use crate::keycodes::MacKey;
+use crate::permission::no_accessibility;
 use crate::plan::{self, InputEvent};
 use crate::sys::{Keys, PatternOp};
 use crate::{keycodes, open, windows};
@@ -844,7 +845,7 @@ impl Engine {
     /// event tap that lets it see the person's own input.
     fn input_allowed(&self) -> std::result::Result<(), Stop> {
         if !self.sys.permissions().accessibility {
-            return Err(Stop::refused(ErrorCode::NoAccess, NO_ACCESSIBILITY));
+            return Err(Stop::refused(ErrorCode::NoAccess, no_accessibility()));
         }
         match self.guard.watch() {
             Watch::Missing(why) => Err(Stop::refused(ErrorCode::NoAccess, why)),

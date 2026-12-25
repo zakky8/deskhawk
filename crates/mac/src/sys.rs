@@ -123,7 +123,8 @@ impl Keys {
 /// What the person has allowed this process to do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Permissions {
-    /// Privacy & Security > Accessibility: read and drive other apps.
+    /// Accessibility access: read and drive other apps. The entry of System
+    /// Settings has had three names, see `permission`.
     pub accessibility: bool,
     /// Privacy & Security > Screen Recording: capture pixels.
     pub screen_recording: bool,

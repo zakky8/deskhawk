@@ -51,6 +51,7 @@ mod guard;
 mod keycodes;
 mod look;
 mod open;
+mod permission;
 mod plan;
 mod roles;
 mod signals;

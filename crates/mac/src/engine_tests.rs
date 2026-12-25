@@ -19,6 +19,7 @@ use crate::keycodes::{
     parse_chord, FLAG_COMMAND, FLAG_CONTROL, FLAG_OPTION, FLAG_SHIFT, KC_COMMAND, KC_SHIFT,
 };
 use crate::open::OpenTarget;
+use crate::permission::no_accessibility;
 use crate::plan::{self, InputEvent};
 use crate::sys::PatternOp;
 use crate::{GuardConfig, MacConfig, MacDesktop};
@@ -591,7 +592,7 @@ fn real_input_is_refused_without_accessibility() {
         (r.effect, r.error, r.route.as_str()),
         (Effect::Refused, Some(ErrorCode::NoAccess), "none")
     );
-    assert!(r.detail.contains("Privacy & Security > Accessibility"));
+    assert!(r.detail.contains(no_accessibility()));
     assert!(sys.lock().sent.is_empty());
 }
 
@@ -1572,7 +1573,7 @@ fn status_names_what_works_and_what_is_missing() {
     }
     let reason = none.reason.unwrap();
     assert!(
-        reason.contains("Privacy & Security > Accessibility")
+        reason.contains(no_accessibility())
             && reason.contains("Privacy & Security > Screen Recording")
     );
     assert_eq!(none.state, RunState::Ready);
@@ -1589,7 +1590,7 @@ fn reading_without_accessibility_says_what_to_turn_on() {
         .see(&WindowSel::Focused, &SeeOptions::default())
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::NoAccess);
-    assert!(err.message.contains("Privacy & Security > Accessibility"));
+    assert!(err.message.contains(no_accessibility()));
     // Listing windows needs no permission.
     assert_eq!(desk.windows().unwrap().len(), 1);
 }

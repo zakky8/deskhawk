@@ -17,7 +17,7 @@ use objc2_core_foundation::{
     CFArray, CFBoolean, CFEqual, CFHash, CFNumber, CFRetained, CFString, CFType, CGPoint, CGSize,
 };
 
-use crate::engine::NO_ACCESSIBILITY;
+use crate::permission::no_accessibility;
 
 /// One accessibility element.
 pub(crate) struct AxEl(CFRetained<AXUIElement>);
@@ -186,7 +186,7 @@ pub(crate) fn error_for(e: AXError, doing: &str) -> Error {
     } else if e == AXError::InvalidUIElement {
         Error::stale(format!("{doing}: the element is gone"))
     } else if e == AXError::APIDisabled {
-        Error::new(ErrorCode::NoAccess, NO_ACCESSIBILITY)
+        Error::new(ErrorCode::NoAccess, no_accessibility())
     } else if e == AXError::ActionUnsupported
         || e == AXError::AttributeUnsupported
         || e == AXError::NoValue

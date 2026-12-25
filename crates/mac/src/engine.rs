@@ -29,6 +29,7 @@ use deskhawk_scene::scene::{self, RefState, Refs};
 use deskhawk_scene::timeline::Timeline;
 
 use crate::guard::{Guard, Watch};
+use crate::permission::no_accessibility;
 use crate::signals::{Signals, Work};
 use crate::sys::{EventSink, Handle, ReadOut, Sys};
 use crate::windows::{self, WindowTracker};
@@ -47,9 +48,8 @@ const FRESH: Duration = Duration::from_millis(100);
 /// The watcher looks again this soon while a window move is held back.
 const MOVE_RECHECK: Duration = Duration::from_millis(50);
 
-/// The sentence for each missing permission: what to turn on, and where.
-pub(crate) const NO_ACCESSIBILITY: &str =
-    "Accessibility is off for this app: turn it on in System Settings > Privacy & Security > Accessibility.";
+/// The sentence for a missing permission: what to turn on, and where. The one
+/// for Accessibility is [`no_accessibility`].
 pub(crate) const NO_SCREEN_RECORDING: &str =
     "Screen Recording is off for this app: turn it on in System Settings > Privacy & Security > Screen Recording.";
 pub(crate) const NO_INPUT_MONITORING: &str =
@@ -324,7 +324,7 @@ impl Engine {
                 capabilities.push("events".to_string());
             }
         } else {
-            missing.push(NO_ACCESSIBILITY.to_string());
+            missing.push(no_accessibility().to_string());
         }
         if allowed.screen_recording {
             capabilities.push("look".to_string());
@@ -508,7 +508,7 @@ impl Engine {
     /// timeline.
     pub fn refresh(&self, info: &WindowInfo) -> Result<ReadSummary> {
         if !info.accessible {
-            return Err(Error::new(ErrorCode::NoAccess, NO_ACCESSIBILITY));
+            return Err(Error::new(ErrorCode::NoAccess, no_accessibility()));
         }
         let gate = self.read_lock(info.id);
         let _reading = lock(&gate);
