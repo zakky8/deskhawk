@@ -640,14 +640,31 @@ fn full_tree_wanted(value: Option<&str>) -> (bool, Option<String>) {
 fn mac_config() -> deskhawk_mac::MacConfig {
     let value = std::env::var_os(FULL_TREE_VAR);
     let value = value.as_ref().map(|value| value.to_string_lossy());
-    let (full_tree, warning) = full_tree_wanted(value.as_deref());
+    let (config, warning) = mac_config_for(value.as_deref());
     if let Some(warning) = warning {
         warn(&warning);
     }
-    deskhawk_mac::MacConfig {
+    config
+}
+
+/// The macOS engine's settings for this value of the variable, and what to
+/// warn about.
+#[cfg(all(feature = "engine", target_os = "macos"))]
+fn mac_config_for(value: Option<&str>) -> (deskhawk_mac::MacConfig, Option<String>) {
+    let (full_tree, warning) = full_tree_wanted(value);
+    let config = deskhawk_mac::MacConfig {
         full_tree,
         ..deskhawk_mac::MacConfig::default()
-    }
+    };
+    (config, warning)
+}
+
+#[cfg(all(test, feature = "engine", target_os = "macos"))]
+#[test]
+fn the_word_on_reaches_the_macos_engine() {
+    assert!(mac_config_for(Some("on")).0.full_tree);
+    assert!(!mac_config_for(Some("off")).0.full_tree);
+    assert!(!mac_config_for(None).0.full_tree);
 }
 
 /// The engine of the system this was built for.

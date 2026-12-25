@@ -58,6 +58,9 @@ impl Desktop for Opens {
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
         self.inner.find(query, max)
     }
+    fn search(&self, query: &Query, max: usize) -> Result<deskhawk_core::Found> {
+        self.inner.search(query, max)
+    }
     fn act(&self, steps: &[Step], _: bool) -> Vec<StepResult> {
         let failed = |step| not_run(0, step, self.error, "the engine's own words".into());
         steps.iter().map(failed).collect()

@@ -1,51 +1,67 @@
 //! `find`: search the elements of one window or of every window.
 
-use deskhawk_core::{Element, Error, ErrorCode, FindHit, Query, Result, WindowInfo, WindowSel};
+use deskhawk_core::{
+    Element, Error, ErrorCode, FindHit, Found, Query, Result, Unread, WindowInfo, WindowSel,
+};
 pub(crate) use deskhawk_scene::rank::match_rank;
 use deskhawk_scene::rank::{sort_key, SortKey};
 
 use crate::engine::{lock, Engine};
 
 impl Engine {
-    pub fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+    pub fn search(&self, query: &Query, max: usize) -> Result<Found> {
         let windows = self.query_windows(query)?;
         let all = matches!(query.window, WindowSel::All);
-        // The app builds its full tree and does not answer.
-        let mut unknown = false;
-        if all {
-            // Read up to four windows at a time, each under its own
-            // deadline. A window that does not answer is skipped.
-            // Every app is asked for its full tree before one is waited for,
-            // so all of them build theirs in the same time.
-            for chunk in windows.chunks(4) {
+        // Up to four windows at a time, each under its own deadline. One that
+        // cannot be read is named in the answer.
+        // Every app is asked for its full tree before one is waited for,
+        // so all of them build theirs in the same time.
+        let show = |info: &WindowInfo| {
+            if all && info.minimized {
+                return Err(Error::unsupported(
+                    "it is minimized; name the window to search it",
+                ));
+            }
+            self.ensure_shown(info).map(|_| ())
+        };
+        let show = &show;
+        let mut reads: Vec<Result<()>> = windows
+            .chunks(4)
+            .flat_map(|chunk| {
                 std::thread::scope(|scope| {
-                    for info in chunk {
-                        scope.spawn(move || {
-                            let _ = self.ensure_shown(info);
-                        });
-                    }
-                });
-            }
-            let building = |info: &&WindowInfo| self.waker.building(info.pid).is_some();
-            let slow: Vec<&WindowInfo> = windows.iter().filter(building).collect();
-            for info in slow {
-                // Another window of an app that is ready by now.
-                if matches!(self.await_full_tree(info, None), Ok(None)) {
-                    let _ = self.refresh(info);
+                    let read = |info| scope.spawn(move || show(info));
+                    let reads: Vec<_> = chunk.iter().map(read).collect();
+                    let ended = || Err(Error::os("the read ended early"));
+                    let join = |read: std::thread::ScopedJoinHandle<'_, Result<()>>| {
+                        read.join().unwrap_or_else(|_| ended())
+                    };
+                    reads.into_iter().map(join).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        // One named window: a failure to read it is the caller's answer.
+        if let (false, Some(Err(e))) = (all, reads.first()) {
+            return Err(e.clone());
+        }
+        // Their app builds its full tree and does not answer.
+        let mut unknown: Vec<bool> = Vec::with_capacity(windows.len());
+        // Known before one is waited for: another window of an app that is
+        // ready by then has to be read again too.
+        let builds = |info: &WindowInfo| {
+            self.waker.pending(info.pid) || self.waker.building(info.pid).is_some()
+        };
+        let builds: Vec<bool> = windows.iter().map(builds).collect();
+        for ((info, read), builds) in windows.iter().zip(&mut reads).zip(builds) {
+            let awaited = match read {
+                Ok(()) => self.whole(info, builds),
+                Err(_) => Ok(true),
+            };
+            unknown.push(matches!(awaited, Ok(false)));
+            if let Err(e) = awaited {
+                if !all {
+                    return Err(e);
                 }
-            }
-        } else if let Some(info) = windows.first() {
-            // One named window: a failure to read it is the caller's answer.
-            self.ensure_shown(info)?;
-            let building = self.waker.building(info.pid).is_some();
-            let read = self.await_full_tree(info, None)?.is_some();
-            if building && !read && self.stopped().is_none() {
-                // It can answer by now, or have answered another reader.
-                match self.refresh(info) {
-                    Ok(_) => {}
-                    Err(e) if e.code == ErrorCode::Timeout => unknown = true,
-                    Err(e) => return Err(e),
-                }
+                *read = Err(e);
             }
         }
 
@@ -53,12 +69,27 @@ impl Engine {
         let role = query.role.as_deref().map(str::to_lowercase);
         // (sort key, index of the window, element)
         let mut hits: Vec<(SortKey, usize, Element)> = Vec::new();
+        let mut unread: Vec<Unread> = Vec::new();
         {
             let scene = lock(&self.scene);
-            for (order, info) in windows.iter().enumerate() {
+            for (order, (info, read)) in windows.iter().zip(&reads).enumerate() {
+                if let Err(e) = read {
+                    if !e.says_gone() {
+                        unread.push(Unread::new(info, e.clone()));
+                    }
+                    continue;
+                }
                 let Some(model) = scene.models.get(&info.id) else {
                     continue;
                 };
+                if unknown[order] {
+                    unread.push(Unread::new(info, building()));
+                } else if model.late {
+                    let why = "the app did not answer for all of it in time";
+                    unread.push(Unread::new(info, Error::timeout(why)));
+                } else if model.truncated {
+                    unread.push(Unread::new(info, Error::cut_read()));
+                }
                 for (position, e) in model.elements.iter().enumerate() {
                     if let Some(rank) = match_rank(e, &needle, role.as_deref()) {
                         hits.push((sort_key(rank, e, order, position), order, e.clone()));
@@ -66,19 +97,39 @@ impl Engine {
                 }
             }
         }
-        if unknown && hits.is_empty() {
-            return Err(Error::timeout(
-                "the app is building its full list of controls and did not answer, so it is not known whether this is there",
-            ));
+        if !all && unknown.contains(&true) && hits.is_empty() {
+            return Err(building());
         }
         hits.sort_by_key(|hit| hit.0);
         hits.truncate(max);
-        Ok(hits
+        let hits = hits
             .into_iter()
             .map(|(_, order, element)| FindHit {
                 window: windows[order].clone(),
                 element,
             })
-            .collect::<Vec<FindHit>>())
+            .collect();
+        Ok(Found { hits, unread })
     }
+
+    /// Wait for the full tree of this window's app if it was building one.
+    /// False when it did not answer, so that nobody knows what is in it.
+    fn whole(&self, info: &WindowInfo, builds: bool) -> Result<bool> {
+        let read = self.await_full_tree(info, None)?.is_some();
+        if !builds || read || self.stopped().is_some() {
+            return Ok(true);
+        }
+        // It can answer by now, or have answered another reader.
+        match self.refresh(info) {
+            Ok(_) => Ok(!self.waker.pending(info.pid)),
+            Err(e) if e.code == ErrorCode::Timeout => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn building() -> Error {
+    Error::timeout(
+        "the app is building its full list of controls and did not answer, so it is not known whether this is there",
+    )
 }

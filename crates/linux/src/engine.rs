@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status, WaitResult,
-    WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    look_through, Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status,
+    WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
 use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
@@ -837,43 +837,43 @@ impl Engine {
     /// and the foreground window here: a wait re-reads them every time it
     /// checks, and reading every window on the desktop that often would
     /// cost more than it finds.
-    fn probe_windows(&self, sel: &WindowSel) -> Vec<WindowInfo> {
+    fn probe_windows(&self, sel: &WindowSel) -> Result<Vec<WindowInfo>> {
         match sel {
             WindowSel::All => {
+                let list = self.windows(EXISTS_FRESH)?;
                 let mut ids = lock(&self.scene).tracked.clone();
-                let front = self.foreground();
+                let front = winlog::foreground(&list);
                 if front != 0 && !ids.contains(&front) {
                     ids.push(front);
                 }
-                ids.into_iter()
-                    .filter_map(|id| self.window_info(id))
-                    .collect()
+                let listed = |id| list.iter().find(|w| w.id == id).cloned();
+                Ok(ids.into_iter().filter_map(listed).collect())
             }
-            one => self.resolve(one).map(|info| vec![info]).unwrap_or_default(),
+            one => match self.resolve(one) {
+                Ok(info) => Ok(vec![info]),
+                Err(e) if e.says_gone() => Ok(Vec::new()),
+                Err(e) => Err(e),
+            },
         }
     }
 
     /// Does any element of the probed windows satisfy `test`? Windows are
-    /// read again first; one that cannot be read counts as having none.
-    fn any_element(&self, sel: &WindowSel, test: &dyn Fn(&Element) -> bool) -> bool {
+    /// read again first. `None` when none does and one could not be read.
+    fn any_element(&self, sel: &WindowSel, test: &dyn Fn(&Element) -> bool) -> Option<bool> {
         let single = !matches!(sel, WindowSel::All);
-        for info in self.probe_windows(sel) {
-            if self.ensure_polled(&info).is_err() {
-                continue;
-            }
+        look_through(self.probe_windows(sel).ok()?, |info| {
+            self.ensure_polled(&info)?;
             if single {
                 self.track(info.id);
             }
             let scene = lock(&self.scene);
-            if scene
-                .models
-                .get(&info.id)
-                .is_some_and(|m| m.elements.iter().any(test))
-            {
-                return true;
+            let model = scene.models.get(&info.id);
+            let found = model.is_some_and(|m| m.elements.iter().any(test));
+            if !found && model.is_some_and(|m| m.truncated) {
+                return Err(Error::cut_read());
             }
-        }
-        false
+            Ok(found)
+        })
     }
 
     fn condition_met(&self, since: u64, until: &WaitUntil) -> bool {
@@ -886,25 +886,25 @@ impl Engine {
                 let found = self.any_element(&query.window, &|e| {
                     crate::find::match_rank(e, &needle, role.as_deref()).is_some()
                 });
-                found == *present
+                found == Some(*present)
             }
             WaitUntil::Text { contains, window } => {
                 let needle = contains.to_lowercase();
-                self.any_element(window, &|e| {
+                let found = self.any_element(window, &|e| {
                     e.name.to_lowercase().contains(&needle)
                         || e.value
                             .as_deref()
                             .is_some_and(|v| v.to_lowercase().contains(&needle))
-                })
+                });
+                found == Some(true)
             }
             WaitUntil::Window {
                 title_contains,
                 present,
             } => {
-                let found = self
-                    .windows(LIST_FRESH)
-                    .is_ok_and(|list| winlog::any_title_contains(&list, title_contains));
-                found == *present
+                // With no list nobody knows which windows there are.
+                self.windows(LIST_FRESH)
+                    .is_ok_and(|list| winlog::any_title_contains(&list, title_contains) == *present)
             }
         }
     }
@@ -955,11 +955,7 @@ impl Engine {
     /// Used by `find`: the query's windows, each read under its own deadline.
     pub fn query_windows(&self, query: &Query) -> Result<Vec<WindowInfo>> {
         match &query.window {
-            WindowSel::All => Ok(self
-                .windows(LIST_FRESH)?
-                .into_iter()
-                .filter(|w| w.accessible)
-                .collect()),
+            WindowSel::All => self.windows(LIST_FRESH),
             one => Ok(vec![self.resolve(one)?]),
         }
     }

@@ -762,3 +762,115 @@ fn a_step_alone_does_not_switch_the_app_on() {
     assert_ne!(done.effect, Effect::Refused, "{}", done.detail);
     assert!(sys.lock().switches.asked.is_empty());
 }
+
+/// An app that nobody switched on and that answers no read.
+fn silent_app() -> Switch {
+    Switch {
+        since: Some(Instant::now()),
+        busy: usize::MAX,
+        takes: Duration::MAX,
+        ..Switch::default()
+    }
+}
+
+fn search_all(desk: &MacDesktop, text: &str) -> deskhawk_core::Found {
+    let query = Query {
+        window: WindowSel::All,
+        text: text.into(),
+        role: None,
+    };
+    desk.search(&query, 10).unwrap()
+}
+
+#[test]
+fn nothing_is_called_gone_or_searched_while_its_app_does_not_answer() {
+    for full_tree in [false, true] {
+        let cfg = MacConfig {
+            full_tree,
+            ..config()
+        };
+        let (sys, desk) = desktop(cfg, vec![(NOTES, silent_app())]);
+        add_mail(&sys, 2);
+        let gone = |window: &WindowSel| WaitUntil::Element {
+            query: Query {
+                window: window.clone(),
+                text: "no such control".into(),
+                role: None,
+            },
+            present: false,
+        };
+        let windows = [WindowSel::Id(1), WindowSel::All];
+        let step = |window| Step::WaitFor {
+            until: gone(window),
+            timeout_ms: 120,
+        };
+        for window in &windows {
+            assert!(!desk.wait(0, &gone(window), 120).unwrap().met, "{window:?}");
+            let result = desk.act(&[step(window)], true).remove(0);
+            assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
+        }
+        // The other app answers.
+        assert!(desk.wait(0, &gone(&WindowSel::Id(2)), 120).unwrap().met);
+        let found = search_all(&desk, "no such control");
+        assert!(found.hits.is_empty());
+        let unread: Vec<_> = found
+            .unread
+            .iter()
+            .map(|u| (u.window.id, u.why.code))
+            .collect();
+        assert_eq!(unread, [(1, ErrorCode::Timeout)]);
+
+        sys.lock().switches.apps[0].1.busy = 0;
+        for window in &windows {
+            assert!(
+                desk.wait(0, &gone(window), 2_000).unwrap().met,
+                "{window:?}"
+            );
+        }
+        assert!(search_all(&desk, "no such control").unread.is_empty());
+    }
+}
+
+#[test]
+fn a_window_that_was_not_read_whole_is_not_called_searched() {
+    let (sys, desk) = desktop(config(), vec![]);
+    sys.lock().desk.keeps_fields = true;
+    assert!(!desk.wait(0, &deep(false), 120).unwrap().met);
+    let found = search_all(&desk, "Deep");
+    assert_eq!(found.unread.len(), 1, "{found:?}");
+    assert_eq!(found.unread[0].why.code, ErrorCode::Timeout);
+}
+
+#[test]
+fn a_second_reader_waits_while_another_one_switches_the_app_on() {
+    let (sys, desk) = desktop(config(), vec![(NOTES, electron(1))]);
+    let (tell, told) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    sys.lock().switches.when_asked = Some(Box::new(move || {
+        tell.send(()).unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+    }));
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| names(&desk));
+        told.recv_timeout(Duration::from_secs(20)).unwrap();
+        // The first reader is still asking: what is there is not all there is.
+        assert!(!desk.wait(0, &deep(false), 150).unwrap().met);
+        let second = scope.spawn(|| search_all(&desk, "Deep"));
+        std::thread::sleep(Duration::from_millis(100));
+        go.send(()).unwrap();
+        assert_eq!(second.join().unwrap().hits.len(), 1);
+        first.join().unwrap();
+    });
+    assert_eq!(turned(&sys), [(NOTES, true)]);
+}
+
+#[test]
+fn a_panic_while_an_app_is_asked_leaves_no_later_reader_waiting() {
+    let (sys, desk) = desktop(config(), vec![(NOTES, electron(1))]);
+    sys.lock().switches.when_asked = Some(Box::new(|| panic!("while it is asked")));
+    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| names(&desk)));
+    assert!(asked.is_err());
+    let started = Instant::now();
+    names(&desk);
+    assert!(started.elapsed() < Duration::from_secs(3));
+}

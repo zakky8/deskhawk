@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 
 use deskhawk_core::place::Display;
 use deskhawk_core::{
-    shown_as_space, Change, ChangeKind, Effect, Element, ElementColors, ErrorCode, FindHit, Look,
-    Rect, RunState, SeeOptions, Snapshot, Status, StepResult, WindowInfo,
+    shown_as_space, Change, ChangeKind, Effect, Element, ElementColors, ErrorCode, FindHit, Found,
+    Look, Rect, RunState, SeeOptions, Snapshot, Status, StepResult, WindowInfo,
 };
 
 /// First line of every reply that carries text read from the screen.
@@ -559,6 +559,34 @@ pub fn group_hits(hits: &[FindHit]) -> Vec<(&WindowInfo, Vec<&Element>)> {
     groups
 }
 
+/// At most this many windows that a search could not look through are named.
+const UNREAD_MAX: usize = 10;
+
+pub fn found(out: &mut String, query: &str, role: Option<&str>, found: &Found) {
+    find_hits(out, query, role, &found.hits);
+    let unread = &found.unread;
+    if unread.is_empty() {
+        return;
+    }
+    let windows = if unread.len() == 1 {
+        "1 window was"
+    } else {
+        &format!("{} windows were", unread.len())
+    };
+    let _ = writeln!(
+        out,
+        "{windows} not searched, or not whole; what is in there is not known:"
+    );
+    for u in unread.iter().take(UNREAD_MAX) {
+        let why = plain(&u.why.message, 160);
+        let code = code_word(u.why.code);
+        let _ = writeln!(out, "  {}: {code}: {why}", window_line(&u.window, None));
+    }
+    if unread.len() > UNREAD_MAX {
+        let _ = writeln!(out, "  and {} more", unread.len() - UNREAD_MAX);
+    }
+}
+
 pub fn find_hits(out: &mut String, query: &str, role: Option<&str>, hits: &[FindHit]) {
     let what = match role {
         Some(r) => format!("{} role {}", quote(query), plain(r, 24)),
@@ -790,6 +818,7 @@ pub fn displays_text(displays: &[Display]) -> String {
 mod tests {
     use super::*;
     use deskhawk_core::{ColorShare, Scope};
+    use deskhawk_core::{Error, Unread};
 
     fn window() -> WindowInfo {
         WindowInfo {
@@ -1500,6 +1529,33 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         let mut none = String::new();
         find_hits(&mut none, "zzz", None, &[]);
         assert_eq!(none, "no matches for \"zzz\"\n");
+    }
+
+    #[test]
+    fn a_search_says_which_windows_it_could_not_look_through() {
+        let silent = Unread::new(&window(), Error::timeout("the app did not answer"));
+        let mut out = String::new();
+        let one = Found {
+            hits: vec![],
+            unread: vec![silent.clone()],
+        };
+        found(&mut out, "zzz", None, &one);
+        let want = "\
+no matches for \"zzz\"
+1 window was not searched, or not whole; what is in there is not known:
+  window 0x2a0f1c \"Save As\" notepad [640,300 960x600] focused: timeout: the app did not answer
+";
+        assert_eq!(out, want);
+
+        let mut out = String::new();
+        let many = Found {
+            hits: vec![],
+            unread: vec![silent; 12],
+        };
+        found(&mut out, "zzz", None, &many);
+        assert!(out.contains("12 windows were not searched"), "{out}");
+        assert!(out.ends_with("  and 2 more\n"), "{out}");
+        assert_eq!(out.matches("0x2a0f1c").count(), 10);
     }
 
     #[test]

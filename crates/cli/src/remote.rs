@@ -105,6 +105,10 @@ fn run(
             let max: usize = arg(params, "max")?;
             value(&desktop.find(&arg(params, "query")?, max.clamp(1, FIND_MAX_CAP as usize))?)
         }
+        "search" => {
+            let max: usize = arg(params, "max")?;
+            value(&desktop.search(&arg(params, "query")?, max.clamp(1, FIND_MAX_CAP as usize))?)
+        }
         "act" => {
             let steps: Vec<Step> = arg(params, "steps")?;
             if steps.len() > MAX_STEPS {
@@ -186,8 +190,8 @@ mod client_side {
 
     use deskhawk_core::place::Display;
     use deskhawk_core::{
-        Change, Desktop, ElementColors, Error, FindHit, LookTarget, MarkedLook, Query, Result,
-        RunState, SeeOptions, Snapshot, Status, Step, StepResult, WaitResult, WaitUntil,
+        Change, Desktop, ElementColors, Error, FindHit, Found, LookTarget, MarkedLook, Query,
+        Result, RunState, SeeOptions, Snapshot, Status, Step, StepResult, WaitResult, WaitUntil,
         WindowInfo, WindowSel,
     };
     use deskhawk_core::{Effect, ErrorCode, Look};
@@ -334,6 +338,19 @@ mod client_side {
             self.get(json!({ "op": "find", "query": query, "max": max }))
         }
 
+        fn search(&self, query: &Query, max: usize) -> Result<Found> {
+            match self.get(json!({ "op": "search", "query": query, "max": max })) {
+                // A host of 0.2.1 or older knows `find` only.
+                Err(e) if e.code == ErrorCode::Invalid && e.message.contains("unknown op") => {
+                    Ok(Found {
+                        hits: self.find(query, max)?,
+                        unread: Vec::new(),
+                    })
+                }
+                answer => answer,
+            }
+        }
+
         fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
             match self.get::<Vec<StepResult>>(
                 json!({ "op": "act", "steps": steps, "stop_on_error": stop_on_error }),
@@ -418,14 +435,34 @@ mod client_side {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::FakeDesktop;
+    use crate::fake::{FakeDesktop, NOTES_ID};
     use deskhawk_core::{
-        Effect, ErrorCode, LookTarget, SeeOptions, Snapshot, StepResult, WaitResult, WindowSel,
+        Effect, ErrorCode, Found, LookTarget, Query, SeeOptions, Snapshot, StepResult, WaitResult,
+        WindowSel,
     };
 
     fn ask(desktop: &FakeDesktop, params: Value) -> Value {
         let audit = Mutex::new(Audit::off());
         serve(desktop, &audit, &params, &|| false)
+    }
+
+    #[test]
+    fn a_search_names_the_window_that_did_not_answer() {
+        let desktop = FakeDesktop::new();
+        desktop.silence(NOTES_ID, true);
+        let query = Query {
+            text: "save".into(),
+            role: None,
+            window: WindowSel::All,
+        };
+        let v = ask(
+            &desktop,
+            json!({ "op": "search", "query": query, "max": 10 }),
+        );
+        let found: Found = serde_json::from_value(v["ok"].clone()).expect("what was found");
+        assert_eq!(found.unread.len(), 1);
+        assert_eq!(found.unread[0].window.id, NOTES_ID);
+        assert_eq!(found.unread[0].why.code, deskhawk_core::ErrorCode::Timeout);
     }
 
     #[test]
