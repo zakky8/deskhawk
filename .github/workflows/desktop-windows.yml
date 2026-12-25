@@ -12,11 +12,7 @@ on:
       - "crates/win/**"
       - "crates/capture/**"
       - "crates/input/**"
-      - "crates/cli/src/confirm.rs"
-      - "crates/cli/src/limit.rs"
-      - "crates/cli/src/pipe.rs"
-      - "crates/cli/src/question.rs"
-      - "crates/cli/src/question/**"
+      - "crates/cli/src/**"
       - "crates/core/src/risk*.rs"
       - "crates/fixture/**"
       - "crates/scene/src/keys.rs"
@@ -24,10 +20,13 @@ on:
       - ".github/workflows/desktop-windows.yml"
       - ".github/scripts/windows-desktop.ps1"
       - ".github/scripts/windows-tasks.ps1"
-  # Fewer files than for main: the app limit, its chords and the scripts.
+  # Fewer files than for main: the app limit, its chords, the stop and the
+  # scripts.
   pull_request:
     paths:
+      - "crates/cli/src/host.rs"
       - "crates/cli/src/limit.rs"
+      - "crates/cli/src/stop.rs"
       - "crates/scene/src/keys.rs"
       - "crates/scene/src/system_keys.rs"
       - ".github/workflows/desktop-windows.yml"
