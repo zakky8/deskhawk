@@ -187,6 +187,8 @@ Environment:
   DESKHAWK_PRESENCE      Default for serve --presence (otherwise on). Read once, when
                           a command starts the host.
   DESKHAWK_PACE          Default for serve --pace (otherwise fast). Read then too.
+  DESKHAWK_MAC_FULL_TREE On macOS: off, and no app is asked for its full tree of
+                          controls (otherwise on). Read then too.
   DESKHAWK_DEBUG         Set it to get method names and timings on stderr.
 ";
 
@@ -609,6 +611,42 @@ pub(crate) fn start_engine(fake: bool) -> Result<Arc<dyn Desktop>, String> {
     real_engine()
 }
 
+/// `on` or `off`: may the engine on macOS switch on the full accessibility
+/// tree of an app that it reads? Read once, when the host starts.
+pub(crate) const FULL_TREE_VAR: &str = "DESKHAWK_MAC_FULL_TREE";
+
+/// What the variable asks for, and a warning when that is neither word. Such
+/// a value counts as off: whoever set it most likely wanted less, not more.
+#[cfg(any(test, all(feature = "engine", target_os = "macos")))]
+fn full_tree_wanted(value: Option<&str>) -> (bool, Option<String>) {
+    let word = value.unwrap_or_default().trim();
+    if word.is_empty() || word.eq_ignore_ascii_case("on") {
+        return (true, None);
+    }
+    let warning = (!word.eq_ignore_ascii_case("off")).then(|| {
+        format!(
+            "{FULL_TREE_VAR} must be on or off, not {}; it counts as off",
+            format::plain(word, 40)
+        )
+    });
+    (false, warning)
+}
+
+/// How the engine starts on macOS.
+#[cfg(all(feature = "engine", target_os = "macos"))]
+fn mac_config() -> deskhawk_mac::MacConfig {
+    let value = std::env::var_os(FULL_TREE_VAR);
+    let value = value.as_ref().map(|value| value.to_string_lossy());
+    let (full_tree, warning) = full_tree_wanted(value.as_deref());
+    if let Some(warning) = warning {
+        warn(&warning);
+    }
+    deskhawk_mac::MacConfig {
+        full_tree,
+        ..deskhawk_mac::MacConfig::default()
+    }
+}
+
 /// The engine of the system this was built for.
 #[cfg(all(
     feature = "engine",
@@ -619,8 +657,8 @@ fn real_engine() -> Result<Arc<dyn Desktop>, String> {
     let started = deskhawk_win::WinDesktop::start(deskhawk_win::WinConfig::default())
         .map(|engine| -> Arc<dyn Desktop> { engine });
     #[cfg(target_os = "macos")]
-    let started = deskhawk_mac::MacDesktop::start(deskhawk_mac::MacConfig::default())
-        .map(|engine| -> Arc<dyn Desktop> { engine });
+    let started =
+        deskhawk_mac::MacDesktop::start(mac_config()).map(|engine| -> Arc<dyn Desktop> { engine });
     #[cfg(target_os = "linux")]
     let started = deskhawk_linux::start(deskhawk_linux::LinuxConfig::default());
     started.map_err(|e| {
@@ -914,6 +952,20 @@ mod tests {
 
     fn words(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_full_tree_is_on_unless_the_variable_says_otherwise() {
+        for on in [None, Some(""), Some(" "), Some("on"), Some(" ON ")] {
+            assert_eq!(full_tree_wanted(on), (true, None), "{on:?}");
+        }
+        assert_eq!(full_tree_wanted(Some("off")), (false, None));
+        assert_eq!(full_tree_wanted(Some(" Off ")), (false, None));
+        for unknown in ["0", "false", "no", "yes"] {
+            let (on, warning) = full_tree_wanted(Some(unknown));
+            assert!(!on, "{unknown}");
+            assert!(warning.unwrap().contains(unknown), "{unknown}");
+        }
     }
 
     fn parsed(args: &[&str]) -> Result<(Parsed, Common), String> {

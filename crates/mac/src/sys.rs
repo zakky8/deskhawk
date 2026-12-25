@@ -203,6 +203,23 @@ pub(crate) trait Sys: Send + Sync {
     /// Read the whole accessibility tree of a window.
     fn read_window(&self, info: &WindowInfo, deadline: Duration) -> Result<ReadOut>;
 
+    /// The app that runs under this process id now, for
+    /// [`same_app`](Sys::same_app). `None` when the system knows no such app.
+    fn running_app(&self, pid: u32) -> Option<Handle>;
+
+    /// Are these two the same running app? An app that was started again is
+    /// another one, also under the same process id.
+    fn same_app(&self, one: &Handle, other: &Handle) -> bool;
+
+    /// Is the switch for the app's full accessibility tree on? `None` when it
+    /// has no such switch or does not let it be set, an error when it did not
+    /// answer in time.
+    fn full_tree(&self, pid: u32) -> Result<Option<bool>>;
+
+    /// Turn that switch. `Ok(true)` means the app had not answered when the
+    /// call gave up, and may still do it.
+    fn set_full_tree(&self, pid: u32, on: bool) -> Result<bool>;
+
     /// Run an accessibility action. `Ok(true)` means the app had not
     /// answered when the call gave up (a menu or a dialog may be open).
     /// `Refused` means the element does not offer the action.

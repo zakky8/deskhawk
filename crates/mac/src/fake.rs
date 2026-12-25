@@ -20,6 +20,7 @@ use crate::open::OpenTarget;
 use crate::plan::{self, chord_plan, InputEvent};
 use crate::sys::{EventSink, Handle, Keys, PatternOp, Permissions, ReadOut, Shot, Sys};
 use crate::sys::{MenuNode, MenuOp, Put};
+use crate::wake_tests::Switches;
 
 pub(crate) struct FakeState {
     pub perms: Permissions,
@@ -102,6 +103,8 @@ pub(crate) struct FakeState {
     pub at_lend: Option<AtLend>,
     pub programs: Vec<Program>,
     pub desk: desk::Desk,
+    /// How the apps take the switch for their full tree.
+    pub switches: Switches,
 }
 
 pub(crate) type AtLend = Box<dyn FnOnce(&FakeSys) + Send>;
@@ -246,6 +249,7 @@ impl FakeSys {
                 at_lend: None,
                 programs: Vec::new(),
                 desk: desk::Desk::default(),
+                switches: Switches::default(),
             }),
             clipboard: Pretend::with(plain("what the person copied")),
         })
@@ -368,6 +372,7 @@ impl Sys for FakeSys {
         let window = self.element_of(info);
         let mut s = self.lock();
         s.reads += 1;
+        s.trees_grow(info.pid)?;
         if let (Some(event), Some(guard)) = (s.person_at_read.take(), &s.guard) {
             guard.on_event(&event);
         }
@@ -398,6 +403,22 @@ impl Sys for FakeSys {
             late,
             ms: 1.0,
         })
+    }
+
+    fn running_app(&self, pid: u32) -> Option<Handle> {
+        self.app_now(pid)
+    }
+
+    fn same_app(&self, one: &Handle, other: &Handle) -> bool {
+        FakeSys::is_same_app(one, other)
+    }
+
+    fn full_tree(&self, pid: u32) -> Result<Option<bool>> {
+        self.switch_stands(pid)
+    }
+
+    fn set_full_tree(&self, pid: u32, on: bool) -> Result<bool> {
+        self.turn_switch(pid, on)
     }
 
     fn pattern(&self, handle: &Handle, op: &PatternOp) -> Result<bool> {
