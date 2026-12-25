@@ -1,6 +1,6 @@
 //! `find`: search the elements of one window or of every window.
 
-use deskhawk_core::{Element, FindHit, Query, Result, WindowInfo, WindowSel};
+use deskhawk_core::{Element, Error, ErrorCode, FindHit, Query, Result, WindowInfo, WindowSel};
 pub(crate) use deskhawk_scene::rank::match_rank;
 use deskhawk_scene::rank::{sort_key, SortKey};
 
@@ -10,6 +10,8 @@ impl Engine {
     pub fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
         let windows = self.query_windows(query)?;
         let all = matches!(query.window, WindowSel::All);
+        // The app builds its full tree and does not answer.
+        let mut unknown = false;
         if all {
             // Read up to four windows at a time, each under its own
             // deadline. A window that does not answer is skipped.
@@ -35,7 +37,16 @@ impl Engine {
         } else if let Some(info) = windows.first() {
             // One named window: a failure to read it is the caller's answer.
             self.ensure_shown(info)?;
-            self.await_full_tree(info, None)?;
+            let building = self.waker.building(info.pid).is_some();
+            let read = self.await_full_tree(info, None)?.is_some();
+            if building && !read && self.stopped().is_none() {
+                // It can answer by now, or have answered another reader.
+                match self.refresh(info) {
+                    Ok(_) => {}
+                    Err(e) if e.code == ErrorCode::Timeout => unknown = true,
+                    Err(e) => return Err(e),
+                }
+            }
         }
 
         let needle = query.text.to_lowercase();
@@ -54,6 +65,11 @@ impl Engine {
                     }
                 }
             }
+        }
+        if unknown && hits.is_empty() {
+            return Err(Error::timeout(
+                "the app is building its full list of controls and did not answer, so it is not known whether this is there",
+            ));
         }
         hits.sort_by_key(|hit| hit.0);
         hits.truncate(max);

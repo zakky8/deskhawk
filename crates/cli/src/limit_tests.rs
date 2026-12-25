@@ -3390,6 +3390,8 @@ mod programs;
 struct WhileListed {
     inner: FakeDesktop,
     happens: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// No app answers a search in time.
+    silent: std::sync::atomic::AtomicBool,
 }
 
 impl Desktop for WhileListed {
@@ -3407,6 +3409,9 @@ impl Desktop for WhileListed {
         self.inner.see(window, opts)
     }
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        if self.silent.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::timeout("the app did not answer"));
+        }
         self.inner.find(query, max)
     }
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
@@ -3434,12 +3439,55 @@ fn a_limit_that_changes_while_the_windows_are_listed_counts_for_that_window() {
     let engine = Arc::new(WhileListed {
         inner: FakeDesktop::new(),
         happens: Mutex::default(),
+        silent: Default::default(),
     });
     let lim = Limited::new(engine.clone(), store.clone(), false);
     assert!(Bounds::window(&lim, EDITOR_ID).is_ok());
     let narrows = move || drop(store.save(Some(&set(&["fakenotes"]))).unwrap());
     *engine.happens.lock().unwrap() = Some(Box::new(narrows));
     out_of_scope(Bounds::window(&lim, EDITOR_ID));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Nobody knows then whether the control is there.
+#[test]
+fn a_control_is_not_called_gone_while_its_app_does_not_answer() {
+    let (_, _, dir) = limited("silent", Some(&["fakeedit"]));
+    let store = Arc::new(LimitStore::new(Some(dir.clone()), None));
+    let engine = Arc::new(WhileListed {
+        inner: FakeDesktop::new(),
+        happens: Mutex::default(),
+        silent: true.into(),
+    });
+    let lim = Limited::new(engine.clone(), store, false);
+    let gone = |window: &WindowSel| WaitUntil::Element {
+        query: Query {
+            window: window.clone(),
+            text: "no such control".into(),
+            role: None,
+        },
+        present: false,
+    };
+    let windows = [WindowSel::Focused, WindowSel::Id(EDITOR_ID), WindowSel::All];
+    let wait_for = |window: &WindowSel| {
+        let step = Step::WaitFor {
+            until: gone(window),
+            timeout_ms: 120,
+        };
+        lim.act(&[step], true).remove(0)
+    };
+    for window in &windows {
+        assert!(!lim.wait(0, &gone(window), 120).unwrap().met, "{window:?}");
+        let result = wait_for(window);
+        assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
+    }
+    engine
+        .silent
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    for window in &windows {
+        assert!(lim.wait(0, &gone(window), 120).unwrap().met, "{window:?}");
+        assert_eq!(wait_for(window).error, None);
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
