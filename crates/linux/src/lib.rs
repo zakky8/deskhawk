@@ -74,8 +74,8 @@ use std::time::Duration;
 
 use deskhawk_core::place::Display;
 use deskhawk_core::{
-    Bounds, Change, Desktop, FindHit, Look, LookTarget, Program, Query, SeeOptions, Snapshot,
-    Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    Bounds, Change, Desktop, FindHit, Found, Look, LookTarget, Program, Query, SeeOptions,
+    Snapshot, Status, Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 
 pub use deskhawk_core::{Error, ErrorCode, Result};
@@ -211,7 +211,11 @@ impl Desktop for LinuxDesktop {
     }
 
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
-        self.engine.find(query, max)
+        self.search(query, max).map(|found| found.hits)
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        self.engine.search(query, max)
     }
 
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {

@@ -703,8 +703,8 @@ fn execute(
             let blocked = (after.state != RunState::Ready).then_some((after.state, after.reason));
             (renderer.step_results(&results), ok, blocked)
         }
-        ToolCall::Find { query } => match desktop.find(&query, FIND_MAX) {
-            Ok(hits) => (renderer.hits(&hits), true, None),
+        ToolCall::Find { query } => match desktop.search(&query, FIND_MAX) {
+            Ok(found) => (renderer.found(&found), true, None),
             Err(e) => (renderer.error(&e), false, None),
         },
         ToolCall::See { window: None, .. } => match desktop.windows() {

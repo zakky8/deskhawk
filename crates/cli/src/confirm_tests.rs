@@ -1654,6 +1654,9 @@ impl Desktop for Odd {
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
         self.inner.find(query, max)
     }
+    fn search(&self, query: &Query, max: usize) -> Result<deskhawk_core::Found> {
+        self.inner.search(query, max)
+    }
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
         self.inner.act(steps, stop_on_error)
     }

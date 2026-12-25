@@ -1333,15 +1333,16 @@ impl Session {
         let since = since_arg(a, r#"{"query":"Save","since":412}"#)?;
 
         let query = Query { text, role, window };
-        let hits = match self.desktop.find(&query, max) {
-            Ok(hits) => hits,
+        let found = match self.desktop.search(&query, max) {
+            Ok(found) => found,
             Err(e) => return Ok(self.failed(since, &e)),
         };
         let shown = self.show_changes(since);
         let mut prev = self.last_call_ms;
         let (mut out, mut data) = self.open(&shown, &mut prev);
-        format::find_hits(&mut out, &query.text, query.role.as_deref(), &hits);
-        let groups: Vec<Value> = format::group_hits(&hits)
+        format::found(&mut out, &query.text, query.role.as_deref(), &found);
+        let hits = &found.hits;
+        let groups: Vec<Value> = format::group_hits(hits)
             .into_iter()
             .map(|(window, elements)| {
                 json!({
@@ -1356,6 +1357,16 @@ impl Session {
         }
         data.insert("count".into(), json!(hits.len()));
         data.insert("groups".into(), Value::Array(groups));
+        if !found.unread.is_empty() {
+            let unread = found.unread.iter().map(|u| {
+                json!({
+                    "window": window_json(&u.window),
+                    "error": format::code_word(u.why.code),
+                    "message": cut(&u.why.message),
+                })
+            });
+            data.insert("unread".into(), Value::Array(unread.collect()));
+        }
         Ok(ToolReply::new(out, data, false))
     }
 
@@ -2614,6 +2625,46 @@ hint: that control is gone; call see or find again for fresh refs"
             last_line(json!({"window": "Zebra"})),
             "condition not met after N ms"
         );
+    }
+
+    #[test]
+    fn find_and_wait_do_not_call_absent_what_a_silent_app_may_have() {
+        use crate::fake::NOTES_ID;
+        let desktop = Arc::new(FakeDesktop::new());
+        let mut s = Session::new(desktop.clone(), Audit::off(), Instant::now());
+        desktop.silence(NOTES_ID, true);
+        let id = format::hex_id(NOTES_ID);
+        let r = call(&mut s, "find", json!({"query": "zzz"}));
+        assert!(!r.is_error);
+        assert!(r.text().contains("no matches for \"zzz\""), "{}", r.text());
+        assert!(
+            r.text().contains("1 window was not searched"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["count"], 0);
+        assert_eq!(r.structured["unread"][0]["window"]["id"], id);
+        assert_eq!(r.structured["unread"][0]["error"], "timeout");
+        let one = call(&mut s, "find", json!({"query": "zzz", "window": id}));
+        assert!(one.is_error, "{}", one.text());
+
+        for window in [id.as_str(), "*"] {
+            let gone = json!({"element": "zzz", "present": false, "window": window});
+            let wait = json!({"until": gone, "timeout_ms": 20});
+            let act = json!({"steps": [{"wait_for": gone, "timeout_ms": 20}]});
+            let r = call(&mut s, "wait", wait.clone());
+            assert_eq!(r.structured["met"], false, "{}", r.text());
+            let r = call(&mut s, "act", act);
+            assert!(r.text().contains("timeout"), "{}", r.text());
+
+            desktop.silence(NOTES_ID, false);
+            let r = call(&mut s, "wait", wait);
+            assert_eq!(r.structured["met"], true, "{}", r.text());
+            desktop.silence(NOTES_ID, true);
+        }
+        desktop.silence(NOTES_ID, false);
+        let r = call(&mut s, "find", json!({"query": "zzz"}));
+        assert!(r.structured.get("unread").is_none(), "{}", r.text());
     }
 
     #[test]

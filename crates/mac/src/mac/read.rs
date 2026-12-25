@@ -236,6 +236,7 @@ pub(crate) fn read_window(
 
     while let Some((el, depth)) = stack.pop() {
         if nodes.len() >= MAX_ELEMENTS || Instant::now() >= until {
+            late |= nodes.len() < MAX_ELEMENTS;
             truncated = true;
             break;
         }

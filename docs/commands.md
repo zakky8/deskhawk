@@ -97,6 +97,8 @@ deskhawk find TEXT [--role ROLE] [--window SEL] [--max N]
 
 Searches controls by text in every window, or in one window with `--window`. The close button of a window's own title bar comes after the other matches in that window.
 
+After 0.2.1 (not released yet) the reply also names each window that could not be searched, or not whole, with the reason: its app did not answer, it belongs to a more privileged process, it holds more than one read takes, it is minimized (macOS, unless you name it), or it has no controls and its picture is not being read (Windows, unless you name it). Whether the text is in there is not known. At most ten are named and the rest are counted; with `--json` all of them are in `unread`. Up to 0.2.1 such a window was passed over without a word. Under an app limit only windows inside it are named.
+
 ### `deskhawk look`
 
 ```
@@ -263,7 +265,7 @@ The exit code is 0 when the condition was met. After 0.2.1 (not released yet) it
 | `text <text> [--window SEL]` | The text is on screen |
 | `window <title> [--gone]` | A matching window is open, or with `--gone` closed |
 
-`element` and `text` look at the focused window unless `--window` names one. On Windows they then also look at the windows that own it and are in the window list, such as the main window behind a dialog or a bubble. `--gone` means gone from every window looked at, and a window that cannot be read counts as not having it. `--window "*"` looks at every window the engine is following and the focused one; `find` searches every window.
+`element` and `text` look at the focused window unless `--window` names one. On Windows they then also look at the windows that own it and are in the window list, such as the main window behind a dialog or a bubble. `--gone` means gone from every window looked at. After 0.2.1 (not released yet) it is not met while one of them cannot be read, or not whole, because nobody knows then whether the control is there; a window that has closed counts as not having it. Up to 0.2.1 a window that could not be read counted as not having it, so the wait could be met while the app only did not answer. When a window has no controls and is looked at through `*`, its picture counts only if it is being read already. `--window "*"` looks at every window the engine is following and the focused one; `find` searches every window.
 
 ## The change list
 

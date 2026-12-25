@@ -2914,6 +2914,9 @@ impl Desktop for NoWindowCapture {
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
         self.0.find(query, max)
     }
+    fn search(&self, query: &Query, max: usize) -> Result<deskhawk_core::Found> {
+        self.0.search(query, max)
+    }
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
         self.0.act(steps, stop_on_error)
     }
