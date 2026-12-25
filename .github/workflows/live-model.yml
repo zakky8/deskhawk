@@ -14,15 +14,38 @@ name: Live model run
 # What runs, one job after the other:
 # 1. "Build" builds DeskHawk from the newest commit of the pull request.
 # 2. "Rehearsal without a model" is the whole run with a script in place of the
-#    model. It costs nothing and proves the guard, the checkers, the films and
-#    the record.
-# 3. "The model" runs only after a good rehearsal, and only while the repository
-#    variable LIVE_MODEL_RUN is "on". Without that variable a label starts jobs 1
-#    and 2 only. Take the variable away after a run.
+#    model. It costs nothing and tests the guard, the checkers, the films and the
+#    record. The guard also presses key chords that belong to Windows, such as
+#    Windows key + E. One that gets past the app limit is written down as a known
+#    gap, and the rehearsal goes on.
+# 3. "Locks" checks whether a model may be asked, see below.
+# 4. "The model" has a guard of its own, which fails while there is a known gap.
+# 5. "What to keep" puts the record, the log and one film of a run with a model
+#    into one artifact, on a new machine. It publishes nothing: artifacts end after
+#    90 days and need a login, so attach these files to a release by hand.
+#
+# The locks. A model is asked only when all of this is true:
+# - The repository variable LIVE_MODEL_RUN holds the full id of the newest commit of
+#   this pull request. Any other commit gets jobs 1 and 2 only.
+# - This file, live_run.py and live_record.ps1 are the same in that commit and on
+#   main. So a pull request that changes them can only rehearse.
+# - The environment "live-model-run" exists and has a required reviewer. That person
+#   has to approve the job "The model" in every run. When a workflow names an
+#   environment that does not exist, GitHub makes one without any rule, and that is
+#   why this is looked at first.
+# What the locks do not do: a labelled pull request runs its own copy of this file. A
+# branch that takes the locks out has taken them out, and the job "Locks" too is only
+# as good as the branch that brings it. They stop mistakes and a commit that nobody
+# looked at, and not a branch that was made to get around them. Outside the reach of a
+# branch are only the rule in the Claude Console, which wants the owner as the one who
+# started the run, and the spend limit there. And whoever holds the owner's sign-in to
+# GitHub, a program included, can put the label on, set the variable and approve.
 #
 # Money: at most 1 US dollar a try and 6 a run, at list prices. The script stops
 # before a request that could pass one of them. It cannot see earlier runs, so the
-# limit for a month is the one that is set in the Claude Console.
+# limit for a month is the one that is set in the Claude Console. A run that is cut
+# off can have one request under way; the record then says what it can have cost. When
+# the whole machine is lost, nothing is uploaded, and only the Console has the cost.
 #
 # Signing in is the first way of review.yml, workload identity federation, with
 # the same secrets and the same rule in the Claude Console. What that file says
@@ -31,7 +54,9 @@ name: Live model run
 #
 # What keeps the model in: it has no shell and no file tool; the app limit holds
 # Notepad and Calculator only, and is set and tested before the model is asked;
-# the repository token can only read; the access token is only in the memory of the
+# the script does not pass on key chords that belong to Windows; a terminal, a
+# browser or a file manager that is new after a try ends the run (the menus of
+# Notepad can open a browser, and that is seen only then); the repository token can only read; the access token is only in the memory of the
 # script. What does not: the account of a hosted machine is an administrator, the
 # "Save As" window of Notepad can show and overwrite files, and another program of
 # this account could read the memory of the script or ask GitHub for an identity
@@ -116,12 +141,50 @@ jobs:
             out/*.md
             out/*.avi
 
+  locks:
+    name: Locks
+    needs: rehearsal
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.LIVE_MODEL_RUN == github.event.pull_request.head.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To read the rules of the environment.
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: The files are those of main, and a person has to approve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin refs/heads/main
+          for file in .github/workflows/live-model.yml .github/scripts/live_run.py .github/scripts/live_record.ps1; do
+            here=$(git rev-parse --verify --quiet "HEAD:$file") || { echo "::error::$file is not in this commit"; exit 1; }
+            main=$(git rev-parse --verify --quiet "FETCH_HEAD:$file") || { echo "::error::$file is not on main"; exit 1; }
+            if [ "$here" != "$main" ]; then echo "::error::$file is not the one on main"; exit 1; fi
+          done
+          reviewers=$(gh api "repos/$REPOSITORY/environments/live-model-run" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?] | length')
+          if ! [ "$reviewers" -ge 1 ]; then echo "::error::the environment live-model-run has no required reviewer"; exit 1; fi
+
   model:
     name: The model
-    needs: [build, rehearsal]
-    if: github.run_attempt == 1 && vars.LIVE_MODEL_RUN == 'on'
+    needs: [build, rehearsal, locks]
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.LIVE_MODEL_RUN == github.event.pull_request.head.sha
+    environment: live-model-run
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 85
     # Two runs never spend at the same time. This is not set for the whole workflow:
     # any other label starts a run too, whose jobs are all skipped, and that run
     # would push a waiting one out.
@@ -142,18 +205,19 @@ jobs:
         with:
           name: live-program
           path: program
-      - name: A terminal, a browser and a file manager are refused
+      - name: The guard, which fails on a known gap
         shell: powershell
         run: |
-          python -I -B .github\scripts\live_run.py guard --program program\deskhawk.exe --out out
+          python -I -B .github\scripts\live_run.py guard --live --program program\deskhawk.exe --out out
           exit $LASTEXITCODE
       # The only step with the IDs of the sign-in. They are no credentials, see
-      # review.yml. The script takes them out of its environment and starts every
-      # other program without them.
+      # review.yml. The script takes them, and what the job asks GitHub for an identity
+      # token with, out of its own environment, and starts every other program without
+      # them. The PowerShell that started the script keeps them until the step ends.
       # No step after it starts a shell, see the end of the comment at the top.
       - name: The model does the tasks
         shell: powershell
-        timeout-minutes: 60
+        timeout-minutes: 70
         env:
           COMMIT: ${{ github.event.pull_request.head.sha }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -171,4 +235,33 @@ jobs:
             out/*.json
             out/*.md
             out/*.avi
+          retention-days: 90
+
+  keep:
+    name: What to keep
+    needs: model
+    # Also after a run that failed or was cut off. Never when the model job was skipped.
+    if: ${{ always() && github.run_attempt == 1 && needs.model.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: live-model-run
+          path: out
+      - name: The record, the log and one film in one folder
+        shell: bash
+        run: python3 -I -B .github/scripts/live_run.py keep --out out --to keep
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: live-model-run-to-keep
+          path: keep/
+          # A guard that failed leaves no record.
+          if-no-files-found: ignore
           retention-days: 90
