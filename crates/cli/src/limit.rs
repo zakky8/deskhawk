@@ -1296,6 +1296,9 @@ impl Seen {
     }
 }
 
+/// Why a window that is not listed any more was not searched.
+const HUNG: &str = "the app does not respond, and the system hides its window";
+
 /// The engine as every door of the host sees it: within the limit.
 ///
 /// With no limit, every call goes to the engine unchanged. With a limit,
@@ -2429,7 +2432,8 @@ impl Limited {
                             Err(e) => Err(e),
                         }
                     });
-                    found == Some(*present)
+                    let hidden = found == Some(false) && self.hung_in_front(&query.window);
+                    found == Some(*present) && !hidden
                 }
                 WaitUntil::Text { contains, window } => {
                     let mut found = false;
@@ -2459,6 +2463,49 @@ impl Limited {
             }
             std::thread::sleep((deadline - now).min(POLL));
         }
+    }
+
+    /// Could the window meant be one whose app hangs? Windows hides such a
+    /// window and shows a ghost in its place, which has the focus and the
+    /// title of it and may not count as a window of its app. Then nobody
+    /// knows what is in the window meant.
+    fn hung_in_front(&self, sel: &WindowSel) -> bool {
+        match sel {
+            WindowSel::Focused => self.inner.front().is_some_and(|id| self.inner.hangs(id)),
+            WindowSel::Title(title) => self.list().is_ok_and(|list| {
+                let titled = |w: &&WindowInfo| crate::steps::title_has(&w.title, title);
+                list.iter().filter(titled).any(|w| self.inner.hangs(w.id))
+            }),
+            // These are looked for by the id they had.
+            WindowSel::Id(_) | WindowSel::All => false,
+        }
+    }
+
+    /// The windows inside the limit that were listed before and are not now,
+    /// and whose app hangs: hidden behind a ghost.
+    fn hidden_and_hung(&self, allowed: &Allowed, list: &[WindowInfo]) -> Vec<Unread> {
+        let known: Vec<(u64, String)> = {
+            let seen = locked(&self.seen);
+            let inside = seen.named.iter().filter(|(_, app)| allowed.allows(app));
+            inside.map(|(id, app)| (*id, app.clone())).collect()
+        };
+        known
+            .into_iter()
+            .filter(|(id, _)| list.iter().all(|w| w.id != *id) && self.inner.hangs(*id))
+            .map(|(id, app)| {
+                let window = WindowInfo {
+                    id,
+                    title: String::new(),
+                    app,
+                    pid: 0,
+                    rect: Default::default(),
+                    focused: false,
+                    minimized: false,
+                    accessible: true,
+                };
+                Unread::new(&window, Error::timeout(HUNG))
+            })
+            .collect()
     }
 
     /// What a wait for a control or a text looks at: the selector itself,
@@ -2532,16 +2579,22 @@ impl Limited {
     /// `find` within the limit: one window, or every window inside it, front
     /// to back.
     fn search_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Found> {
+        let mut unread = Vec::new();
         let windows = match &query.window {
-            WindowSel::All => self
-                .list()?
-                .into_iter()
-                .filter(|w| allowed.allows(&w.app))
-                .collect(),
-            one => vec![self.pick(allowed, one)?],
+            WindowSel::All => {
+                let list = self.list()?;
+                unread = self.hidden_and_hung(allowed, &list);
+                list.into_iter()
+                    .filter(|w| allowed.allows(&w.app))
+                    .collect()
+            }
+            one => vec![self.pick(allowed, one).map_err(|e| match one {
+                // Hidden, not closed.
+                WindowSel::Id(id) if e.says_gone() && self.inner.hangs(*id) => Error::timeout(HUNG),
+                _ => e,
+            })?],
         };
         let mut hits = Vec::new();
-        let mut unread = Vec::new();
         for w in windows {
             if hits.len() >= max {
                 break;

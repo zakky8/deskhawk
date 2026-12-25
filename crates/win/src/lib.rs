@@ -157,6 +157,10 @@ impl Desktop for WinDesktop {
         winlist::owner_of(window)
     }
 
+    fn hangs(&self, window: u64) -> bool {
+        winlist::hangs(window)
+    }
+
     fn front(&self) -> Option<u64> {
         Some(winlist::foreground()).filter(|id| *id != 0)
     }

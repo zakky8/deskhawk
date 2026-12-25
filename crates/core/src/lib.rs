@@ -370,6 +370,21 @@ impl Unread {
 }
 
 impl Error {
+    /// What the failed read of a window comes to. A part of it can go away
+    /// while it is read, so "the element is gone" says that the window closed
+    /// only when it is not open any more. `open` is asked for that; `None`
+    /// means that nobody can tell.
+    pub fn of_window(self, open: impl FnOnce() -> Option<bool>) -> Self {
+        if !matches!(self.code, ErrorCode::StaleRef | ErrorCode::Os) {
+            return self;
+        }
+        match open() {
+            Some(false) => Self::not_found("the window closed"),
+            _ if self.code == ErrorCode::Os => self,
+            _ => Self::os("a part of the window went away while it was read"),
+        }
+    }
+
     /// A window was read, with more in it than one read takes.
     pub fn cut_read() -> Self {
         Self::unsupported("it holds more than one read takes, and the rest was not searched")
@@ -1124,6 +1139,12 @@ pub trait Desktop: Send + Sync {
         None
     }
 
+    /// Does the system say that the app of this open window, listed or not,
+    /// does not respond? `false` also on a backend that cannot tell.
+    fn hangs(&self, _window: u64) -> bool {
+        false
+    }
+
     /// The listed window that a click at this point of the screen goes to,
     /// or into a menu of whose program it goes. `None` when no window is
     /// there, or one that is not listed: a list can lack the windows of
@@ -1304,6 +1325,19 @@ mod tests {
         for code in [ErrorCode::NoAccess, ErrorCode::Os, ErrorCode::Refused] {
             assert_eq!(look(&[Err(Error::new(code, "no"))]), None, "{code:?}");
         }
+    }
+
+    #[test]
+    fn a_window_has_closed_only_when_it_is_not_open_any_more() {
+        let stale = || Error::stale("the element is gone");
+        assert!(stale().of_window(|| Some(false)).says_gone());
+        assert!(!stale().of_window(|| Some(true)).says_gone());
+        assert!(!stale().of_window(|| None).says_gone());
+        assert!(Error::os("broke").of_window(|| Some(false)).says_gone());
+        let broke = Error::os("broke");
+        assert_eq!(broke.clone().of_window(|| Some(true)), broke);
+        let slow = Error::timeout("slow");
+        assert_eq!(slow.clone().of_window(|| unreachable!()), slow);
     }
 
     #[test]

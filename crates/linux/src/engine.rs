@@ -501,15 +501,10 @@ impl Engine {
 
     /// A read that failed because the window went away is "not found".
     fn window_error(&self, id: u64, e: Error) -> Error {
-        let closed = || {
-            self.still_listed(id)
-                .is_err_and(|e| e.code == ErrorCode::NotFound)
-        };
-        if e.code == ErrorCode::StaleRef || (e.code == ErrorCode::Os && closed()) {
-            Error::not_found("the window closed")
-        } else {
-            e
-        }
+        e.of_window(|| {
+            let list = self.windows(Duration::ZERO).ok()?;
+            Some(list.iter().any(|w| w.id == id))
+        })
     }
 
     /// Replace the window's model with a fresh read.

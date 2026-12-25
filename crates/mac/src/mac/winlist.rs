@@ -231,7 +231,9 @@ impl WindowCache {
                 let mut current = reuse;
                 if !reuse && asked_now < MAX_ASKED {
                     asked_now += 1;
-                    let windows = read::app_windows(pid).ok().map(|(_, described)| described);
+                    let windows = read::app_windows(pid)
+                        .ok()
+                        .map(|(_, described, _)| described);
                     self.asked.insert(
                         pid,
                         Asked {

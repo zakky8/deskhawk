@@ -27,9 +27,9 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
     GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
-    InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint, GA_ROOT,
-    GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WINDOWPLACEMENT, WS_CAPTION, WS_DISABLED,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    InternalGetWindowText, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint,
+    GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WINDOWPLACEMENT, WS_CAPTION,
+    WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 pub(crate) fn hwnd_of(id: u64) -> HWND {
@@ -43,6 +43,15 @@ pub(crate) fn id_of(hwnd: HWND) -> u64 {
 pub(crate) fn exists(id: u64) -> bool {
     // SAFETY: IsWindow accepts any handle value.
     id != 0 && unsafe { IsWindow(Some(hwnd_of(id))) }.as_bool()
+}
+
+/// Does the system take the app of this window for not responding? It says so
+/// of every ghost window too, which it shows in the place of a hung one:
+/// <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-ishungappwindow>
+pub(crate) fn hangs(id: u64) -> bool {
+    // SAFETY: the window exists or did a moment ago; the call only asks the
+    // system and does not wait for the app.
+    exists(id) && unsafe { IsHungAppWindow(hwnd_of(id)) }.as_bool()
 }
 
 /// The window that has the keyboard, also when it is one of the tool's own:
