@@ -45,7 +45,15 @@ refused() { # refused WORD args...: the command must fail and its output hold WO
   echo "$out" >> refused.txt
   if [ $code -eq 0 ] || ! echo "$out" | grep -q "$word"; then echo "NOT refused as expected"; fail=1; fi
 }
-box() { timeout 30 xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1; }
+box() { # the question box, once it is there, for 30 seconds at most
+  # xdotool ends with BadWindow when any window closes while it looks through them.
+  box_until=$((SECONDS + 30))
+  while [ $SECONDS -lt $box_until ]; do
+    found=$(timeout $((box_until - SECONDS)) xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1)
+    [ -z "$found" ] || { echo "$found"; return; }
+    sleep 0.3
+  done
+}
 closed() { # closed WINDOW: wait up to 3 seconds until that box is gone
   for _ in $(seq 1 15); do xdotool getwindowname "$1" >/dev/null 2>&1 || return 0; sleep 0.2; done
   return 1
