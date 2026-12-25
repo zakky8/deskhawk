@@ -54,6 +54,7 @@ use crate::format::{code_word, hex_id, plain, quote, UNTRUSTED_HEADER};
 use crate::presence::open_goes_on;
 use crate::private;
 use crate::question::{person_is_free, Answer, NotAsked, Pace};
+use crate::record::{self, read_record};
 use crate::server::Caller;
 use crate::tools::NOTICE;
 
@@ -286,10 +287,11 @@ fn single_quote(c: char) -> bool {
 }
 
 /// The limit on record in one folder. No file is no limit; a file that
-/// cannot be read or understood allows nothing.
+/// cannot be read or understood allows nothing. So does whatever else is in
+/// its place, and a folder that cannot be one (see [`crate::record`]).
 pub fn read_limit(dir: &Path) -> Allowed {
     let path = dir.join(LIMIT_FILE);
-    let text = match fs::read_to_string(&path) {
+    let text = match read_record(&path, "nothing is allowed until the limit is set again") {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Allowed::Every,
         Err(e) => return Allowed::Unreadable(format!("{}: {e}", path.display())),
@@ -317,10 +319,7 @@ pub fn read_limit(dir: &Path) -> Allowed {
 pub fn write_limit(dir: &Path, apps: Option<&BTreeSet<String>>, now: SystemTime) -> io::Result<()> {
     let path = dir.join(LIMIT_FILE);
     let Some(apps) = apps else {
-        return match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return record::remove(&path).map(|_| ());
     };
     private::make_dir(dir)?;
     let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
@@ -352,10 +351,11 @@ fn widen_and_look(
         None => write_limit(dir, None, now)?,
         Some(apps) => {
             let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(dir.join(LIMIT_FILE))?;
+            // Emptied only once it is known to be no link: to open a link with
+            // `truncate` would empty the file that it leads to.
+            let mut options = fs::OpenOptions::new();
+            let mut file = private::open_in_place(options.write(true), &dir.join(LIMIT_FILE))?;
+            file.set_len(0)?;
             file.write_all(format!("{line}\n").as_bytes())?;
         }
     }

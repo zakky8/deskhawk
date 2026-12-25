@@ -43,6 +43,7 @@ mod pipe;
 mod presence;
 mod private;
 mod question;
+mod record;
 pub mod remote;
 mod server;
 mod shorthand;
@@ -302,6 +303,22 @@ fn data_home() -> Option<OsString> {
 /// when neither can be worked out.
 pub fn state_dir() -> Option<PathBuf> {
     state::dir(false)
+}
+
+/// Read a record of the voice pilot in the state folder the way DeskHawk reads
+/// its own: only a regular file, and not more than 64 KiB. `meaning` is what
+/// follows when something else is there; it is said once on stderr.
+#[doc(hidden)]
+pub fn read_kept(path: &Path, meaning: &str) -> std::io::Result<String> {
+    record::read_record(path, meaning)
+}
+
+/// Write a record of the voice pilot into the folder `dir` the way DeskHawk
+/// writes its own: for the user alone, and never half of it.
+#[doc(hidden)]
+pub fn write_kept(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    private::make_dir(dir)?;
+    private::write_file(&dir.join(name), text.as_bytes())
 }
 
 /// True when this build can run the real engine.
