@@ -41,7 +41,8 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+    WaitForSingleObject, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -579,6 +580,27 @@ pub fn exists(name: &str) -> bool {
         return true;
     }
     !is(&Error::from_thread(), ERROR_FILE_NOT_FOUND)
+}
+
+/// A process that is expected to end. Taken while it still runs: its number
+/// can go to another process afterwards.
+pub struct Ending(Owned);
+
+impl Ending {
+    /// `None` when there is no such process, or it cannot be waited for.
+    pub fn of(pid: u32) -> Option<Self> {
+        // SAFETY: plain call; the handle is closed by its owner.
+        unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
+            .ok()
+            .map(|handle| Self(Owned(handle)))
+    }
+
+    /// Wait for its end, for `wait` at most. Has it ended?
+    pub fn ended_within(&self, wait: Duration) -> bool {
+        let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the handle is open for as long as `self` lives.
+        unsafe { WaitForSingleObject(self.0 .0, ms) == WAIT_OBJECT_0 }
+    }
 }
 
 /// Stop child processes from inheriting this process's own stdin, stdout and

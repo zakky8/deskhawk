@@ -18,6 +18,7 @@ pub mod marks;
 pub mod menu;
 pub mod place;
 pub mod risk;
+pub mod stop_key;
 
 /// Most steps one `act` call may carry.
 pub const MAX_STEPS: usize = 32;

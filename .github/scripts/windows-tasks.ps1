@@ -179,6 +179,8 @@ if ($s.Out -notmatch '(?m)^stopped:') { Bad "the engine is not stopped after No"
 Start-Sleep -Seconds 31
 $out = Resume-With 6 'resume2'
 if ($out -notmatch '(?m)^resumed') { Bad "Yes did not lift the stop" }
+$s = Step status
+if ($s.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Bad "the host that resume started has no stop key" }
 $r = Step act focus Notepad then key a
 if ($r.Code -ne 0 -or $r.Out -notmatch 'confirmed') { Bad "a step did not run after the resume" }
 

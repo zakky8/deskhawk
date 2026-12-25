@@ -58,6 +58,10 @@ public static string Words(IntPtr hwnd) {
     GetWindowTextW(hwnd, title, 128);
     return "class '" + kind + "', title '" + title + "'";
 }
+[DllImport("user32.dll")]
+public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
+[DllImport("user32.dll")]
+public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
 [DllImport("ntdll.dll")]
 public static extern int NtSuspendProcess(IntPtr process);
 [DllImport("ntdll.dll")]
@@ -518,7 +522,8 @@ function Test-Stopped([string]$reason) {
     return $s
 }
 
-# The person lifts the stop, and a step runs again.
+# The person lifts the stop. The fresh host holds the stop key, and a step runs
+# again.
 function Resume-Yes([string]$folder, [string]$name) {
     $script:title = 'DeskHawk: let agents use this PC again?'
     $p = Start-Off $name @('resume')
@@ -536,6 +541,8 @@ function Resume-Yes([string]$folder, [string]$name) {
     $r = End-Off $p $name
     Want $r 0 'resumed: '
     if (Test-Path -LiteralPath (Join-Path $folder 'stopped')) { Differs "the stop is on record after the resume" }
+    $s = Read-Status
+    if ($s.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "the host that resume started has no stop key" }
     $r = Step act focus Notepad then key a
     Want $r 0 'confirmed'
 }
@@ -633,7 +640,7 @@ for ($try = 1; $try -le 3; $try++) {
     Want $r 0 'stopped (stop-proof-typing)'
     if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is not on record" }
     Test-Record $s.State 'stop-proof-typing'
-    if (-not $typist.WaitForExit(15000)) { Differs "the typing step went on for 15 s after the stop" }
+    if (-not $typist.WaitForExit(3000)) { Differs "the typing step went on for 3 s after the stop" }
     $r = End-Off $typist 'typing'
     Want $r 1 'stop-proof-typing'
     $lines = @($r.Out -split "`n" | Where-Object { $_ -match '^\s*\d+\. type ' })
@@ -680,6 +687,30 @@ Test-Record $s.State 'stop-proof-no-host'
 $after = Test-Stopped 'stop-proof-no-host'
 if ($after.Engine -eq $s.Engine) { Differs "no fresh host was started" }
 Resume-Yes $s.State 'resume-no-host'
+End-Case
+
+# This script holds the stop key while a host starts, as an old host that is
+# just ending can: first all the time, then for 1.5 seconds. A host that tries
+# to take the key only once fails the second part.
+Start-Case 'stop key held while a host starts'
+foreach ($part in 'all the time', 'for a moment') {
+    $p = Start-Off 'shutdown' @('serve', '--shutdown')
+    $r = End-Off $p 'shutdown'
+    Want $r 0 'has exited'
+    # Ctrl+Alt+Shift+X
+    if (-not [Native.Win]::RegisterHotKey([IntPtr]::Zero, 1, 0x7, 0x58)) { Differs "test setup: the script could not take the stop key"; break }
+    try {
+        $p = Start-Off 'held' @('status')
+        if ($part -eq 'for a moment') { Start-Sleep -Milliseconds 1500 } else { $null = $p.WaitForExit(20000) }
+    }
+    finally { $null = [Native.Win]::UnregisterHotKey([IntPtr]::Zero, 1) }
+    Write-Host "the script held the stop key $($part)"
+    $r = End-Off $p 'held'
+    if ($part -eq 'for a moment') {
+        if ($r.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "the key was let go, and the host has no stop key" }
+    }
+    else { Want $r 0 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)' }
+}
 End-Case
 
 # The last case: it leaves the stop on record. Windows can suspend a process

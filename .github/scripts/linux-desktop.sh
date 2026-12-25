@@ -175,6 +175,8 @@ if [ -n "$win" ]; then
   press_yes $pid
   wait $pid; cat r2.txt
   grep -q '^resumed' r2.txt || { echo "Yes did not lift the stop"; fail=1; }
+  step status | tee st2.txt
+  grep -qE '^capabilities: (.* )?stop_key( |$)' st2.txt || { echo "the host that resume started has no stop key"; fail=1; }
   step see --window galculator --max 120 | tee see.txt
   seven=$(ref 7)
   step act invoke "$seven" | tee after-resume.txt
