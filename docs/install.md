@@ -111,6 +111,8 @@ These programs are built in CI. The same source has run against a real calculato
 
 **The Accessibility permission on macOS.** DeskHawk cannot read a window without it. You turn it on by hand in System Settings > Privacy & Security. Which program macOS lists there for a command that you run in a terminal has not been checked on a Mac: probably the terminal app, and perhaps `deskhawk` itself. If neither is in the list, Apple's page says how to add an app ([Apple](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac), read 2026-12-25). The other permissions are on the [platforms page](platforms.md#macos).
 
+**On macOS 27 the entry has another name.** On 27.0 to 27.2 it is shown as Device Control and Data Access ([Microsoft's page for its own Mac program](https://learn.microsoft.com/en-us/purview/endpoint-dlp-macos-27-changes)). In 27.3 Apple split it into two entries, System & App Protection Override and Accessibility, and says that apps it already knows are not affected for now, without naming them ([Apple](https://developer.apple.com/news/?id=oqng0zjk); all read 2026-12-25). Nobody has checked on a Mac which entry DeskHawk needs on 27.3. If Accessibility alone is not enough there, please say so in [issue 29](https://github.com/zakky8/deskhawk/issues/29).
+
 ### When macOS stops the program
 
 Check the download against `SHA256SUMS.txt` first, and go on only when it matches. Apple describes these steps for an app from an unknown developer ([steps](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac), [what the warning means](https://support.apple.com/en-us/102445), read 2026-12-25):
