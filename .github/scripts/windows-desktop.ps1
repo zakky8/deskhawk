@@ -62,6 +62,12 @@ public static string Words(IntPtr hwnd) {
 public static extern int NtSuspendProcess(IntPtr process);
 [DllImport("ntdll.dll")]
 public static extern int NtResumeProcess(IntPtr process);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll")]
+public static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam, uint flags, uint ms, out IntPtr result);
+[DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+public static extern IntPtr GetTextTimeoutW(IntPtr hwnd, uint msg, IntPtr size, System.Text.StringBuilder text, uint flags, uint ms, out IntPtr result);
 '@
 
 function Step {
@@ -516,6 +522,15 @@ function Test-Stopped([string]$reason) {
 function Resume-Yes([string]$folder, [string]$name) {
     $script:title = 'DeskHawk: let agents use this PC again?'
     $p = Start-Off $name @('resume')
+    # At most four boxes come up in a minute. For one more the reply comes at
+    # once and says how long to wait.
+    if ($p.WaitForExit(1500)) {
+        $r = End-Off $p $name
+        if ($r.Out -match 'questions within a minute.* wait (\d+) seconds') {
+            Start-Sleep -Seconds ([int]$Matches[1] + 1)
+            $p = Start-Off $name @('resume')
+        }
+    }
     $box = Find-Box
     if ($box -eq [IntPtr]::Zero) { Differs "the resume box did not appear" } else { Press $box 6 }
     $r = End-Off $p $name
@@ -523,6 +538,33 @@ function Resume-Yes([string]$folder, [string]$name) {
     if (Test-Path -LiteralPath (Join-Path $folder 'stopped')) { Differs "the stop is on record after the resume" }
     $r = Step act focus Notepad then key a
     Want $r 0 'confirmed'
+}
+
+function Read-Log([string]$folder) {
+    if (-not $folder) { return '' }
+    return (Get-ChildItem -LiteralPath $folder -Recurse -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+}
+# Every text that is typed or set here begins with 7qz, which is nowhere else.
+# So this finds a text that the log has cut too.
+function Test-No-Text([string]$folder) {
+    if ((Read-Log $folder).Contains('7qz')) { Differs "the text of a step, or its beginning, is in the audit log" }
+}
+
+# How many characters without line ends Notepad's text has, asked of its
+# control and not of DeskHawk; -1 when it cannot be read.
+function Get-Typed {
+    $edit = [Native.Win]::FindWindowExW($np.MainWindowHandle, [IntPtr]::Zero, 'Edit', $null)
+    if ($edit -eq [IntPtr]::Zero) { return -1 }
+    $size = [IntPtr]::Zero
+    # WM_GETTEXTLENGTH and WM_GETTEXT, for 5 seconds at most.
+    if ([Native.Win]::SendMessageTimeoutW($edit, 0x000E, [IntPtr]::Zero, [IntPtr]::Zero, 0, 5000, [ref]$size) -eq [IntPtr]::Zero) { return -1 }
+    # It can grow in between.
+    $room = $size.ToInt32() + 4096
+    $text = New-Object System.Text.StringBuilder $room
+    $got = [IntPtr]::Zero
+    if ([Native.Win]::GetTextTimeoutW($edit, 0x000D, [IntPtr]$room, $text, 0, 5000, [ref]$got) -eq [IntPtr]::Zero) { return -1 }
+    return ($text.ToString() -replace '[\r\n]', '').Length
 }
 
 Start-Case 'typed text and the audit log'
@@ -543,14 +585,8 @@ else {
     $r = Step see --window Notepad --scope all --max 60
     Want $r 0 $given
 }
-$log = ''
-if ($s.Audit) {
-    $log = (Get-ChildItem -LiteralPath $s.Audit -Recurse -File -ErrorAction SilentlyContinue |
-        ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
-}
-foreach ($text in $typed, $given) {
-    if ($log.Contains($text)) { Differs "the text of a step is in the audit log" }
-}
+$log = Read-Log $s.Audit
+Test-No-Text $s.Audit
 foreach ($line in "type <$($typed.Length) chars>", "set $field <$($given.Length) chars>") {
     if (-not $log.Contains("`"step`":`"$line`"")) { Differs "the audit log has no line for: $line" }
 }
@@ -566,6 +602,69 @@ Test-Record $s.State 'stop-proof-running'
 $after = Test-Stopped 'stop-proof-running'
 if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
 Resume-Yes $s.State 'resume-running'
+End-Case
+
+# One `act` with 31 `type` steps of 10,000 characters. By the pauses between its
+# keys alone that takes over two minutes, so it is still at work when the stop
+# comes, however slow the machine is. The stop is sent once Notepad has taken
+# some of the text. It can fall between two steps: then no step was cut, and the
+# case is tried again.
+Start-Case 'stop while a step types'
+$text = -join (0..199 | ForEach-Object { '7qz{0:D4}0123456789abcdefghijkmnopqrstuvwxyz0123456\n' -f $_ })
+$steps = @('{"focus":"Notepad"}') + (1..31 | ForEach-Object { "{`"type`":`"$text`"}" })
+Set-Content -LiteralPath 'proof-steps.json' -Encoding ascii -Value "[$($steps -join ',')]"
+$cut = -1
+for ($try = 1; $try -le 3; $try++) {
+    $s = Read-Status
+    if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
+    $before = Get-Typed
+    if ($before -lt 0) { Differs "test setup: Notepad's text cannot be read"; break }
+    Write-Host "deskhawk act --json proof-steps.json   (31 times 10000 characters)"
+    $typist = Start-Off 'typing' @('act', '--changes', 'none', '--json', 'proof-steps.json')
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $seen = $false
+    while (-not $seen -and $clock.Elapsed.TotalSeconds -lt 30 -and -not $typist.HasExited) {
+        $seen = (Get-Typed) -gt $before
+        if (-not $seen) { Start-Sleep -Milliseconds 100 }
+    }
+    if (-not $seen) { Differs "test setup: no typed text came into Notepad" }
+    if ($typist.HasExited) { Differs "the typing ended before the stop" }
+    $r = Stop-Timed 'stop-proof-typing'
+    Want $r 0 'stopped (stop-proof-typing)'
+    if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is not on record" }
+    Test-Record $s.State 'stop-proof-typing'
+    if (-not $typist.WaitForExit(15000)) { Differs "the typing step went on for 15 s after the stop" }
+    $r = End-Off $typist 'typing'
+    Want $r 1 'stop-proof-typing'
+    $lines = @($r.Out -split "`n" | Where-Object { $_ -match '^\s*\d+\. type ' })
+    $told = 10000 * @($lines | Where-Object { $_ -match '\(input, ' -and $_ -notmatch 'characters had been typed' }).Count
+    foreach ($line in $lines) {
+        if ($line -match 'stop-proof-typing; (\d+) of 10000 characters had been typed') { $cut = [int]$Matches[1]; $told += $cut }
+    }
+    $told -= [Math]::Floor($told / 50)   # every 50th is a line end
+    $after = Test-Stopped 'stop-proof-typing'
+    if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
+    $r = Step act type 7qzafter
+    Want $r 1 'stopped: stop-proof-typing'
+    # Notepad can still be at work on what was sent before the stop.
+    $now = -1
+    for ($i = 0; $i -lt 30; $i++) {
+        $was = $now
+        $now = Get-Typed
+        if ($now -ge 0 -and $now -eq $was) { break }
+        Start-Sleep -Seconds 1
+    }
+    $grown = $now - $before
+    Write-Host "without line ends, the reply says that $told characters went out, and Notepad has $grown more"
+    if ($grown -le 0 -or $grown -ge 303800) { Differs "Notepad took $grown of 303800 characters" }
+    if ($grown -gt $told) { Differs "more was typed than the reply says" }
+    if ($grown -lt $told) { Write-Host "note: Notepad did not take all that was sent" }
+    Test-No-Text $s.Audit
+    Resume-Yes $s.State "resume-typing-$try"
+    if ($cut -ge 0 -or $script:proofBad) { break }
+    Write-Host "try $($try): the stop fell between two type steps"
+}
+if ($cut -lt 0) { Differs "no try cut a step short, so none says how far it got" }
 End-Case
 
 Start-Case 'stop with no host'
@@ -598,6 +697,8 @@ else {
             $status = [Native.Win]::NtSuspendProcess($handle)
             if ($status -ne 0) { Differs ('the host could not be frozen (0x{0:X8})' -f $status) }
             $r = Stop-Timed 'stop-proof-frozen'
+            # Read while the host still cannot have written it.
+            Test-Record $s.State 'stop-proof-frozen'
         }
         finally { $null = [Native.Win]::NtResumeProcess($handle) }
         Want $r 3 'the stop is on record in '

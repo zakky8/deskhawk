@@ -47,9 +47,10 @@ refused() { # refused WORD args...: the command must fail and its output hold WO
 }
 box() { # the question box, once it is there, for 30 seconds at most
   # xdotool ends with BadWindow when any window closes while it looks through them.
+  # A limit of 0 would be none for timeout, so what is left is worked out once.
   box_until=$((SECONDS + 30))
-  while [ $SECONDS -lt $box_until ]; do
-    found=$(timeout $((box_until - SECONDS)) xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1)
+  while left=$((box_until - SECONDS)); [ "$left" -gt 0 ]; do
+    found=$(timeout "$left" xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1)
     [ -z "$found" ] || { echo "$found"; return; }
     sleep 0.3
   done
@@ -205,8 +206,39 @@ grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not po
 # ---- typed text in the audit log, and `deskhawk stop` ----
 proof_app=galculator; proof_seven=7
 proof_yes() { press_yes "$1"; }
+# Each try types into an empty file of its own. Ctrl+S, pressed from outside
+# DeskHawk, comes after all that was typed, so the saved file has all of it.
+typing_open() {
+  typing_before=0
+  typing_file="$(mktemp -d)/proof-typed-$1.txt"; : > "$typing_file"
+  mousepad "$typing_file" >/dev/null 2>&1 &
+  for _ in $(seq 1 30); do
+    typing_window=$(timeout 10 "$D" windows | grep -E "^window 0x[0-9a-f]+ \".*proof-typed-$1" | head -1 | awk '{print $2}')
+    [ -z "$typing_window" ] || return 0
+    sleep 0.5
+  done
+  return 1
+}
+typing_grew() { timeout 20 "$D" see --window "$typing_window" --scope all --max 200 | grep -qF 7qz; }
+typing_chars() {
+  for _ in $(seq 1 10); do
+    win=$(timeout 10 xdotool search --onlyvisible --name "$(basename "$typing_file")" | head -1)
+    [ -z "$win" ] || break
+    sleep 0.5
+  done
+  [ -n "$win" ] || return
+  timeout 10 xdotool windowactivate --sync "$win" key ctrl+s
+  size=-1
+  for _ in $(seq 1 30); do
+    was_size=$size; size=$(wc -c < "$typing_file")
+    if [ "$size" -eq "$was_size" ] && [ "$size" -gt 0 ]; then break; fi
+    sleep 1
+  done
+  tr -d '\r\n' < "$typing_file" | wc -c | tr -d ' '
+}
 proof_log mousepad
 proof_stop_running
+proof_stop_typing
 proof_stop_no_host
 proof_stop_frozen
 
