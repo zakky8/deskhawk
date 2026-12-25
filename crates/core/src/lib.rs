@@ -1084,6 +1084,13 @@ pub trait Desktop: Send + Sync {
     /// Calling `see` on a window makes it a tracked window.
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot>;
 
+    /// Like [`Desktop::see`], and nothing is set in the app for it, also on a
+    /// backend whose `see` can ask an app for more of its controls. For a look
+    /// into windows that nobody named.
+    fn see_as_it_is(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        self.see(window, opts)
+    }
+
     /// Elements matching the query, best matches first, at most `max`.
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>>;
 

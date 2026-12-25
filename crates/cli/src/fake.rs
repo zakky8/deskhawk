@@ -50,6 +50,9 @@ pub struct FakeDesktop {
     /// How often a window was read.
     #[cfg(test)]
     reads: AtomicUsize,
+    /// Those of them that let an engine ask the app for more of its controls.
+    #[cfg(test)]
+    asks: AtomicUsize,
     /// How many drags and holds got here.
     #[cfg(test)]
     long_steps: AtomicUsize,
@@ -1253,6 +1256,8 @@ impl FakeDesktop {
             #[cfg(test)]
             reads: AtomicUsize::new(0),
             #[cfg(test)]
+            asks: AtomicUsize::new(0),
+            #[cfg(test)]
             long_steps: AtomicUsize::new(0),
             #[cfg(test)]
             got: Mutex::new(Vec::new()),
@@ -1558,6 +1563,13 @@ impl FakeDesktop {
         self.reads.swap(0, Ordering::SeqCst)
     }
 
+    /// How many of the reads since the last call could set something in an
+    /// app.
+    #[cfg(test)]
+    pub(crate) fn take_asks(&self) -> usize {
+        self.asks.swap(0, Ordering::SeqCst)
+    }
+
     #[cfg(test)]
     fn looks(&self) {
         let mut waiting = self.after_a_look.lock().unwrap();
@@ -1776,9 +1788,18 @@ impl Desktop for FakeDesktop {
         g.unlisted_front.or(listed.map(|w| w.info.id))
     }
 
+    #[cfg(test)]
+    fn see_as_it_is(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        let seen = self.see(window, opts);
+        self.asks.fetch_sub(1, Ordering::SeqCst);
+        seen
+    }
+
     fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         #[cfg(test)]
         self.reads.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        self.asks.fetch_add(1, Ordering::SeqCst);
         #[cfg(test)]
         self.looks();
         let mut g = self.lock();

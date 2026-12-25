@@ -1546,6 +1546,23 @@ fn a_ref_that_was_never_noted_is_looked_for_in_every_window() {
     assert_eq!(trial.desktop.take_done(), [""; 0]);
 }
 
+/// Only the window that a step names may be asked for more of its controls.
+#[test]
+fn the_search_for_an_unknown_ref_sets_nothing_in_any_app() {
+    let trial = Trial::new("unknown-ref-asks", |_| Ok(false));
+    let limited = Limited::new(trial.desktop.clone(), trial.store.clone(), false);
+    for r in ["e12", "e99"] {
+        trial.desktop.take_reads();
+        trial.desktop.take_asks();
+        limited.act_raw(&[invoke(r)], true);
+        assert!(trial.desktop.take_reads() > 0, "{r} is looked for");
+        assert_eq!(trial.desktop.take_asks(), 0, "{r}");
+    }
+    // A ref that is known names its window.
+    trial.act(invoke("e12"));
+    assert!(trial.desktop.take_asks() > 0);
+}
+
 /// Under a limit the reply about a control outside it is what it always was,
 /// and nobody is asked about it.
 #[test]
