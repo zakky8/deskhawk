@@ -130,10 +130,13 @@ class Clock:
 
 class Quiet(unittest.TestCase):
     def setUp(self):
-        # In CI this names the page of the run, and results of a test do not belong there.
-        page = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""})
-        page.start()
-        self.addCleanup(page.stop)
+        # In CI the first names the page of the run, and results of a test do not belong
+        # there. The others say that a machine is a hosted one, where the script opens
+        # programs and films the screen. A test that needs one of them sets it itself.
+        names = ("GITHUB_STEP_SUMMARY", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
+        here = mock.patch.dict(os.environ, dict.fromkeys(names, ""))
+        here.start()
+        self.addCleanup(here.stop)
         self.printed = io.StringIO()
         out = contextlib.redirect_stdout(self.printed)
         out.__enter__()
@@ -620,14 +623,14 @@ class SignIn(Quiet):
 class Checkers(Quiet):
     def test_the_note(self):
         task = live.Note()
-        self.assertFalse(task.check(self.folder)[0])
+        self.assertFalse(task.check(self.folder, False)[0])
         path = self.folder / "boiler.txt"
         for text, right in ((task.line, True), (task.line + "\r\n", True), ("\ufeff" + task.line, True), (task.line[:-1], False), ("", False)):
             path.write_bytes(text.encode())
-            self.assertEqual(task.check(self.folder)[0], right, text)
+            self.assertEqual(task.check(self.folder, False)[0], right, text)
         path.write_text(task.line, encoding="utf-8")
         (self.folder / "boiler.txt.txt").touch()
-        self.assertFalse(task.check(self.folder)[0])
+        self.assertFalse(task.check(self.folder, False)[0])
 
     def test_the_replacement(self):
         task = live.Replace()
@@ -636,7 +639,7 @@ class Checkers(Quiet):
         before = path.read_bytes()
         self.assertEqual(before.count(b"Harbour Street"), 12)
         self.assertGreater(before.count(b"Harbour Lane"), 0)
-        self.assertFalse(task.check(self.folder)[0], "the untouched file passes")
+        self.assertFalse(task.check(self.folder, False)[0], "the untouched file passes")
         right = before.replace(b"Harbour Street", b"Station Road")
         for data, passes in (
             (right, True),
@@ -645,7 +648,7 @@ class Checkers(Quiet):
             (right.replace(b"boxes", b"box", 1), False),
         ):
             path.write_bytes(data)
-            self.assertEqual(task.check(self.folder)[0], passes)
+            self.assertEqual(task.check(self.folder, False)[0], passes)
 
     def test_the_sum(self):
         self.assertEqual(live.Sum.result, 1719611)
@@ -665,7 +668,19 @@ class Checkers(Quiet):
         with mock.patch.object(live, "Windows", System):
             for shown, right in ((["1719611"], True), (["1,719,611", "x"], True), (["1719611."], True), (["4827 * 356", "1199"], False), ([], False)):
                 System.shown = shown
-                self.assertEqual(live.Sum().check(self.folder)[0], right, shown)
+                self.assertEqual(live.Sum().check(self.folder, False)[0], right, shown)
+
+    def test_no_checker_looks_at_the_real_desktop_in_a_pretend_run(self):
+        live.save(self.folder / "guard.json", json.dumps({"ok": True, "checks": []}))
+        line = live.limit_line(live.FAKE_LIMIT)
+        desk = PretendDesk(answers={"limit": lambda _: (line, False)})
+        with mock.patch.object(live, "Windows", side_effect=AssertionError) as windows:
+            code = live.tries("x", self.folder, live.StandIn(), 1, "c", True, desk_for=lambda *_: desk)
+        self.assertEqual(windows.call_count, 0)
+        tries = json.loads((self.folder / "record.json").read_text(encoding="utf-8"))["tries"]
+        told = "cannot be checked on the pretend desktop"
+        self.assertEqual([(t["try"], t["passed"], t["checker"]) for t in tries], [(f"{n}-1", False, told) for n in ("note", "replace", "sum")])
+        self.assertEqual(code, 1)
 
     def test_a_result_that_was_typed_in_does_not_count(self):
         def steps(*actions):
@@ -978,7 +993,7 @@ class Programs(Quiet):
                 return next(w[2] for w in (*shown_before, *shown_after, *stale) if w[0] == handle)
 
         class Task(live.Note):
-            def check(self, folder):
+            def check(self, folder, fake):
                 state["ran"] = True
                 return True, ""
 
@@ -1066,8 +1081,10 @@ class Programs(Quiet):
 
     @unittest.skipUnless(sys.platform == "win32", "needs Windows")
     def test_windows_gives_the_start_time_of_a_program(self):
-        # Names, ids and times of the programs here. Nothing is printed or saved.
+        # Names, ids and times of the programs here. Nothing is printed or saved, and
+        # no window is looked at.
         system = live.Windows()
+        system.windows = lambda parent=None: []
         first = system.start_time(os.getpid())
         self.assertGreater(first, 0)
         self.assertEqual(first, system.start_time(os.getpid()))
@@ -1092,7 +1109,7 @@ class Record(Quiet):
         answers = {"limit": limit, "status": lambda _: (status, False)}
 
         class Task(live.Note):
-            def check(self, folder):
+            def check(self, folder, fake):
                 return True, "a | b"
 
         code = live.tries(
@@ -1212,7 +1229,7 @@ class Record(Quiet):
 
     def test_a_result_that_was_typed_in_fails_the_try(self):
         class Sum(live.Sum):
-            def check(self, folder):
+            def check(self, folder, fake):
                 return True, "1719611"
 
         answers = {"limit": lambda _: (self.line, False)}
@@ -1538,7 +1555,7 @@ class PretendDesktop(Quiet):
     """The whole run against `deskhawk --fake mcp`, with scripts as the model."""
 
     class Sum(live.Sum):
-        def check(self, folder):
+        def check(self, folder, fake):
             # The pretend Calculator is in no window that Windows knows.
             return True, "not checked on the pretend desktop"
 
@@ -1594,6 +1611,16 @@ class PretendDesktop(Quiet):
         self.addCleanup(desk.close)
         with self.assertRaises(live.DeskGone):
             desk.call("wait", {"until": {"window": "Never There"}, "timeout_ms": 5000}, seconds=0.5)
+
+
+class Continuous(unittest.TestCase):
+    def test_these_tests_run_on_windows_and_on_linux(self):
+        text = (HERE.parent / "workflows/ci.yml").read_text(encoding="utf-8")
+        jobs = dict(re.findall(r"(?ms)^  (windows|macos|linux):\n(.*?)(?=^  \w+:\n|\Z)", text))
+        for job in ("windows", "linux"):
+            self.assertIn("-I -B .github/scripts/live_run_tests.py", jobs[job])
+        # Later in that job DeskHawk is built again, without the server that they ask.
+        self.assertLess(jobs["windows"].index("live_run_tests.py"), jobs["windows"].index("--no-default-features"))
 
 
 class Recorder(unittest.TestCase):

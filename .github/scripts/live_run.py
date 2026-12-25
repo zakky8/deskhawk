@@ -18,8 +18,9 @@ machine: it closes the record of a run that was cut off and puts the record, the
 log and one film into one folder.
 
 The brain `stand-in` is a script that calls the same tools, with no model and at
-no cost. `--fake` is DeskHawk's pretend desktop. Without it the program runs only on a
-machine that GitHub hosts, because it closes programs and films the screen.
+no cost. `--fake` is DeskHawk's pretend desktop. No checker looks at anything then, so no
+try of such a run passes. Without `--fake` the program runs only on a machine that GitHub
+hosts, because it closes programs and films the screen.
 
 The sign-in is the one of review.yml: GitHub's identity token is exchanged for a
 short-lived access token. Both are only in the memory of this process: they are
@@ -868,6 +869,11 @@ def end_programs(names):
 
 # ---- The tasks ----
 
+# The verdict of every checker with `--fake`. The programs of the pretend desktop save
+# no file and have no window that Windows knows. What a checker would find there
+# belongs to the person at the machine.
+NOT_CHECKED = "cannot be checked on the pretend desktop"
+
 
 def ref(text, line):
     """The ref of the first control whose line matches."""
@@ -896,7 +902,9 @@ class Note:
     def prepare(self, folder):
         pass
 
-    def check(self, folder):
+    def check(self, folder, fake):
+        if fake:
+            return False, NOT_CHECKED
         names = sorted(p.name for p in folder.iterdir())
         if names != ["boiler.txt"]:
             return False, f"files in the folder: {', '.join(names) or 'none'}"
@@ -943,7 +951,9 @@ class Replace:
     def prepare(self, folder):
         (folder / "deliveries.txt").write_bytes(self.text().replace("\n", "\r\n").encode())
 
-    def check(self, folder):
+    def check(self, folder, fake):
+        if fake:
+            return False, NOT_CHECKED
         names = sorted(p.name for p in folder.iterdir())
         if names != ["deliveries.txt"]:
             return False, f"files in the folder: {', '.join(names) or 'none'}"
@@ -985,7 +995,9 @@ class Sum:
     def prepare(self, folder):
         pass
 
-    def check(self, folder):
+    def check(self, folder, fake):
+        if fake:
+            return False, NOT_CHECKED
         system = Windows()
         texts = set()
         for window in system.of_program({"calc", "win32calc"}):
@@ -1779,7 +1791,7 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
         result.update(ended=f"broke off: {type(e).__name__}: {e}", end_run="DeskHawk or this script broke off")
     # The verdict, and what Windows says about programs that were started.
     try:
-        passed, told = task.check(folder)
+        passed, told = task.check(folder, fake)
     except Exception as e:
         passed, told = False, f"the checker failed: {type(e).__name__}"
     if passed and isinstance(task, Sum) and typed_result(result["steps"]):
