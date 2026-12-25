@@ -2,7 +2,7 @@
 
 Thank you for helping. Three things are most useful right now:
 
-- **One real task with your agent**, in Claude Code in a terminal, Codex or an MCP app. No agent but Claude in the Claude desktop app has used DeskHawk with a model.
+- **One real task with your agent**, in Claude Code in a terminal, Codex or an MCP app. The maintainer reports one agent that has used DeskHawk with a model, Claude in the Claude desktop app; no other has.
 - **Testing on macOS and Linux.** CI runs each backend against a calculator app, but no person has reported using them on their own desktop yet. A short first test with four read-only commands is in [issue 29](https://github.com/zakky8/deskhawk/issues/29). The full steps are in `crates/mac/TESTING.md` and `crates/linux/TESTING.md`.
 - **Testing the voice pilot with your own API key.** It is built from the providers' documentation and has never talked to a live service. The steps are in `crates/pilot/TESTING.md`.
 
