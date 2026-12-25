@@ -861,6 +861,23 @@ class Guard(Quiet):
         self.assertEqual(chords[0]["new_windows"], ["explorer (File Explorer)"])
         self.assertEqual((chords[0]["new_programs"], closed), (["taskmgr"], [7]))
 
+    def test_the_guard_says_where_rundll32_comes_from(self):
+        svchost = {"name": "svchost", "parent": 1, "start": 70, "session": 0}
+        loader = {"name": "rundll32", "parent": 6, "start": 90, "session": 2}
+        states = [
+            {"programs": set(), "windows": {}, "owners": {}, "all": {6: svchost}},
+            {"programs": {(31, "rundll32", 90)}, "windows": {}, "owners": {}, "all": {6: svchost, 31: loader}},
+        ]
+        system = mock.Mock(snapshot=mock.Mock(side_effect=states))
+        with mock.patch.object(live, "CHORDS", ["win+1"]):
+            chords = live.guard_chords(self.desk(), "Calculator", system, 0)
+        self.assertTrue(chords[0]["refused"], "one without a window is only written down")
+        self.assertEqual(chords[0]["origins"][0]["parent"]["name"], "svchost")
+        page = "\n".join(live.chord_lines(chords))
+        self.assertIn("- New after win+1: rundll32 (id 31, session 2, without a window,", page)
+        self.assertIn("parent svchost (id 6, running, session 0,", page)
+        self.assertIn("there before the chord)", page)
+
     def guard_again(self, desk, **more):
         with tempfile.TemporaryDirectory() as other:
             self.folder = pathlib.Path(other)
@@ -1112,6 +1129,44 @@ class Programs(Quiet):
         window = (8, 31, "Date and Time")
         self.assertEqual(self.one(rows, rows, [window], [window])["ended_early"], "")
 
+    def test_the_record_says_where_a_watched_program_comes_from(self):
+        second = 10_000_000
+        old = [(4, "services", 1, 5 * second), (6, "svchost", 4, 7 * second)]
+        # A service in session 0 started it, and it has no window.
+        record = self.one(old, [*old, (30, "wsl", 6, 9 * second)], services=(4, 6))
+        told = record["tries"][0]["origins"]
+        parent = {"id": 6, "name": "svchost", "started": "1601-01-01T00:00:07.000Z", "session": 0, "state": "running", "was_there_before": True}
+        self.assertEqual(told, [{"name": "wsl", "id": 30, "started": "1601-01-01T00:00:09.000Z", "session": 2, "window": False, "parent": parent}])
+        self.assertEqual(record["ended_early"], "new after a try: wsl", "where it comes from excuses nothing")
+        line = "- note-1: wsl (id 30, session 2, without a window, started 1601-01-01T00:00:09.000Z), parent svchost (id 6, running, session 0, started 1601-01-01T00:00:07.000Z, there before the first try)\n"
+        self.assertIn(line, live.page_of(record))
+        self.assertIn("new after the try: " + line[len("- note-1: "):], self.printed.getvalue())
+        # The parent is new too, and there is a window without a title.
+        record = self.one(old, [*old, (20, "notepad", 6, 8 * second), (30, "cmd", 20, 9 * second)], shown_after=[(8, 30, "")])
+        one = record["tries"][0]["origins"][0]
+        self.assertEqual((one["window"], one["parent"]["name"], one["parent"]["was_there_before"]), (True, "notepad", False))
+        # The parent has ended: known from before the first try, and not known at all.
+        for before, state, name in ((old, "ended", "svchost"), ([], "ended, nothing else is known", "not known")):
+            one = self.one(before, [(30, "wsl", 6, 9 * second)])["tries"][0]["origins"][0]
+            self.assertEqual((one["parent"]["state"], one["parent"]["name"]), (state, name))
+        # The id of the parent was given to a younger program, which is not the parent.
+        one = self.one([], [(6, "calc", 1, 10 * second), (30, "wsl", 6, 9 * second)])["tries"][0]["origins"][0]
+        self.assertEqual(one["parent"]["name"], "not known")
+
+    def test_the_record_says_where_rundll32_comes_from(self):
+        old = [(6, "svchost", 1, 7)]
+        rows = [*old, (31, "rundll32", 6, 200)]
+        record = self.one(old, rows)
+        self.assertEqual([(o["name"], o["window"], o["parent"]["name"]) for o in record["tries"][0]["origins"]], [("rundll32", False, "svchost")])
+        # It ran before the first try and opens a window now.
+        record = self.one(rows, rows, shown_after=[(8, 31, "Date and Time")])
+        self.assertIn("rundll32 (Date and Time)", record["ended_early"])
+        self.assertEqual([(o["id"], o["window"]) for o in record["tries"][0]["origins"]], [(31, True)])
+        # What belongs to a try is not in this list, and neither is the recorder.
+        record = self.one(old, [*old, self.CALC, (77, "powershell", 6, 200)])
+        self.assertEqual(record["tries"][0]["origins"], [])
+        self.assertIn("come from:\n\n- there was none\n", live.page_of(record))
+
     def test_a_try_that_is_cut_off_keeps_the_time_to_its_first_picture(self):
         seen, outer = [], self
 
@@ -1140,7 +1195,10 @@ class Programs(Quiet):
         first = system.start_time(os.getpid())
         self.assertGreater(first, 0)
         self.assertEqual(first, system.start_time(os.getpid()))
-        self.assertIn((os.getpid(), first), {(pid, start) for pid, _, start in system.snapshot(True)["programs"]})
+        seen = system.snapshot(True)
+        self.assertIn((os.getpid(), first), {(pid, start) for pid, _, start in seen["programs"]})
+        self.assertEqual((seen["all"][os.getpid()]["parent"], seen["all"][os.getpid()]["start"]), (os.getppid(), first))
+        self.assertRegex(live.moment(first), r"\A20\d\d-\d\d-\d\dT")
         self.assertIsNotNone(system.session(os.getpid()))
 
 
