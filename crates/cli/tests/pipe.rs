@@ -3134,6 +3134,8 @@ fn a_stop_outlives_the_host() {
         )),
         "{out}"
     );
+    // The command wrote the record before it asked the host.
+    assert!(!out.contains("not on record"), "{out}");
     // The stop is on record, with its time and its reason.
     let record =
         json_of(&std::fs::read_to_string(bed.state().join("stopped")).expect("the record"));

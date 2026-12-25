@@ -455,6 +455,7 @@ $s = Read-Status
 if ($s.Out -match 'stopped') { Differs "the engine was stopped before" }
 $r = Stop-Timed 'stop-proof-running'
 Want $r 0 'stopped (stop-proof-running)'
+if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is not on record" }
 Test-Record $s.State 'stop-proof-running'
 $after = Test-Stopped 'stop-proof-running'
 if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
