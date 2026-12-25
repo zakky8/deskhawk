@@ -399,7 +399,12 @@ pub fn read(
 
     let nodes = tree::build_nodes(&walked, &facts, &extras, shift);
     let unread = walked.iter().map(|w| w.unread).enumerate();
-    let unread = unread.filter(|(_, u)| *u != Unread::Nothing).collect();
+    let mut unread: Vec<_> = unread.filter(|(_, u)| *u != Unread::Nothing).collect();
+    // Of a window that was cut, what is in an object can be missing here.
+    if !truncated {
+        let views = tree::tell_nothing(&walked, &extras).into_iter();
+        unread.extend(views.map(|i| (i, Unread::Contents)));
+    }
     let default_off = tree::default_is_off(&walked);
     let handles: Vec<Handle> = walked.into_iter().map(|w| w.handle).collect();
     let ms = started.elapsed().as_secs_f64() * 1000.0;

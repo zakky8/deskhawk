@@ -171,6 +171,7 @@ pub const STATE_EDITABLE: u64 = 1 << 7;
 pub const STATE_ENABLED: u64 = 1 << 8;
 pub const STATE_EXPANDABLE: u64 = 1 << 9;
 pub const STATE_EXPANDED: u64 = 1 << 10;
+pub const STATE_FOCUSABLE: u64 = 1 << 11;
 pub const STATE_FOCUSED: u64 = 1 << 12;
 pub const STATE_HORIZONTAL: u64 = 1 << 14;
 pub const STATE_ICONIFIED: u64 = 1 << 15;

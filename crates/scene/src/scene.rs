@@ -10,7 +10,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use deskhawk_core::{ChangeKind, Element, Rect, Scope, Step, MORE_ROWS_NOT_READ, ROWS_NOT_READ};
+use deskhawk_core::{ChangeKind, Element, Rect, Scope, Step};
+use deskhawk_core::{CONTENTS_NOT_TOLD, MORE_ROWS_NOT_READ, ROWS_NOT_READ};
 
 /// A runtime id as UI Automation reports it. Empty when the provider gave none.
 pub type RuntimeId = Vec<i32>;
@@ -412,10 +413,11 @@ pub fn close_at(all: &[Element], x: i32, y: i32) -> Option<&Element> {
         .find(|e| closes_window(e) && !e.offscreen && e.rect.contains(x, y))
 }
 
-/// Is this a list with rows that are not among the elements?
-pub fn leaves_rows_out(e: &Element) -> bool {
-    let says_so = |s: &String| s == ROWS_NOT_READ || s == MORE_ROWS_NOT_READ;
-    e.states.iter().any(says_so)
+/// Does this show something that is not among the elements: rows, or all of
+/// what is in it?
+pub fn leaves_something_out(e: &Element) -> bool {
+    let words = [ROWS_NOT_READ, MORE_ROWS_NOT_READ, CONTENTS_NOT_TOLD];
+    e.states.iter().any(|s| words.contains(&s.as_str()))
 }
 
 /// Does the element count as interactive by itself?
@@ -452,7 +454,7 @@ fn siblings(all: &[Element]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
 /// - `All` keeps every element.
 /// - `Text` keeps elements with a name or a non-empty value.
 /// - `Interactive` keeps an element when it has at least one action, or it
-///   has keyboard focus, or it is an edit, or rows of it are not read; and it
+///   has keyboard focus, or it is an edit, or what it shows is not read; and it
 ///   keeps a named `text` element when the sibling just before or just after
 ///   it is one of those (that is how a label sits beside its control).
 /// - With `offscreen` false, elements scrolled out of view are left out.
@@ -472,7 +474,7 @@ pub fn filter(all: &[Element], scope: Scope, max: usize, offscreen: bool) -> (Ve
             Scope::Text => !e.name.is_empty() || e.value.as_deref().is_some_and(|v| !v.is_empty()),
             Scope::Interactive => {
                 is_control(e)
-                    || leaves_rows_out(e)
+                    || leaves_something_out(e)
                     || (e.role == "text"
                         && !e.name.is_empty()
                         && (prev[i].is_some_and(|j| is_control(&all[j]))
@@ -1065,12 +1067,12 @@ mod tests {
     }
 
     #[test]
-    fn interactive_scope_keeps_a_list_whose_rows_are_not_read() {
+    fn interactive_scope_keeps_what_shows_something_that_is_not_read() {
         let win = node(&[1], 50032, "w", 0);
         let read = node(&[2], 50036, "", 1);
         let unread = node(&[3], 50036, "", 1);
         let mut all = build_elements(&[win, read, unread], &[1, 2, 3]);
-        for word in [ROWS_NOT_READ, MORE_ROWS_NOT_READ] {
+        for word in [ROWS_NOT_READ, MORE_ROWS_NOT_READ, CONTENTS_NOT_TOLD] {
             all[2].states = vec![word.to_string()];
             let (kept, _) = filter(&all, Scope::Interactive, 100, false);
             let refs: Vec<&str> = kept.iter().map(|e| e.r.as_str()).collect();

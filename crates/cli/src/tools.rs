@@ -21,7 +21,7 @@ use deskhawk_core::{
     RunState, Scope, SeeOptions, StepResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX,
     MAX_WAIT_MS,
 };
-use deskhawk_scene::scene::leaves_rows_out;
+use deskhawk_scene::scene::leaves_something_out;
 use serde_json::{json, Map, Value};
 
 use crate::audit::Audit;
@@ -1344,8 +1344,8 @@ impl Session {
         let (mut out, mut data) = self.open(&shown, &mut prev);
         format::find_hits(&mut out, &query.text, query.role.as_deref(), &hits);
         if hits.is_empty() {
-            let unread = self.unread_lists(&query.window);
-            format::unread_lists(&mut out, &unread);
+            let unread = self.not_read(&query.window);
+            format::not_read(&mut out, &unread);
             if !unread.is_empty() {
                 let refs: Vec<&str> = unread.iter().map(|hit| hit.element.r.as_str()).collect();
                 data.insert("not_read".into(), json!(refs));
@@ -1369,10 +1369,10 @@ impl Session {
         Ok(ToolReply::new(out, data, false))
     }
 
-    /// The lists in these windows with rows that are not among the elements, so
-    /// that a search does not find what is in one of them. Only the engine for
-    /// Linux leaves rows out, so nothing is read for this elsewhere.
-    fn unread_lists(&self, window: &WindowSel) -> Vec<FindHit> {
+    /// What these windows hold that shows something which is not among the
+    /// elements, so that a search does not find it. Only the engine for Linux
+    /// says so, so nothing is read for this elsewhere.
+    fn not_read(&self, window: &WindowSel) -> Vec<FindHit> {
         const MOST_WINDOWS: usize = 8;
         if !cfg!(any(target_os = "linux", test)) {
             return Vec::new();
@@ -1397,7 +1397,7 @@ impl Session {
             .filter_map(|w| self.desktop.see(w, &opts).ok());
         read.flat_map(|snap| {
             let window = snap.window;
-            let lists = snap.elements.into_iter().filter(leaves_rows_out);
+            let lists = snap.elements.into_iter().filter(leaves_something_out);
             lists
                 .map(|element| FindHit {
                     window: window.clone(),
@@ -1777,7 +1777,7 @@ mod tests {
     use super::*;
     use crate::fake::FakeDesktop;
     use crate::format::DETAIL_MAX;
-    use deskhawk_core::{MORE_ROWS_NOT_READ, ROWS_NOT_READ};
+    use deskhawk_core::{CONTENTS_NOT_TOLD, MORE_ROWS_NOT_READ, ROWS_NOT_READ};
     use std::cell::Cell;
 
     fn session() -> Session {
@@ -2699,6 +2699,21 @@ hint: that control is gone; call see or find again for fresh refs"
         let r = call(&mut s, "find", json!({"query": "zebra"}));
         assert!(
             r.text().ends_with("no matches for \"zebra\"\nnote: e12 table \"Save\" in \"Fake Notes\" has more rows than were read, so it can be in one of those; scroll the list and look for it again"),
+            "{}",
+            r.text()
+        );
+        assert_eq!(r.structured["not_read"], json!(["e12"]));
+
+        // And a view that tells of nothing in it, where scrolling is no help.
+        let fake = Arc::new(FakeDesktop::new());
+        fake.alter("e12", |e| {
+            (e.role, e.name) = ("pane".into(), String::new());
+            e.states.push(CONTENTS_NOT_TOLD.into());
+        });
+        let mut s = Session::new(fake, Audit::off(), Instant::now());
+        let r = call(&mut s, "find", json!({"query": "zebra"}));
+        assert!(
+            r.text().ends_with("no matches for \"zebra\"\nnote: e12 pane \"\" in \"Fake Notes\" tells nothing of what it shows, so it can be in there; look shows it, where it works"),
             "{}",
             r.text()
         );

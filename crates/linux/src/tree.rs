@@ -9,7 +9,7 @@ use deskhawk_core::{Rect, Result};
 use deskhawk_scene::scene::RawNode;
 
 use crate::roles::{self, Extra, Facts, Ifaces, TextUse, STATE_MANAGES_DESCENDANTS};
-use crate::roles::{ROLE_MENU, STATE_ENABLED, STATE_EXPANDED, STATE_IS_DEFAULT};
+use crate::roles::{ROLE_MENU, STATE_ENABLED, STATE_EXPANDED, STATE_FOCUSABLE, STATE_IS_DEFAULT};
 use crate::roles::{STATE_SELECTABLE, STATE_SELECTED, STATE_SENSITIVE, STATE_SHOWING};
 use crate::rows::Block;
 use crate::system::Handle;
@@ -69,6 +69,8 @@ pub enum Unread {
     Some,
     /// Any row, if it has rows.
     All,
+    /// All that it shows: see [`tell_nothing`].
+    Contents,
 }
 
 /// One object of the walk, in document order.
@@ -413,6 +415,31 @@ fn in_a_menu(walked: &[Walked]) -> Vec<bool> {
         out.push(inside);
     }
     out
+}
+
+/// Less than this in either direction is no view of anything.
+const VIEW: i32 = 64;
+
+/// Which objects take the focus and tell nothing of what they show: no name, no
+/// object in them, no text, value, choice or action. A program can draw a whole
+/// view of files like that. The icon view of Thunar 4.18.8 is one (seen
+/// 2026-12-24): its toolkit, exo 4.18.0, describes the icons in a way that
+/// GTK 3 does not ask for.
+pub fn tell_nothing(walked: &[Walked], extras: &[Extra]) -> Vec<usize> {
+    let holds: HashSet<usize> = walked.iter().filter_map(|w| w.parent).collect();
+    let tells = Ifaces::ACTION | Ifaces::TEXT | Ifaces::VALUE | Ifaces::SELECTION;
+    let there = STATE_FOCUSABLE | STATE_SHOWING;
+    let is_view = |(i, (w, extra)): &(usize, (&Walked, &Extra))| {
+        w.parent.is_some()
+            && !holds.contains(i)
+            && w.unread == Unread::Nothing
+            && w.row.states & there == there
+            && !w.row.ifaces.has(tells)
+            && w.row.name.trim().is_empty()
+            && extra.rect.is_some_and(|r| r.w >= VIEW && r.h >= VIEW)
+    };
+    let all = walked.iter().zip(extras).enumerate();
+    all.filter(is_view).map(|(i, _)| i).collect()
 }
 
 /// Turn the walk and what was read beside it into raw nodes. The first
@@ -823,6 +850,58 @@ mod tests {
             let presses: Vec<&str> = presses.map(|(w, _)| w.row.name.as_str()).collect();
             assert_eq!(presses, ["text", "size"]);
         }
+    }
+
+    /// Only a part of the window that takes the focus, is large enough and
+    /// tells nothing at all is taken for a view that keeps to itself.
+    #[test]
+    fn a_view_that_tells_nothing_of_what_it_shows_is_known() {
+        type Change = fn(&mut Fake, &mut Extra);
+        let flagged = |change: Change| {
+            let mut f = Fake::default();
+            f.add("win", ROLE_FRAME, &["scrolls"]);
+            f.add("scrolls", ROLE_SCROLL_PANE, &["view", "bar"]);
+            f.add("view", ROLE_PANEL, &[]);
+            f.add("bar", ROLE_SCROLL_BAR, &[]);
+            f.add("icon", ROLE_ICON, &[]);
+            for name in ["win", "scrolls", "view"] {
+                let row = f.rows.get_mut(&h(name)).unwrap();
+                row.states |= STATE_FOCUSABLE;
+                row.name.clear();
+            }
+            let place = Extra {
+                rect: Some(Rect::new(0, 0, 400, 300)),
+                ..Extra::default()
+            };
+            let mut view = place.clone();
+            change(&mut f, &mut view);
+            let (walked, _) = walk(&h("win"), &mut f, MAX_ELEMENTS).unwrap();
+            let mut extras = vec![place; walked.len()];
+            let at = walked.iter().position(|w| w.handle == h("view")).unwrap();
+            extras[at] = view;
+            let views = tell_nothing(&walked, &extras).into_iter();
+            let views = views.map(|i| walked[i].handle.clone());
+            views.collect::<Vec<_>>() == [h("view")]
+        };
+        fn row(f: &mut Fake) -> &mut Row {
+            f.rows.get_mut(&h("view")).unwrap()
+        }
+        assert!(flagged(|_, _| {}));
+        let tells: [Change; 9] = [
+            |f, _| row(f).name = "Drawing".into(),
+            |f, _| row(f).states &= !STATE_FOCUSABLE,
+            |f, _| row(f).states &= !STATE_SHOWING,
+            |f, _| row(f).ifaces.0 |= Ifaces::TEXT,
+            |f, _| row(f).ifaces.0 |= Ifaces::VALUE,
+            |f, _| row(f).ifaces.0 |= Ifaces::ACTION,
+            |f, _| row(f).ifaces.0 |= Ifaces::SELECTION,
+            |f, _| f.kids.get_mut(&h("view")).unwrap().push(h("icon")),
+            |_, view| view.rect = Some(Rect::new(0, 0, 400, VIEW - 1)),
+        ];
+        for (i, change) in tells.into_iter().enumerate() {
+            assert!(!flagged(change), "change {i}");
+        }
+        assert!(!flagged(|_, view| view.rect = None));
     }
 
     #[test]

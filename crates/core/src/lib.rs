@@ -245,6 +245,9 @@ pub const ROWS_NOT_READ: &str = "rows_not_read";
 /// The same where some of its rows or cells are among the elements, those that
 /// show, and it holds others.
 pub const MORE_ROWS_NOT_READ: &str = "more_rows_not_read";
+/// The state word of a part of a window that takes the keyboard focus and tells
+/// nothing of what it shows: no name, no text, no value and nothing in it.
+pub const CONTENTS_NOT_TOLD: &str = "contents_not_told";
 
 /// One control on screen.
 ///
@@ -274,7 +277,7 @@ pub struct Element {
     /// Any of: checked, unchecked, mixed, expanded, collapsed, selected,
     /// closes_window (the close button of the window's own title bar),
     /// rows_not_read ([`ROWS_NOT_READ`]), more_rows_not_read
-    /// ([`MORE_ROWS_NOT_READ`]).
+    /// ([`MORE_ROWS_NOT_READ`]), contents_not_told ([`CONTENTS_NOT_TOLD`]).
     pub states: Vec<String>,
     /// Any of: invoke, set, toggle, expand, select, scroll.
     pub actions: Vec<String>,

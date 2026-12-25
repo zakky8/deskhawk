@@ -10,7 +10,8 @@ use std::fmt::Write as _;
 use deskhawk_core::place::Display;
 use deskhawk_core::{
     shown_as_space, Change, ChangeKind, Effect, Element, ElementColors, ErrorCode, FindHit, Look,
-    Rect, RunState, SeeOptions, Snapshot, Status, StepResult, WindowInfo, MORE_ROWS_NOT_READ,
+    Rect, RunState, SeeOptions, Snapshot, Status, StepResult, WindowInfo, CONTENTS_NOT_TOLD,
+    MORE_ROWS_NOT_READ,
 };
 
 /// First line of every reply that carries text read from the screen.
@@ -570,21 +571,24 @@ pub fn find_hits(out: &mut String, query: &str, role: Option<&str>, hits: &[Find
     }
 }
 
-/// Lists with rows that were not searched, after a search that found nothing.
-pub fn unread_lists(out: &mut String, lists: &[FindHit]) {
-    for FindHit { window, element } in lists {
-        let list = format!(
+/// What shows something that was not searched, after a search that found
+/// nothing.
+pub fn not_read(out: &mut String, places: &[FindHit]) {
+    for FindHit { window, element } in places {
+        let place = format!(
             "{} {} {} in {}",
             plain(&element.r, 24),
             plain(&element.role, 24),
             quote(&element.name),
             quote(&window.title),
         );
-        let some = element.states.iter().any(|s| s == MORE_ROWS_NOT_READ);
-        let _ = if some {
-            writeln!(out, "note: {list} has more rows than were read, so it can be in one of those; scroll the list and look for it again")
+        let is = |word: &str| element.states.iter().any(|s| s == word);
+        let _ = if is(MORE_ROWS_NOT_READ) {
+            writeln!(out, "note: {place} has more rows than were read, so it can be in one of those; scroll the list and look for it again")
+        } else if is(CONTENTS_NOT_TOLD) {
+            writeln!(out, "note: {place} tells nothing of what it shows, so it can be in there; look shows it, where it works")
         } else {
-            writeln!(out, "note: the rows of {list} are not read, so it can be in one of them; look shows them, where it works")
+            writeln!(out, "note: the rows of {place} are not read, so it can be in one of them; look shows them, where it works")
         };
     }
 }

@@ -1624,6 +1624,7 @@ fn a_list_whose_rows_are_left_out_says_so_in_a_default_see() {
     for (unread, told) in [
         (Unread::All, "Files rows_not_read"),
         (Unread::Some, "Files more_rows_not_read"),
+        (Unread::Contents, "Files contents_not_told"),
     ] {
         fake.state().desk.unread = vec![(at.unwrap(), unread)];
         assert_eq!(named(&fake.desktop()), [told]);

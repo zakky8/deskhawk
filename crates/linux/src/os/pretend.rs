@@ -42,6 +42,8 @@ pub enum Kind {
     Switcher,
     /// Rows of a GTK 3 list, with one cell each: see [`Program::top`].
     Table,
+    /// A view that takes the focus and tells nothing of what it shows.
+    View,
 }
 
 /// The place of the table. The column headers are as high as one row.
@@ -113,6 +115,9 @@ impl Program {
         if path == "/list" && self.kind == Kind::Table {
             return there | STATE_MANAGES_DESCENDANTS;
         }
+        if path == "/list" && self.kind == Kind::View {
+            return there | STATE_FOCUSABLE;
+        }
         match item_of(path) {
             Some(item) if self.selected == Some(item) => there | STATE_SELECTED,
             _ => there,
@@ -148,6 +153,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
     let list_role = match p.kind {
         Kind::List => ROLE_LIST,
         Kind::Table => ROLE_TABLE,
+        Kind::View => ROLE_PANEL,
         _ => ROLE_PAGE_TAB_LIST,
     };
     macro_rules! say {
@@ -162,7 +168,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             say!(match property {
                 "IsEnabled" => Value::from(true),
                 "ToolkitName" => Value::from("GTK"),
-                "Version" if p.kind == Kind::Table => Value::from("3.24.41"),
+                "Version" if matches!(p.kind, Kind::Table | Kind::View) => Value::from("3.24.41"),
                 "Version" => Value::from("4.14.5"),
                 "NRows" if p.kind == Kind::Table => Value::from(p.items.len() as i32),
                 "NColumns" if p.kind == Kind::Table => Value::from(1),
@@ -201,6 +207,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             say!(vec![states as u32, (states >> 32) as u32])
         }
         "GetInterfaces" => say!(match at.as_str() {
+            "/list" if p.kind == Kind::View => vec![bus::ACCESSIBLE, bus::COMPONENT],
             "/list" => vec![bus::ACCESSIBLE, bus::COMPONENT, bus::SELECTION],
             _ if p.kind == Kind::Table => {
                 vec![bus::ACCESSIBLE, bus::COMPONENT, bus::ACTION, bus::TEXT]
@@ -216,7 +223,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             say!(paths.iter().map(|c| object(c)).collect::<Vec<_>>())
         }
         "GetExtents" => say!(match (at.as_str(), item) {
-            ("/window" | "/list", _) if p.kind == Kind::Table =>
+            ("/window" | "/list", _) if matches!(p.kind, Kind::Table | Kind::View) =>
                 (TABLE.x, TABLE.y, TABLE.w, TABLE.h),
             (_, Some(item)) if p.kind == Kind::Table => p.row_place(item),
             _ => (0, item.unwrap_or(0) as i32 * 20, 100, 20),

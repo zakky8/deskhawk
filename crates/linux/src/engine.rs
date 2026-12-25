@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::{
     Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status, WaitResult,
-    WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS, MORE_ROWS_NOT_READ,
-    ROWS_NOT_READ,
+    WaitUntil, WindowInfo, WindowSel, CONTENTS_NOT_TOLD, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    MORE_ROWS_NOT_READ, ROWS_NOT_READ,
 };
 use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
@@ -539,6 +539,7 @@ impl Engine {
                 Unread::Nothing => continue,
                 Unread::Some => MORE_ROWS_NOT_READ,
                 Unread::All => ROWS_NOT_READ,
+                Unread::Contents => CONTENTS_NOT_TOLD,
             };
             if let Some(list) = elements.get_mut(i) {
                 list.states.push(word.to_string());

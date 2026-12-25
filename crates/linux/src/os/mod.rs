@@ -1304,6 +1304,18 @@ mod tests {
         assert_eq!(offered, [true; 4]);
     }
 
+    #[test]
+    fn a_read_marks_a_view_that_tells_nothing_of_what_it_shows() {
+        for (kind, unread) in [
+            (Kind::View, vec![(1, Unread::Contents)]),
+            (Kind::Table, vec![]),
+        ] {
+            let p = Pretend::new(kind, &[], None);
+            let read = p.sys.read_window(p.window, Duration::from_secs(5)).unwrap();
+            assert_eq!((read.nodes.len(), read.unread), (2, unread));
+        }
+    }
+
     /// A list of windows waits less long for a program than a read does.
     #[test]
     fn a_window_of_a_program_that_is_still_busy_starting_is_read() {

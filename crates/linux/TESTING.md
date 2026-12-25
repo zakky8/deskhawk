@@ -572,8 +572,18 @@ Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
 - The rows of a list that manages them itself and is no table, such as the
   places in the GTK 3 file chooser (a `GtkListBox`). It has the state word
   `rows_not_read`, and a `find` without a match names it.
-- The items of the icon view of Thunar 4.18.8. Its view reports no children
-  and names nothing at any point that it is asked about, so nothing marks it.
+- The items of the icon view and the compact view of Thunar 4.18.8. The view
+  reports no children and names nothing at any point that it is asked about, and
+  its app has no object for them in its cache. The source code says why (read
+  2026-12-24): `exo-icon-view.c` of exo 4.18.0 hands its description of the icons
+  to the ATK registry, and `gtk_widget_real_get_accessible` of GTK 3.24.41 looks
+  there only for a widget whose class has no description of its own. This one
+  has that of the container it is derived from. The view has the state word
+  `contents_not_told`, and a `find` without a match names it. So has any other
+  part of a window that shows, takes the focus, is 64 pixels or more in both
+  directions and has no name, child, text, value, selection or action. In a
+  program made with GTK 4.14 or later none is marked, because the size is not
+  known there.
 - Wayland: real input, bringing a window to the front, the guard, the stop
   key and `look` (the portal routes are not built).
 - Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,
