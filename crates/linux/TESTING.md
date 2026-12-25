@@ -14,12 +14,13 @@ What ran:
   first one stood in. The programs were made with GTK 3, GTK 4, Qt 5 and Qt 6.
   That section says which versions and window managers, and what came of it.
 - On 2026-12-24 (UTC) `.github/scripts/linux-task-record.sh` ran ten tasks on
-  GitHub's hosted machine, on commit `b611208`: run 51659172447 of
+  GitHub's hosted machine, on commit `e4f8d32`: run 51673498983 of
   `.github/workflows/desktop-linux.yml`, started by hand. The system was Ubuntu
   24.04, and each task ran three times on a virtual X11 display (Xvfb with
   openbox) and in a headless Wayland session (weston 13), with Mousepad, Thunar,
   galculator and zenity. On X11 nine of them were carried out in every run.
-  Renaming a folder in Thunar never was: `find` had no match for the folder. On
+  Renaming a folder in Thunar never was: `find` had no match for the folder,
+  for the reason in "What is known to be missing". On
   Wayland picking from a short list and filling in a form were carried out in
   every run. The other eight stop there at `focus`, `menu` or `look`, which are
   not supported, or, for Thunar, at the same `find`. The script prints every
