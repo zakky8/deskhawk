@@ -950,7 +950,7 @@ class Programs(Quiet):
 
     CALC = (10, "win32calc", 1, 100)
 
-    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=()):
+    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=(), picture=12.3):
         state = {"ran": False, "looks": 0}
 
         class System(live.Windows):
@@ -1004,7 +1004,9 @@ class Programs(Quiet):
                 pass
 
             def wait_for_picture(self):
-                pass
+                if isinstance(picture, Exception):
+                    raise picture
+                return picture
 
             def stop(self, path):
                 return frames
@@ -1045,6 +1047,17 @@ class Programs(Quiet):
         self.assertEqual(record["ended_early"], "there is no film of a try")
         self.assertFalse(record["tries"][0]["passed"])
         self.assertEqual((self.says_no.call_count, record["tries"][0]["boxes_answered_no"]), (1, 2))
+
+    def test_the_time_to_the_first_picture_is_in_the_record_of_every_try(self):
+        record = self.one([], [], number=2, picture=41.7)
+        self.assertEqual([t["first_picture_seconds"] for t in record["tries"]], [41.7, 41.7])
+        page = live.page_of(record)
+        self.assertIn("- note-1: 41.7\n- note-2: 41.7\n", page)
+        self.assertIn("at most 90:", page)
+        record = self.one([], [], number=2, picture=OSError("no picture came, 90.1 seconds after"))
+        self.assertEqual([t["first_picture_seconds"] for t in record["tries"]], [None, None])
+        self.assertIn("90.1 seconds", record["tries"][0]["ended"])
+        self.assertIn("- note-1: none\n\nNew programs", live.page_of(record), "note-2 did not run")
 
     def test_a_process_id_that_was_given_out_again_is_a_new_program(self):
         self.assertIn("cmd", self.one([(30, "cmd", 1, 5)], [(30, "cmd", 1, 900)])["ended_early"])
@@ -1398,6 +1411,27 @@ class Film(Quiet):
         self.assertGreater(seen["many-last"]["colours"], 40)
         self.assertEqual({p.name for p in to.iterdir()}, {"black.png", "many.png"})
         self.assertEqual((to / "many.png").read_bytes()[16:24], struct.pack(">II", 640, 480))
+
+    def test_how_long_the_first_picture_may_take(self):
+        def wait(comes=None, ends=None):
+            clock = mock.Mock(at=1000.0)
+
+            def sleep(seconds):
+                clock.at += seconds
+                if comes is not None and clock.at >= 1000 + comes:
+                    (self.folder / "000000001.jpg").touch()
+
+            camera = live.Camera.__new__(live.Camera)
+            camera.folder, camera.began = self.folder, 1000.0
+            camera.child = mock.Mock(poll=lambda: 1 if ends is not None and clock.at >= 1000 + ends else None)
+            with mock.patch.multiple(live.time, monotonic=lambda: clock.at, sleep=sleep):
+                return camera.wait_for_picture()
+
+        with self.assertRaisesRegex(OSError, r"no picture came, 90\.\d seconds after"):
+            wait()
+        with self.assertRaisesRegex(OSError, r"the recorder ended, 3\.\d seconds after"):
+            wait(ends=3)
+        self.assertAlmostEqual(wait(comes=85), 85, delta=0.3)
 
     def test_no_picture_makes_no_film(self):
         self.assertEqual(live.film(self.folder, self.folder / "x.avi"), 0)
