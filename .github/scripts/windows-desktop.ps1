@@ -518,7 +518,8 @@ function Test-Stopped([string]$reason) {
     return $s
 }
 
-# The person lifts the stop, and a step runs again.
+# The person lifts the stop. The fresh host holds the stop key, and a step runs
+# again.
 function Resume-Yes([string]$folder, [string]$name) {
     $script:title = 'DeskHawk: let agents use this PC again?'
     $p = Start-Off $name @('resume')
@@ -536,6 +537,8 @@ function Resume-Yes([string]$folder, [string]$name) {
     $r = End-Off $p $name
     Want $r 0 'resumed: '
     if (Test-Path -LiteralPath (Join-Path $folder 'stopped')) { Differs "the stop is on record after the resume" }
+    $s = Read-Status
+    if ($s.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "the host that resume started has no stop key" }
     $r = Step act focus Notepad then key a
     Want $r 0 'confirmed'
 }
@@ -633,7 +636,7 @@ for ($try = 1; $try -le 3; $try++) {
     Want $r 0 'stopped (stop-proof-typing)'
     if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is not on record" }
     Test-Record $s.State 'stop-proof-typing'
-    if (-not $typist.WaitForExit(15000)) { Differs "the typing step went on for 15 s after the stop" }
+    if (-not $typist.WaitForExit(3000)) { Differs "the typing step went on for 3 s after the stop" }
     $r = End-Off $typist 'typing'
     Want $r 1 'stop-proof-typing'
     $lines = @($r.Out -split "`n" | Where-Object { $_ -match '^\s*\d+\. type ' })

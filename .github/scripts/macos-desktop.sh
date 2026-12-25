@@ -187,6 +187,8 @@ if press_soon No; then
   if press_yes; then
     wait $pid; cat r2.txt
     grep -q '^resumed' r2.txt || { echo "Yes did not lift the stop"; fail=1; }
+    step status | tee st2.txt
+    grep -qE '^capabilities: (.* )?stop_key( |$)' st2.txt || { echo "the host that resume started has no stop key"; fail=1; }
     sleep 5
     step see --window Calculator --max 120 | tee see.txt
     seven=$(ref '7|seven')

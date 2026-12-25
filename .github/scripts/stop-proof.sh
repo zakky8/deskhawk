@@ -6,6 +6,7 @@
 #   proof_seven    what `ref` takes for its 7 button
 #   proof_no_box   why nobody can answer the box of `resume`; empty when
 #                  proof_yes PID presses Yes twice for that resume
+# After each resume the fresh host must hold the stop key.
 # For proof_stop_typing it also has, for the window that is typed into:
 #   typing_open N  open it for the Nth try; sets typing_window, and
 #                  typing_before to what typing_chars would print
@@ -70,6 +71,9 @@ proof_stopped() { # proof_stopped REASON: status says so and a step is refused
   want_code 1
   want "stopped: $1"
 }
+has_stop_key() { # the status in $out lists it
+  echo "$out" | grep -qE '^capabilities: (.* )?stop_key( |$)'
+}
 proof_works() { # a step runs
   proof see --window "$proof_app" --max 120
   echo "$out" > see.txt
@@ -104,6 +108,8 @@ proof_resume() { # the person lifts the stop, and a step runs again
   want_code 0
   want 'resumed: '
   [ ! -e "$proof_state/stopped" ] || differs "the stop is on record after the resume"
+  proof status
+  has_stop_key || differs "the host that resume started has no stop key"
   sleep 3
   proof_works
 }
@@ -177,9 +183,9 @@ proof_stop_typing() {
     want_not 'not on record'
     want_in_time
     proof_on_record stop-proof-typing
-    until_s=$((SECONDS + 15))
+    until_s=$((SECONDS + 3))
     while kill -0 "$typist" 2>/dev/null && [ $SECONDS -lt $until_s ]; do sleep 0.2; done
-    if kill "$typist" 2>/dev/null; then differs "the typing step went on for 15 s after the stop"; fi
+    if kill "$typist" 2>/dev/null; then differs "the typing step went on for 3 s after the stop"; fi
     wait "$typist"; code=$?; typist=""
     out=$(cat proof-typing.txt); echo "$out" | cut -c1-300; echo "[exit $code]"
     want_code 1
