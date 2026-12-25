@@ -176,10 +176,11 @@ const ANSWER_MS: u32 = 500;
 
 /// Does the window take messages? The system can read a hung window without
 /// an error and see its frame only, so before something is called absent the
-/// window has to answer.
+/// window has to answer. The ghost window that the system puts in the place of
+/// a hung one can answer, and has none of its controls.
 pub(crate) fn answered(info: &WindowInfo) -> Result<()> {
     let hwnd = winlist::hwnd_of(info.id);
-    if uia::answers(hwnd, ANSWER_MS) {
+    if !winlist::hangs(info.id) && uia::answers(hwnd, ANSWER_MS) {
         Ok(())
     } else if winlist::exists(info.id) {
         Err(Error::timeout("the app does not answer"))
@@ -417,11 +418,7 @@ impl Engine {
 
     /// A read that failed because the window went away is "not found".
     fn window_error(&self, id: u64, e: Error) -> Error {
-        if e.code == ErrorCode::StaleRef || (e.code == ErrorCode::Os && !winlist::exists(id)) {
-            Error::not_found("the window closed")
-        } else {
-            e
-        }
+        e.of_window(|| Some(winlist::exists(id)))
     }
 
     fn woke_chromium(&self, id: u64) -> bool {

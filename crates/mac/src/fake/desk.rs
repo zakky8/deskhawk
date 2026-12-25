@@ -100,6 +100,8 @@ pub(crate) struct Desk {
     reaches: Vec<usize>,
     /// The app does not say in time what its fields hold.
     pub keeps_fields: bool,
+    /// Something of the window goes away during every read of it.
+    pub goes_stale: bool,
     /// The window of the app that lies over another one is a sheet of it.
     pub sheet: bool,
     /// The app does not say in time whether the window with the keys is one.
@@ -172,6 +174,7 @@ impl Default for Desk {
             held: HeldWindows::default(),
             reaches: Vec::new(),
             keeps_fields: false,
+            goes_stale: false,
             sheet: false,
             keeps_sheets: false,
             hides: None,
@@ -290,6 +293,9 @@ impl Desk {
         let reaches = (!self.reaches.is_empty()).then(|| self.reaches.remove(0));
         if reaches == Some(0) {
             return Err(Error::timeout("the app did not answer in time"));
+        }
+        if self.goes_stale {
+            return Err(Error::stale("the element is gone"));
         }
         if self.keeps_fields {
             nodes.iter_mut().for_each(|node| node.value = None);

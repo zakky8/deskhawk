@@ -97,6 +97,19 @@ pub fn pick_ax_window(rect: Rect, title: &str, candidates: &[AxWindow]) -> Optio
     }
 }
 
+/// [`pick_ax_window`] for a read. When the app did not tell of one of its
+/// windows (`left_out`), that can be the listed one. Then only a window at the
+/// listed place is taken, not another one for its title or size.
+pub fn pick_for_read(
+    rect: Rect,
+    title: &str,
+    candidates: &[AxWindow],
+    left_out: bool,
+) -> Option<usize> {
+    pick_ax_window(rect, title, candidates)
+        .filter(|i| !left_out || near(&candidates[*i].rect, &rect))
+}
+
 /// Why a step asks nothing of a window that another one looks like.
 const LOOK_ALIKE: &str = "the app has another window with the same place, title or size, and which of the two this one is cannot be told, so nothing was asked of either; move one of them by hand first";
 
@@ -603,6 +616,22 @@ mod tests {
         );
         assert_eq!(pick_ax_window(Rect::new(0, 0, 1, 1), "", &c), None);
         assert_eq!(pick_ax_window(r(0, 0), "", &[]), None);
+    }
+
+    #[test]
+    fn another_window_is_not_read_for_one_the_app_did_not_tell_of() {
+        let other = [AxWindow {
+            rect: Rect::new(5, 5, 640, 480),
+            title: "Notes".into(),
+            minimized: false,
+        }];
+        let same_size = Rect::new(900, 900, 640, 480);
+        for (rect, title) in [(same_size, ""), (Rect::new(0, 0, 9, 9), "Notes")] {
+            assert_eq!(pick_for_read(rect, title, &other, false), Some(0));
+            assert_eq!(pick_for_read(rect, title, &other, true), None);
+        }
+        let there = Rect::new(6, 5, 640, 480);
+        assert_eq!(pick_for_read(there, "", &other, true), Some(0));
     }
 
     #[test]

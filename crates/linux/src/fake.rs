@@ -1795,7 +1795,9 @@ fn nothing_is_called_gone_or_searched_that_could_not_be_read() {
     let windows = [WindowSel::Focused, WindowSel::Id(1), WindowSel::All];
     let silent = Error::timeout("the app did not answer within 1500 ms");
     let lost = Error::os("the connection broke");
-    for (error, cut) in [(Some(silent), false), (Some(lost), false), (None, true)] {
+    let stale = Error::stale("the window is gone");
+    let fails = [silent, lost, stale].map(|e| (Some(e), false));
+    for (error, cut) in fails.into_iter().chain([(None, true)]) {
         let fake = editor();
         let d = fake.desktop();
         fake.state().read_error = error.clone();
@@ -1813,9 +1815,14 @@ fn nothing_is_called_gone_or_searched_that_could_not_be_read() {
         assert!(found.hits.is_empty());
         assert_eq!(found.unread.len(), 1, "{found:?}");
         if let Some(error) = &error {
-            assert_eq!(found.unread[0].why.code, error.code);
+            // The window is still there, so it has not closed.
+            let code = match error.code {
+                ErrorCode::StaleRef => ErrorCode::Os,
+                code => code,
+            };
+            assert_eq!(found.unread[0].why.code, code);
             let one = d.find(&query(&WindowSel::Focused), 10).unwrap_err();
-            assert_eq!(one.code, error.code);
+            assert_eq!(one.code, code);
         }
 
         fake.state().read_error = None;

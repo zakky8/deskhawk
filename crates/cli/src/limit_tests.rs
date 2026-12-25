@@ -3494,6 +3494,49 @@ fn a_control_is_not_called_gone_while_its_app_does_not_answer() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Windows hides a hung window and shows a ghost with its title in its place.
+/// Here the ghost is the other app's window.
+#[test]
+fn a_control_is_not_called_gone_when_a_ghost_stands_for_its_window() {
+    let (desktop, lim, dir) = limited("ghost", Some(&["fakeedit"]));
+    let query = |window: &WindowSel| Query {
+        window: window.clone(),
+        text: "no such control".into(),
+        role: None,
+    };
+    let gone = |window: &WindowSel| WaitUntil::Element {
+        query: query(window),
+        present: false,
+    };
+    // It was listed while it answered.
+    lim.windows().unwrap();
+    desktop.act(
+        &[Step::Focus {
+            window: WindowSel::Id(NOTES_ID),
+        }],
+        true,
+    );
+    desktop.close(EDITOR_ID, "fakeedit");
+    let windows = [
+        WindowSel::Focused,
+        WindowSel::Title("notes".into()),
+        WindowSel::Id(EDITOR_ID),
+        WindowSel::All,
+    ];
+    for hung in [true, false] {
+        desktop.silence(NOTES_ID, hung);
+        desktop.silence(EDITOR_ID, hung);
+        for window in &windows {
+            let met = lim.wait(0, &gone(window), 120).unwrap().met;
+            assert_eq!(met, !hung, "{window:?}");
+        }
+        let found = lim.search(&query(&WindowSel::All), 10).unwrap();
+        let unread: Vec<u64> = found.unread.iter().map(|u| u.window.id).collect();
+        assert_eq!(unread, if hung { vec![EDITOR_ID] } else { vec![] });
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn only_a_ref_right_before_a_name_in_quotes_is_taken_from_a_menu_text() {
     let several = "\"Copy\" fits 2 items in \"Edit\": e30 \"Copy\", e31 \"Copy\"; \

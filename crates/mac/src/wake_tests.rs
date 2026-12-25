@@ -874,3 +874,18 @@ fn a_panic_while_an_app_is_asked_leaves_no_later_reader_waiting() {
     names(&desk);
     assert!(started.elapsed() < Duration::from_secs(3));
 }
+
+#[test]
+fn a_part_that_goes_away_during_a_read_does_not_mean_that_the_window_closed() {
+    let (sys, desk) = desktop(config(), vec![]);
+    sys.lock().desk.goes_stale = true;
+    assert!(!desk.wait(0, &deep(false), 120).unwrap().met);
+    let found = search_all(&desk, "Deep");
+    assert_eq!(found.unread.len(), 1, "{found:?}");
+    assert_eq!(found.unread[0].why.code, ErrorCode::Os);
+
+    // It has closed.
+    sys.lock().windows.clear();
+    assert!(desk.wait(0, &deep(false), 2_000).unwrap().met);
+    assert!(search_all(&desk, "Deep").unread.is_empty());
+}

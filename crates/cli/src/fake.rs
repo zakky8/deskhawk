@@ -1808,6 +1808,10 @@ impl Desktop for FakeDesktop {
         self.lock().owners.get(&window).copied()
     }
 
+    fn hangs(&self, window: u64) -> bool {
+        self.lock().silent.contains(&window)
+    }
+
     fn front(&self) -> Option<u64> {
         let g = self.lock();
         let listed = g.windows.iter().find(|w| w.info.focused);

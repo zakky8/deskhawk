@@ -531,12 +531,11 @@ impl Engine {
             .sys
             .read_window(info, self.read_deadline())
             .map_err(|e| {
-                // A read that failed because the window went away is "not found".
-                if e.code == ErrorCode::StaleRef {
-                    Error::not_found("the window closed")
-                } else {
-                    e
-                }
+                e.of_window(|| {
+                    let list = self.windows().ok()?;
+                    let listed = list.iter().any(|w| w.id == info.id);
+                    Some(listed || self.sys.still_there(info.id))
+                })
             })?;
         Ok(self.commit(info, out))
     }
