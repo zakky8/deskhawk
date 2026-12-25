@@ -27,13 +27,16 @@ name: Live model run
 # The locks. A model is asked only when all of this is true:
 # - The repository variable LIVE_MODEL_RUN holds the full id of the newest commit of
 #   this pull request. Any other commit gets jobs 1 and 2 only.
-# - This file, live_run.py and live_record.ps1 are the same in that commit and on
-#   main. So a pull request that changes them can only rehearse.
+# - The pull request goes to main, and this file, live_run.py and live_record.ps1 are
+#   the same in its newest commit and on main. So a pull request that changes them
+#   can only rehearse.
 # - The environment "live-model-run" exists and has a required reviewer. That person
 #   has to approve the job "The model" in every run. When a workflow names an
 #   environment that does not exist, GitHub makes one without any rule, and that is
 #   why this is looked at first.
-# What the locks do not do: a labelled pull request runs its own copy of this file. A
+# What the locks do not do: they do not check DeskHawk's own code. The program that
+# the model uses is built from the branch, so read all of its changes before you
+# approve. And a labelled pull request runs its own copy of this file. A
 # branch that takes the locks out has taken them out, and the job "Locks" too is only
 # as good as the branch that brings it. They stop mistakes and a commit that nobody
 # looked at, and not a branch that was made to get around them. Outside the reach of a
@@ -56,8 +59,8 @@ name: Live model run
 # Notepad and Calculator only, and is set and tested before the model is asked;
 # the script does not pass on key chords that belong to Windows; a terminal, a
 # browser or a file manager that is new after a try ends the run (the menus of
-# Notepad can open a browser, and that is seen only then); the repository token can only read; the access token is only in the memory of the
-# script. What does not: the account of a hosted machine is an administrator, the
+# Notepad can open a browser, and that is seen only then); the repository token can
+# only read; the access token is only in the memory of the script. What does not: the account of a hosted machine is an administrator, the
 # "Save As" window of Notepad can show and overwrite files, and another program of
 # this account could read the memory of the script or ask GitHub for an identity
 # token. A file that the model saves in the right place could run as a program
@@ -147,6 +150,7 @@ jobs:
     if: >-
       github.run_attempt == 1 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
       vars.LIVE_MODEL_RUN == github.event.pull_request.head.sha
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -181,6 +185,7 @@ jobs:
     if: >-
       github.run_attempt == 1 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == 'main' &&
       vars.LIVE_MODEL_RUN == github.event.pull_request.head.sha
     environment: live-model-run
     runs-on: windows-latest
