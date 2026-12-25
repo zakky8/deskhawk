@@ -231,6 +231,18 @@ fn only_the_app_that_is_read_is_asked() {
 }
 
 #[test]
+fn a_look_as_it_is_asks_no_app() {
+    let (sys, desk) = desktop(config(), vec![(NOTES, electron(1))]);
+    let seen = desk.see_as_it_is(&WindowSel::Focused, &SeeOptions::default());
+    assert!(!seen.unwrap().elements.is_empty());
+    assert!(sys.lock().switches.asked.is_empty());
+    assert_eq!(turned(&sys), []);
+    // The next look at the window itself asks it.
+    assert!(has_deep(&desk));
+    assert_eq!(turned(&sys), [(NOTES, true)]);
+}
+
+#[test]
 fn an_app_without_the_switch_is_left_alone() {
     let (sys, desk) = desktop(config(), Vec::new());
     let started = Instant::now();

@@ -2225,12 +2225,23 @@ impl Limited {
 
     /// A window with every element of it, read now. `None` when it is gone.
     fn read_whole(&self, window: &WindowSel) -> Result<Option<Snapshot>> {
+        self.read_all_of(window, true)
+    }
+
+    /// [`Self::read_whole`]. Unless the caller `named` the window, nothing is
+    /// set in its app for it.
+    fn read_all_of(&self, window: &WindowSel, named: bool) -> Result<Option<Snapshot>> {
         let opts = SeeOptions {
             scope: Scope::All,
             max: usize::MAX,
             offscreen: true,
         };
-        match self.inner.see(window, &opts) {
+        let read = if named {
+            self.inner.see(window, &opts)
+        } else {
+            self.inner.see_as_it_is(window, &opts)
+        };
+        match read {
             Ok(snap) => Ok(Some(snap)),
             Err(e) if e.code == ErrorCode::NotFound => Ok(None),
             Err(e) => Err(unread(&e)),
@@ -2262,7 +2273,7 @@ impl Limited {
             None => self.list()?.iter().map(|w| w.id).collect(),
         };
         for window in windows {
-            let snap = match self.read_whole(&WindowSel::Id(window)) {
+            let snap = match self.read_all_of(&WindowSel::Id(window), known.is_some()) {
                 Ok(Some(snap)) => snap,
                 Ok(None) if known.is_some() => {
                     return Err(Error::stale(format!("{r} is gone: its window closed")))

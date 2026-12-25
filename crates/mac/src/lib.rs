@@ -229,6 +229,10 @@ impl Desktop for MacDesktop {
         self.engine.see(window, opts)
     }
 
+    fn see_as_it_is(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        self.engine.see_as_it_is(window, opts)
+    }
+
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
         self.engine.find(query, max)
     }

@@ -930,6 +930,17 @@ impl Engine {
     pub fn see(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
         let info = self.resolve(window)?;
         let read_ms = self.ensure_shown(&info)?;
+        self.shown(info, opts, read_ms)
+    }
+
+    /// [`Self::see`] without asking the app for its full tree.
+    pub fn see_as_it_is(&self, window: &WindowSel, opts: &SeeOptions) -> Result<Snapshot> {
+        let info = self.resolve(window)?;
+        let read_ms = self.ensure_current(&info)?;
+        self.shown(info, opts, read_ms)
+    }
+
+    fn shown(&self, info: WindowInfo, opts: &SeeOptions, read_ms: f64) -> Result<Snapshot> {
         let read_ms = self.await_full_tree(&info, None)?.unwrap_or(read_ms);
         self.track(info.id, info.pid);
         let scene = lock(&self.scene);
