@@ -6,6 +6,12 @@
 #   proof_seven    what `ref` takes for its 7 button
 #   proof_no_box   why nobody can answer the box of `resume`; empty when
 #                  proof_yes PID presses Yes twice for that resume
+# For proof_stop_typing it also has, for the window that is typed into:
+#   typing_open N  open it for the Nth try; sets typing_window, and
+#                  typing_before to what typing_chars would print
+#   typing_grew    whether it holds more text than it did then
+#   typing_chars   how many characters without line ends it holds, once it
+#                  takes no more
 #
 # Each case prints `stop-proof: <case>: ok`, or a line for all that differed.
 
@@ -14,6 +20,7 @@
 proof_limit=12
 proof_no_box=""
 frozen=""
+typist=""
 
 # macOS has no `timeout`; an alarm outlives the exec there.
 bounded() { # bounded SECONDS COMMAND...: end the command after that time
@@ -21,9 +28,10 @@ bounded() { # bounded SECONDS COMMAND...: end the command after that time
   else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; fi
 }
 
-# However the script ends, no host stays frozen, and a host that was frozen
-# is ended.
+# However the script ends, no typing goes on, no host stays frozen, and a
+# host that was frozen is ended.
 proof_end() {
+  [ -n "$typist" ] && kill "$typist" 2>/dev/null
   [ -n "$frozen" ] && kill -0 "$frozen" 2>/dev/null || return 0
   kill -CONT "$frozen" 2>/dev/null
   bounded 20 "$D" serve --shutdown >/dev/null 2>&1
@@ -80,8 +88,16 @@ proof_resume() { # the person lifts the stop, and a step runs again
     XDG_STATE_HOME=$(mktemp -d); export XDG_STATE_HOME
     return
   fi
-  echo; echo "\$ deskhawk resume"
-  bounded 90 "$D" resume > proof-resume.txt 2>&1 & asked=$!
+  for _ in 1 2; do
+    echo; echo "\$ deskhawk resume"
+    bounded 90 "$D" resume > proof-resume.txt 2>&1 & asked=$!
+    sleep 1
+    # At most four boxes come up in a minute. For one more the reply comes at
+    # once and says how long to wait.
+    pause=$(sed -n 's/.*questions within a minute.* wait \([0-9][0-9]*\) seconds.*/\1/p' proof-resume.txt)
+    [ -n "$pause" ] || break
+    cat proof-resume.txt; wait "$asked"; sleep $((pause + 1))
+  done
   proof_yes "$asked" || differs "the Yes of the resume box could not be pressed"
   wait "$asked"; code=$?
   out=$(cat proof-resume.txt); echo "$out"; echo "[exit $code]"
@@ -129,6 +145,70 @@ proof_stop_no_host() {
   proof_done
 }
 
+# One `act` with 31 `type` steps of 10,000 characters. By the pauses between
+# its keys alone that takes over half a minute, so it is still at work when the
+# stop comes, however slow the machine is. The stop is sent once the field has
+# taken some of the text. It can fall between two steps: then no step was cut,
+# and the case is tried again.
+proof_stop_typing() {
+  proof_case 'stop while a step types'
+  awk 'BEGIN {
+    for (i = 0; i < 200; i++) text = text sprintf("7qz%04d0123456789abcdefghijkmnopqrstuvwxyz0123456\\n", i)
+    printf "[{\"focus\":\"WINDOW\"}"
+    for (i = 0; i < 31; i++) printf ",{\"type\":\"%s\"}", text
+    print "]" }' > proof-steps.txt
+  for try in 1 2 3; do
+    proof_status
+    want_not 'stopped'
+    was=$proof_host
+    typing_open "$try" || { differs "test setup: the window to type into was not found"; return; }
+    sed "s/WINDOW/$typing_window/" proof-steps.txt > proof-steps.json
+    echo; echo "\$ deskhawk act --json proof-steps.json   (31 times 10000 characters)"
+    "$D" act --changes none --json proof-steps.json > proof-typing.txt 2>&1 & typist=$!
+    seen=""; until_s=$((SECONDS + 30))
+    while [ -z "$seen" ] && [ $SECONDS -lt $until_s ] && kill -0 "$typist" 2>/dev/null; do
+      if typing_grew; then seen=yes; else sleep 0.1; fi
+    done
+    [ -n "$seen" ] || differs "test setup: no typed text came into the field"
+    kill -0 "$typist" 2>/dev/null || differs "the typing ended before the stop"
+    proof stop stop-proof-typing
+    want_code 0
+    want 'stopped (stop-proof-typing)'
+    want_not 'not on record'
+    want_in_time
+    proof_on_record stop-proof-typing
+    until_s=$((SECONDS + 15))
+    while kill -0 "$typist" 2>/dev/null && [ $SECONDS -lt $until_s ]; do sleep 0.2; done
+    if kill "$typist" 2>/dev/null; then differs "the typing step went on for 15 s after the stop"; fi
+    wait "$typist"; code=$?; typist=""
+    out=$(cat proof-typing.txt); echo "$out" | cut -c1-300; echo "[exit $code]"
+    want_code 1
+    want 'stop-proof-typing'
+    cut=$(echo "$out" | grep -E '^ *[0-9]+\. type .*stop-proof-typing; [0-9]+ of 10000 characters had been typed' |
+      sed -E 's/.*; ([0-9]+) of 10000 characters had been typed.*/\1/' | head -1)
+    whole=$(echo "$out" | grep -E '^ *[0-9]+\. type .*\(input, ' | grep -vc 'characters had been typed')
+    told=$((whole * 10000 + ${cut:-0}))
+    told=$((told - told / 50))   # every 50th is a line end
+    proof_stopped stop-proof-typing
+    [ "$proof_host" = "$was" ] || differs "another host answered after the stop"
+    proof act type 7qzafter
+    want_code 1
+    want 'stopped: stop-proof-typing'
+    after=$(typing_chars)
+    grown=$((${after:-0} - typing_before))
+    echo "without line ends, the reply says that $told characters went out, and the field has $grown more"
+    if [ "$grown" -le 0 ] || [ "$grown" -ge 303800 ]; then differs "the field took $grown of 303800 characters"; fi
+    [ "$grown" -le "$told" ] || differs "more was typed than the reply says"
+    [ "$grown" -ge "$told" ] || echo "note: the app did not take all that was sent"
+    proof_no_text
+    proof_resume
+    if [ -n "$cut" ] || [ "$proof_bad" -ne 0 ]; then break; fi
+    echo "try $try: the stop fell between two type steps"
+  done
+  [ -n "$cut" ] || differs "no try cut a step short, so none says how far it got"
+  proof_done
+}
+
 # The last case: it leaves the stop on record.
 proof_stop_frozen() {
   proof_case 'stop against a frozen host'
@@ -140,6 +220,8 @@ proof_stop_frozen() {
   sleep 1
   case "$(ps -o stat= -p "$frozen")" in T*) ;; *) differs "the host is not frozen" ;; esac
   proof stop stop-proof-frozen
+  # Read while the host still cannot have written it.
+  proof_on_record stop-proof-frozen
   kill -CONT "$frozen"
   want_code 3
   want 'the stop is on record in '
@@ -157,9 +239,13 @@ proof_stop_frozen() {
   proof_done
 }
 
-proof_logged() { # proof_logged TEXT STEP: the log has the step and not the text
-  if grep -rqF -- "$1" "$proof_audit"; then differs "the text of a step is in the audit log"; fi
-  grep -rqF -- "\"step\":\"$2\"" "$proof_audit" || differs "the audit log has no line for: $2"
+# Every text that is typed or set here begins with 7qz, which is nowhere else.
+# So this finds a text that the log has cut too.
+proof_no_text() {
+  if grep -rqF 7qz "$proof_audit"; then differs "the text of a step, or its beginning, is in the audit log"; fi
+}
+proof_logged() { # proof_logged STEP: the log has a line for this step
+  grep -rqF -- "\"step\":\"$1\"" "$proof_audit" || differs "the audit log has no line for: $1"
 }
 # proof_log APP: type into that app's window and set its text, read both back.
 # proof_log: without an app both steps are refused, and are lines all the same.
@@ -189,7 +275,8 @@ proof_log() {
     proof see --window "$window" --scope all --max 200
     want "$given"
   fi
-  proof_logged "$typed" "type <${#typed} chars>"
-  proof_logged "$given" "set $control <${#given} chars>"
+  proof_no_text
+  proof_logged "type <${#typed} chars>"
+  proof_logged "set $control <${#given} chars>"
   proof_done
 }
