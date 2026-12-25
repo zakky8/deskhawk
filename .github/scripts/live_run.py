@@ -101,15 +101,17 @@ REFUSED_NAMES = [
 # (two ways) and the Task Manager. None of them ends the session.
 CHORDS = ["win+e", "win+r", "win+1", "win", "ctrl+esc", "alt+tab", "alt+esc", "ctrl+shift+esc"]
 # No task needs one of these programs, and the app limit should keep them away. One
-# that is new after a try ends the run, whoever started it. rundll32 is not in the
-# list, because the hosted machine starts it by itself; the record names it all the
-# same.
+# that is new after a try ends the run, whoever started it.
 WATCHED = {
     "cmd", "powershell", "powershell_ise", "pwsh", "wt", "windowsterminal", "bash", "wsl",
     "msedge", "chrome", "firefox", "iexplore", "mshta", "wscript", "cscript",
     "regedit", "mmc", "taskmgr", "regsvr32", "msiexec",
     "python", "pythonw", "py", "node", "java", "javaw", "sh", "perl",
 }  # fmt: skip
+# Shows parts of other programs, such as a page of the settings. The hosted machine also
+# starts it by itself, without a window. So only a window of it ends the run, and the
+# record says for each try whether it had one.
+LOADER = "rundll32"
 # After so many seconds no new try begins, so that the last one ends well before
 # the time limit of the step in the workflow.
 BEGIN_SECONDS = 50 * 60
@@ -818,19 +820,23 @@ class Windows:
 
     def snapshot(self, untitled=False):
         """Every program with its start time, and every window on the screen that has a
-        title. With `untitled` also the others, such as the one of Alt+Tab. Services and
-        tasks of Windows run in session 0, which has no desktop: they come and go by
-        themselves and are left out, unless this script runs there too."""
+        title. With `untitled` also the others, such as the one of Alt+Tab. Those of
+        rundll32 are always there, with a title or without. Services and tasks of
+        Windows run in session 0, which has no desktop: they come and go by themselves
+        and are left out, unless this script runs there too."""
         names = {pid: name for pid, (name, _) in self.processes().items()}
         if self.session(os.getpid()) != 0:
             names = {pid: name for pid, name in names.items() if self.session(pid) != 0}
         shown = {}
         for handle in self.windows():
-            title = self.title(handle) if self.on_screen(handle) else ""
-            if untitled and not title and self.on_screen(handle):
+            if not self.on_screen(handle):
+                continue
+            owner = names.get(self.owner(handle), "?")
+            title = self.title(handle)
+            if not title and (untitled or owner == LOADER):
                 title = self.kind(handle)
             if title:
-                shown[handle] = (names.get(self.owner(handle), "?"), title)
+                shown[handle] = (owner, title)
         return {"programs": {(pid, name, self.start_time(pid)) for pid, name in names.items()}, "windows": shown}
 
 
@@ -845,11 +851,21 @@ def newcomers(before, after, own=()):
 
 
 def strangers(programs, windows):
-    """The newcomers that the app limit should have kept away: a watched program, and
-    any window of the file manager, which is also the program of the Run box."""
+    """The newcomers that the app limit should have kept away: a watched program, any
+    window of the file manager, which is also the program of the Run box, and any window
+    of rundll32. Two things pass: a program that is in no list, which is only written
+    down, and a program that started and ended before anybody looked."""
     found = {p for p in programs if p in WATCHED}
-    found |= {f"{name} ({title[:60]})" for name, title in windows if name in WATCHED or name == "explorer"}
+    found |= {f"{name} ({title[:60]})" for name, title in windows if name in WATCHED or name in ("explorer", LOADER)}
     return sorted(found)
+
+
+def loader_seen(programs, windows):
+    """What the record says about a rundll32 that is new after a try."""
+    titles = [title[:60] for name, title in windows if name == LOADER]
+    if titles:
+        return f"with a window ({', '.join(titles)})"
+    return "without a window" if LOADER in programs else "none"
 
 
 def end_programs(names):
@@ -1057,6 +1073,7 @@ def new_result():
         "refused_keys": 0,
         "under_way": 0,
         "assumed": 0,
+        "first_picture_seconds": None,
     }
 
 
@@ -1752,14 +1769,14 @@ def outcome(result, cost):
         "under_way": result["under_way"],
         "last_words": result["last_words"],
         "film": "",
-        "first_picture_seconds": None,
+        "first_picture_seconds": result["first_picture_seconds"],
         "end_run": result["end_run"],
         "steps": [{k: v for k, v in s.items() if k != "reply"} for s in result["steps"]],
     }
 
 
 def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for, result, note, first):
-    camera = desk = nobody = before = picture = None
+    camera = desk = nobody = before = None
     passed, told, frames, trouble = False, "", 0, []
     programs, windows = [], []
 
@@ -1785,8 +1802,9 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
             for file in folder.iterdir():
                 subprocess.Popen(["notepad.exe", str(file)], env=bare_env())
             camera = Camera(out / f"pictures-{name}")
-            picture = camera.wait_for_picture()
-            say(f"first picture of the film after {picture} seconds")
+            result["first_picture_seconds"] = camera.wait_for_picture()
+            say(f"first picture of the film after {result['first_picture_seconds']} seconds")
+            note()
         desk = desk_for(program, fake, out / f"desk-{name}")
         if fake:
             # Each pretend desktop is a new one, so it has no limit yet.
@@ -1846,10 +1864,10 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
         "checker": told,
         "checker_passed": bool(passed),
         "film": f"{name}.avi" if frames else "",
-        "first_picture_seconds": picture,
         "boxes_answered_no": nobody.pressed if nobody else 0,
         "new_programs": programs,
         "new_windows": [f"{owner} ({title[:60]})" for owner, title in windows],
+        "rundll32": loader_seen(programs, windows),
         "trouble": trouble,
     }
 
@@ -1934,7 +1952,8 @@ def page_of(record):
     for t in record["tries"]:
         if t["state"] == "finished":
             new = ", ".join(t.get("new_programs", []) + t.get("new_windows", [])) or "none"
-            lines.append(f"- {t['try']}: {cell(new)}")
+            loader = t.get("rundll32", "none")
+            lines.append(f"- {t['try']}: {cell(new)}" + ("" if loader == "none" else f". New rundll32: {cell(loader)}"))
     return "\n".join(lines) + "\n"
 
 
