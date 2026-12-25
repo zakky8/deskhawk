@@ -7,6 +7,9 @@ What ran:
 
 - On 2026-12-18 and 2026-12-20 CI jobs read a GTK calculator on a virtual
   display, pressed its buttons and took its picture (`docs/platforms.md`).
+- On 2026-12-24 the same jobs passed with the code of 0.2.1, on X11 with the
+  question box that asks for a Yes twice: a script answered No, and then Yes
+  both times.
 - On 2026-12-22 and 2026-12-23 the rows of section 12, except the one about
   Wayland, ran in a container with a virtual X11 display: `displays`,
   `look screen`, the window steps, `menu`, clicks, an app limit, the stop key
@@ -16,7 +19,7 @@ What ran:
 
 Sections 1 to 11 are written as a plan and report no run. So this file tells of
 no run of `hover`, `drag`, `hold`, `click --with`, `open`, `paste`, `clipboard`
-and `apps`, and of none on Wayland. What was added to section 12 later is marked
+and `apps`, and on Wayland only of the CI job named below. What was added to section 12 later is marked
 there as not run, but for one row.
 
 On GitHub-hosted Ubuntu runners:

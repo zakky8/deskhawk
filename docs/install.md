@@ -1,7 +1,7 @@
 ---
 title: Install on Windows, macOS and Linux
 description: Install DeskHawk with PowerShell, Scoop, cargo or a release archive, check the download, and connect Claude Code or another agent.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # Install DeskHawk
@@ -30,7 +30,7 @@ CI runs both against the published release on GitHub-hosted Windows, Ubuntu and 
 
 When it worked, the script prints `DeskHawk <version> is installed in <folder>`. Its last two lines name the first thing to try (`deskhawk demo` on Windows; on macOS and Linux `deskhawk --fake demo`, on a pretend desktop) and then `deskhawk skill --install claude`. The demo is in 0.2.0 and newer; when you install a 0.1 version, the last line begins with `Next: 'deskhawk status'` instead. If the checksum differs, it says that nothing was installed.
 
-From 0.1.5 on, every release archive has signed build provenance, a record of where and how it was built. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub listed an attestation for every archive of 0.1.5 and 0.1.6 (read 2026-12-23), and the same workflow makes those of 0.2.0 and later. This is not code signing: Windows and macOS still show their warnings.
+From 0.1.5 on, every release archive has signed build provenance, a record of where and how it was built. `gh attestation verify <file> --repo zakky8/deskhawk`, with the GitHub CLI signed in, confirms that a workflow of this repository built the file; it was run on the four 0.1.5 archives, and it failed, as it should, for a copy with one byte added. GitHub lists an attestation for every archive of 0.1.5, 0.1.6, 0.2.0 and 0.2.1 (read 2026-12-25). This is not code signing: Windows and macOS still show their warnings.
 
 ### Options of the install scripts
 
@@ -182,4 +182,4 @@ For any other agent, print the skill with `deskhawk skill` and put the text wher
 4. Delete the skill folder: `~/.claude/skills/deskhawk` for Claude Code, `~/.agents/skills/deskhawk` for Codex and for `--install agents`, `~/.gemini/skills/deskhawk` for Gemini CLI, `~/.copilot/skills/deskhawk` for GitHub Copilot CLI.
 5. Delete the records (audit log, a stop, an app limit). Where they are: [Privacy](privacy.md#what-it-keeps-on-your-pc).
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
