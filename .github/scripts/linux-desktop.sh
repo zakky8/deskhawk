@@ -45,11 +45,14 @@ refused() { # refused WORD args...: the command must fail and its output hold WO
   echo "$out" >> refused.txt
   if [ $code -eq 0 ] || ! echo "$out" | grep -q "$word"; then echo "NOT refused as expected"; fail=1; fi
 }
-box() { # the question box, once it is there, for 30 seconds at most
+box() { # box [PID]: the question box, once it is there, for 30 seconds at
+  # most, and no longer than the program that asks runs
   # xdotool ends with BadWindow when any window closes while it looks through them.
   # A limit of 0 would be none for timeout, so what is left is worked out once.
   box_until=$((SECONDS + 30))
   while left=$((box_until - SECONDS)); [ "$left" -gt 0 ]; do
+    [ -z "${1:-}" ] || kill -0 "$1" 2>/dev/null || return
+    [ -z "${1:-}" ] || [ "$left" -le 2 ] || left=2
     found=$(timeout "$left" xdotool search --sync --onlyvisible --name 'DeskHawk: let agents' | head -1)
     [ -z "$found" ] || { echo "$found"; return; }
     sleep 0.3
@@ -60,8 +63,10 @@ closed() { # closed WINDOW: wait up to 3 seconds until that box is gone
   return 1
 }
 press_yes() { # press_yes PID: a Yes is asked for twice, and counts after a second
+  # The second box can have the window number of the first. Then the first seems
+  # to stay, and the keys for that go to the second.
   for n in 1 2; do
-    win=$(box); [ -n "$win" ] || break
+    win=$(box "$1"); [ -n "$win" ] || break
     sleep 2
     xdotool windowactivate --sync "$win" key alt+y
     closed "$win" || { xdotool windowactivate --sync "$win" key Tab Return; closed "$win"; }
