@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    listed_owners, Element, Error, ErrorCode, Query, Result, RunState, Scope, SeeOptions, Snapshot,
-    Status, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel, DEFAULT_SEE_MAX,
-    MAX_WAIT_MS,
+    listed_owners, look_through, Element, Error, ErrorCode, Query, Result, RunState, Scope,
+    SeeOptions, Snapshot, Status, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel,
+    DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
 use deskhawk_input::Guard;
 use deskhawk_scene::held::Turn;
@@ -169,6 +169,24 @@ pub(crate) trait Stage: Send + Sync {
 pub(crate) struct Threads {
     win_events: WinEvents,
     refresher_done: mpsc::Receiver<()>,
+}
+
+/// How long a window has to show that it takes messages.
+const ANSWER_MS: u32 = 500;
+
+/// Does the window take messages? The system can read a hung window without
+/// an error and see its frame only, so before something is called absent the
+/// window has to answer. The ghost window that the system puts in the place of
+/// a hung one can answer, and has none of its controls.
+pub(crate) fn answered(info: &WindowInfo) -> Result<()> {
+    let hwnd = winlist::hwnd_of(info.id);
+    if !winlist::hangs(info.id) && uia::answers(hwnd, ANSWER_MS) {
+        Ok(())
+    } else if winlist::exists(info.id) {
+        Err(Error::timeout("the app does not answer"))
+    } else {
+        Err(Error::not_found("the window closed"))
+    }
 }
 
 #[cfg(test)]
@@ -400,11 +418,7 @@ impl Engine {
 
     /// A read that failed because the window went away is "not found".
     fn window_error(&self, id: u64, e: Error) -> Error {
-        if e.code == ErrorCode::StaleRef || (e.code == ErrorCode::Os && !winlist::exists(id)) {
-            Error::not_found("the window closed")
-        } else {
-            e
-        }
+        e.of_window(|| Some(winlist::exists(id)))
     }
 
     fn woke_chromium(&self, id: u64) -> bool {
@@ -754,7 +768,7 @@ impl Engine {
             )
         };
         if !info.minimized {
-            let pictured = self.picture_items(info.id, true);
+            let pictured = self.picture_items(info.id, true).unwrap_or_default();
             total += pictured.len();
             for item in pictured {
                 if opts.scope == Scope::Text && item.role != "text" {
@@ -782,8 +796,9 @@ impl Engine {
     /// nothing worth using. `start` begins reading the picture when that
     /// has not happened yet; without it only a window already being read
     /// answers. A window that has a tree has no picture items, and one that
-    /// gained a tree stops being read.
-    pub(crate) fn picture_items(&self, id: u64, start: bool) -> Vec<Element> {
+    /// gained a tree stops being read. An error says that the picture could not
+    /// be read or, without `start`, that nobody reads it.
+    pub(crate) fn picture_items(&self, id: u64, start: bool) -> Result<Vec<Element>> {
         let bare = lock(&self.scene)
             .models
             .get(&id)
@@ -792,12 +807,14 @@ impl Engine {
             if self.surfaces.watching(id) {
                 self.surfaces.forget(id);
             }
-            return Vec::new();
+            return Ok(Vec::new());
         }
         if start {
-            self.surfaces.items(id).unwrap_or_default()
+            self.surfaces.items(id)
         } else {
-            self.surfaces.known(id).unwrap_or_default()
+            let unread = "it tells of no controls, and its picture is read only when you name it";
+            let known = self.surfaces.known(id);
+            known.ok_or_else(|| Error::unsupported(unread))
         }
     }
 
@@ -841,33 +858,37 @@ impl Engine {
     }
 
     /// Does any element of the probed windows satisfy `test`? Windows are
-    /// read again first; one that cannot be read counts as having none.
-    fn any_element(&self, sel: &WindowSel, test: &dyn Fn(&Element) -> bool) -> bool {
-        for (nth, info) in self.probe_windows(sel).into_iter().enumerate() {
+    /// read again first. `None` when none does and one could not be read.
+    fn any_element(&self, sel: &WindowSel, test: &dyn Fn(&Element) -> bool) -> Option<bool> {
+        let windows = self.probe_windows(sel).into_iter().enumerate();
+        look_through(windows, |(nth, info)| {
             // The one window asked for. The owners of the focused window come
             // after it and are only read.
             let single = nth == 0 && !matches!(sel, WindowSel::All);
-            if self.ensure_polled(&info).is_err() {
-                continue;
-            }
+            self.ensure_polled(&info)?;
             if single {
                 self.track(info.id);
             }
-            if lock(&self.scene)
-                .models
-                .get(&info.id)
-                .is_some_and(|m| m.elements.iter().any(test))
             {
-                return true;
+                let scene = lock(&self.scene);
+                let model = scene.models.get(&info.id);
+                if model.is_some_and(|m| m.elements.iter().any(test)) {
+                    return Ok(true);
+                }
+                if model.is_some_and(|m| m.truncated) {
+                    return Err(Error::cut_read());
+                }
             }
             // One named window starts being read by its picture when its
             // tree says nothing; of the others, only those already read that
             // way are looked at.
-            if self.picture_items(info.id, single).iter().any(test) {
-                return true;
+            match self.picture_items(info.id, single) {
+                Ok(items) if items.iter().any(test) => return Ok(true),
+                Err(e) if single => return Err(e),
+                _ => {}
             }
-        }
-        false
+            answered(&info).map(|()| false)
+        })
     }
 
     fn condition_met(&self, since: u64, until: &WaitUntil) -> bool {
@@ -880,16 +901,17 @@ impl Engine {
                 let found = self.any_element(&query.window, &|e| {
                     crate::find::match_rank(e, &needle, role.as_deref()).is_some()
                 });
-                found == *present
+                found == Some(*present)
             }
             WaitUntil::Text { contains, window } => {
                 let needle = contains.to_lowercase();
-                self.any_element(window, &|e| {
+                let found = self.any_element(window, &|e| {
                     e.name.to_lowercase().contains(&needle)
                         || e.value
                             .as_deref()
                             .is_some_and(|v| v.to_lowercase().contains(&needle))
-                })
+                });
+                found == Some(true)
             }
             WaitUntil::Window {
                 title_contains,
@@ -939,10 +961,7 @@ impl Engine {
     /// Used by `find`: the query's windows, each read under its own deadline.
     pub fn query_windows(&self, query: &Query) -> Result<Vec<WindowInfo>> {
         match &query.window {
-            WindowSel::All => Ok(winlist::list_windows()
-                .into_iter()
-                .filter(|w| w.accessible)
-                .collect()),
+            WindowSel::All => Ok(winlist::list_windows()),
             one => Ok(vec![winlist::resolve(one)?]),
         }
     }

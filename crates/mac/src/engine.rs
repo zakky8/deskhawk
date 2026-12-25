@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::Rect;
 use deskhawk_core::{
-    ChangeKind, Element, Error, ErrorCode, Query, Result, RunState, SeeOptions, Snapshot, Status,
-    WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
+    look_through, ChangeKind, Element, Error, ErrorCode, Query, Result, RunState, SeeOptions,
+    Snapshot, Status, WaitResult, WaitUntil, WindowInfo, WindowSel, DEFAULT_SEE_MAX, MAX_WAIT_MS,
 };
 use deskhawk_scene::held::Turn;
 use deskhawk_scene::scene::{self, RefState, Refs};
@@ -46,6 +46,10 @@ const MODEL_CAP: usize = 64;
 /// A tracked window read this recently, with no signal since, is served
 /// from the model without asking the app again.
 const FRESH: Duration = Duration::from_millis(100);
+/// How long a reader waits for another one that is asking the app for its full
+/// tree. That takes three calls to the app at most, and one gives up after a
+/// second by default.
+const PENDING: Duration = Duration::from_secs(4);
 /// The watcher looks again this soon while a window move is held back.
 const MOVE_RECHECK: Duration = Duration::from_millis(50);
 
@@ -527,12 +531,11 @@ impl Engine {
             .sys
             .read_window(info, self.read_deadline())
             .map_err(|e| {
-                // A read that failed because the window went away is "not found".
-                if e.code == ErrorCode::StaleRef {
-                    Error::not_found("the window closed")
-                } else {
-                    e
-                }
+                e.of_window(|| {
+                    let list = self.windows().ok()?;
+                    let listed = list.iter().any(|w| w.id == info.id);
+                    Some(listed || self.sys.still_there(info.id))
+                })
             })?;
         Ok(self.commit(info, out))
     }
@@ -693,8 +696,17 @@ impl Engine {
     /// the switch is on, or has had the time that it takes. An app that is too
     /// busy to answer meanwhile is no error: the caller has the read before.
     /// Returns how long the last read took, or `None` when the app did not
-    /// answer it or there was none.
+    /// answer it or there was none. While another reader is still asking the
+    /// app, that is waited for first.
     pub fn await_full_tree(&self, info: &WindowInfo, end: Option<Instant>) -> Result<Option<f64>> {
+        let asked_by = Instant::now() + PENDING;
+        let asked_by = end.map_or(asked_by, |end| end.min(asked_by));
+        while self.waker.pending(info.pid) {
+            if self.stopped().is_some() || Instant::now() >= asked_by {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let Some(building) = self.waker.building(info.pid) else {
             return Ok(None);
         };
@@ -971,27 +983,27 @@ impl Engine {
     /// and the foreground window here: a wait re-reads them every time it
     /// checks, and reading every window on the desktop that often would
     /// cost more than it finds.
-    fn probe_windows(&self, sel: &WindowSel) -> Vec<WindowInfo> {
-        let Ok(list) = self.windows() else {
-            return Vec::new();
-        };
-        match sel {
+    fn probe_windows(&self, sel: &WindowSel) -> Result<Vec<WindowInfo>> {
+        let list = self.windows()?;
+        Ok(match sel {
             WindowSel::All => {
                 let tracked = lock(&self.scene).tracked.clone();
                 list.into_iter()
                     .filter(|w| w.focused || tracked.contains(&w.id))
                     .collect()
             }
-            one => windows::resolve(&list, one)
-                .map(|info| vec![info])
-                .unwrap_or_default(),
-        }
+            one => match windows::resolve(&list, one) {
+                Ok(info) => vec![info],
+                Err(e) if e.says_gone() => Vec::new(),
+                Err(e) => return Err(e),
+            },
+        })
     }
 
     /// Does any element of the probed windows satisfy `test`? Windows are
-    /// read again first; one that cannot be read counts as having none. `None`
-    /// when none does and an app that was switched on is still building its
-    /// full tree at `end`, or does not answer.
+    /// read again first. `None` when none does and one could not be read, or not
+    /// whole because its app did not answer in time, or its app is still
+    /// building its full tree at `end`.
     fn any_element(
         &self,
         sel: &WindowSel,
@@ -999,36 +1011,35 @@ impl Engine {
         test: &dyn Fn(&Element) -> bool,
     ) -> Option<bool> {
         let single = !matches!(sel, WindowSel::All);
-        let mut unsure = false;
-        for info in self.probe_windows(sel) {
+        look_through(self.probe_windows(sel).ok()?, |info| {
             let is_building = || {
                 let building = self.waker.building(info.pid);
-                building.is_some_and(|building| Instant::now() < building.until)
+                self.waker.pending(info.pid)
+                    || building.is_some_and(|building| Instant::now() < building.until)
             };
-            if let Err(e) = self.ensure_polled(&info) {
-                // Too busy with its tree to answer, perhaps.
-                unsure |= e.code == ErrorCode::Timeout && self.waker.switched(info.pid);
-                continue;
-            }
+            self.ensure_polled(&info)?;
             self.wake(&info);
-            let was_building = self.waker.building(info.pid).is_some();
+            let was_building =
+                self.waker.pending(info.pid) || self.waker.building(info.pid).is_some();
             let whole = self.await_full_tree(&info, Some(end));
             let answered = matches!(whole, Ok(Some(_)));
             let waited = was_building && self.stopped().is_none();
-            unsure |= is_building() || (waited && !answered);
+            let unsure = is_building() || (waited && !answered);
             if single {
                 self.track(info.id, info.pid);
             }
             let scene = lock(&self.scene);
-            if scene
-                .models
-                .get(&info.id)
-                .is_some_and(|m| m.elements.iter().any(test))
-            {
-                return Some(true);
+            let model = scene.models.get(&info.id);
+            if model.is_some_and(|m| m.elements.iter().any(test)) {
+                Ok(true)
+            } else if unsure || model.is_some_and(|m| m.late) {
+                Err(Error::timeout("the app did not answer in time"))
+            } else if model.is_some_and(|m| m.truncated) {
+                Err(Error::cut_read())
+            } else {
+                Ok(false)
             }
-        }
-        (!unsure).then_some(false)
+        })
     }
 
     fn condition_met(&self, since: u64, until: &WaitUntil, end: Instant) -> bool {
@@ -1058,11 +1069,18 @@ impl Engine {
                 present,
             } => {
                 let needle = title_contains.to_lowercase();
-                let found = self.windows().is_ok_and(|list| {
-                    list.iter()
-                        .any(|w| w.title.to_lowercase().contains(&needle))
-                });
-                found == *present
+                // With no list nobody knows which windows there are.
+                let Ok(list) = self.windows() else {
+                    return false;
+                };
+                let found = list
+                    .iter()
+                    .any(|w| w.title.to_lowercase().contains(&needle));
+                // Nor what a window is called whose app does not tell.
+                let untold = |w: &WindowInfo| {
+                    w.title.is_empty() && self.sys.windows_told_by(w.pid).is_none()
+                };
+                found == *present && (found || !list.iter().any(untold))
             }
         }
     }
@@ -1113,10 +1131,7 @@ impl Engine {
     pub fn query_windows(&self, query: &Query) -> Result<Vec<WindowInfo>> {
         let list = self.windows()?;
         match &query.window {
-            WindowSel::All => Ok(list
-                .into_iter()
-                .filter(|w| w.accessible && !w.minimized)
-                .collect()),
+            WindowSel::All => Ok(list),
             one => Ok(vec![windows::resolve(&list, one)?]),
         }
     }

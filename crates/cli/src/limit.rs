@@ -37,11 +37,11 @@ use deskhawk_core::menu;
 use deskhawk_core::place::{fits_in_call, Display};
 use deskhawk_core::risk::can_be_pressed;
 use deskhawk_core::{
-    drag_echo, listed_owners, program_called, program_named, Bounds, Change, ChangeKind, Desktop,
-    Effect, Element, ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MarkedLook,
-    MouseButton, Program, Query, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step,
-    StepNotice, StepResult, StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo,
-    WindowSel, MAX_STEPS, MAX_WAIT_MS,
+    drag_echo, listed_owners, look_through, program_called, program_named, Bounds, Change,
+    ChangeKind, Desktop, Effect, Element, ElementColors, Error, ErrorCode, FindHit, Found, Look,
+    LookTarget, MarkedLook, MouseButton, Program, Query, Result, RunState, Scope, SeeOptions,
+    Snapshot, Status, Step, StepNotice, StepResult, StepWatcher, Target, Unread, WaitResult,
+    WaitUntil, WatcherSlot, WindowInfo, WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
 use deskhawk_scene::open::Platform;
 use deskhawk_scene::system_keys::{kept_back, kept_back_with_click};
@@ -1296,6 +1296,9 @@ impl Seen {
     }
 }
 
+/// Why a window that is not listed any more was not searched.
+const HUNG: &str = "the app does not respond, and the system hides its window";
+
 /// The engine as every door of the host sees it: within the limit.
 ///
 /// With no limit, every call goes to the engine unchanged. With a limit,
@@ -2412,29 +2415,25 @@ impl Limited {
                 WaitUntil::AnyChange => changes.iter().any(|c| self.keeps(&allowed, c)),
                 WaitUntil::Quiet { ms } => quiet_since.elapsed() >= Duration::from_millis(*ms),
                 WaitUntil::Element { query, present } => {
-                    // An app that did not answer: then nobody knows that the
-                    // control is gone.
-                    let mut unknown = false;
-                    let found = self
-                        .waited_on(&allowed, &query.window)
-                        .into_iter()
-                        .any(|window| {
-                            let one = Query {
-                                window,
-                                ..query.clone()
-                            };
-                            match self.search_within(&allowed, &one, 1) {
-                                Ok((hits, unsure)) => {
-                                    unknown |= unsure;
-                                    !hits.is_empty()
-                                }
-                                Err(e) => {
-                                    unknown |= e.code == ErrorCode::Timeout;
-                                    false
-                                }
-                            }
-                        });
-                    found == *present && (found || !unknown)
+                    let windows = self.waited_on(&allowed, &query.window);
+                    let found = look_through(windows, |window| {
+                        let one = Query {
+                            window,
+                            ..query.clone()
+                        };
+                        match self.search_within(&allowed, &one, 1) {
+                            Ok(found) if !found.hits.is_empty() => Ok(true),
+                            Ok(mut found) => match found.unread.pop() {
+                                Some(unread) => Err(unread.why),
+                                None => Ok(false),
+                            },
+                            // A window outside the limit counts as absent.
+                            Err(e) if e.code == ErrorCode::OutOfScope => Ok(false),
+                            Err(e) => Err(e),
+                        }
+                    });
+                    let hidden = found == Some(false) && self.hung_in_front(&query.window);
+                    found == Some(*present) && !hidden
                 }
                 WaitUntil::Text { contains, window } => {
                     let mut found = false;
@@ -2464,6 +2463,49 @@ impl Limited {
             }
             std::thread::sleep((deadline - now).min(POLL));
         }
+    }
+
+    /// Could the window meant be one whose app hangs? Windows hides such a
+    /// window and shows a ghost in its place, which has the focus and the
+    /// title of it and may not count as a window of its app. Then nobody
+    /// knows what is in the window meant.
+    fn hung_in_front(&self, sel: &WindowSel) -> bool {
+        match sel {
+            WindowSel::Focused => self.inner.front().is_some_and(|id| self.inner.hangs(id)),
+            WindowSel::Title(title) => self.list().is_ok_and(|list| {
+                let titled = |w: &&WindowInfo| crate::steps::title_has(&w.title, title);
+                list.iter().filter(titled).any(|w| self.inner.hangs(w.id))
+            }),
+            // These are looked for by the id they had.
+            WindowSel::Id(_) | WindowSel::All => false,
+        }
+    }
+
+    /// The windows inside the limit that were listed before and are not now,
+    /// and whose app hangs: hidden behind a ghost.
+    fn hidden_and_hung(&self, allowed: &Allowed, list: &[WindowInfo]) -> Vec<Unread> {
+        let known: Vec<(u64, String)> = {
+            let seen = locked(&self.seen);
+            let inside = seen.named.iter().filter(|(_, app)| allowed.allows(app));
+            inside.map(|(id, app)| (*id, app.clone())).collect()
+        };
+        known
+            .into_iter()
+            .filter(|(id, _)| list.iter().all(|w| w.id != *id) && self.inner.hangs(*id))
+            .map(|(id, app)| {
+                let window = WindowInfo {
+                    id,
+                    title: String::new(),
+                    app,
+                    pid: 0,
+                    rect: Default::default(),
+                    focused: false,
+                    minimized: false,
+                    accessible: true,
+                };
+                Unread::new(&window, Error::timeout(HUNG))
+            })
+            .collect()
     }
 
     /// What a wait for a control or a text looks at: the selector itself,
@@ -2536,29 +2578,23 @@ impl Limited {
 
     /// `find` within the limit: one window, or every window inside it, front
     /// to back.
-    fn find_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Vec<FindHit>> {
-        self.search_within(allowed, query, max)
-            .map(|(hits, _)| hits)
-    }
-
-    /// [`Self::find_within`], and whether a window was passed over because its
-    /// app did not answer in time.
-    fn search_within(
-        &self,
-        allowed: &Allowed,
-        query: &Query,
-        max: usize,
-    ) -> Result<(Vec<FindHit>, bool)> {
+    fn search_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Found> {
+        let mut unread = Vec::new();
         let windows = match &query.window {
-            WindowSel::All => self
-                .list()?
-                .into_iter()
-                .filter(|w| allowed.allows(&w.app))
-                .collect(),
-            one => vec![self.pick(allowed, one)?],
+            WindowSel::All => {
+                let list = self.list()?;
+                unread = self.hidden_and_hung(allowed, &list);
+                list.into_iter()
+                    .filter(|w| allowed.allows(&w.app))
+                    .collect()
+            }
+            one => vec![self.pick(allowed, one).map_err(|e| match one {
+                // Hidden, not closed.
+                WindowSel::Id(id) if e.says_gone() && self.inner.hangs(*id) => Error::timeout(HUNG),
+                _ => e,
+            })?],
         };
         let mut hits = Vec::new();
-        let mut unsure = false;
         for w in windows {
             if hits.len() >= max {
                 break;
@@ -2567,15 +2603,18 @@ impl Limited {
                 window: WindowSel::Id(w.id),
                 ..query.clone()
             };
-            let found = match self.inner.find(&one, max - hits.len()) {
+            let found = match self.inner.search(&one, max - hits.len()) {
                 Ok(found) => found,
                 Err(e) if query.window != WindowSel::All => return Err(e),
                 Err(e) => {
-                    unsure |= e.code == ErrorCode::Timeout;
+                    if !e.says_gone() {
+                        unread.push(Unread::new(&w, e));
+                    }
                     continue;
                 }
             };
-            for hit in found {
+            unread.extend(found.unread.into_iter().filter(|u| u.window.id == w.id));
+            for hit in found.hits {
                 self.note_refs(hit.window.id, [&hit.element.r]);
                 if hit.window.id == w.id && allowed.allows(&hit.window.app) {
                     hits.push(hit);
@@ -2583,7 +2622,7 @@ impl Limited {
             }
         }
         hits.truncate(max);
-        Ok((hits, unsure))
+        Ok(Found { hits, unread })
     }
 
     /// The refusal of a picture that is not of one window inside the limit.
@@ -3057,15 +3096,19 @@ impl Desktop for Limited {
     }
 
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.search(query, max).map(|found| found.hits)
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
         let allowed = self.allowed();
         if allowed.is_limited() {
-            return self.find_within(&allowed, query, max);
+            return self.search_within(&allowed, query, max);
         }
-        let hits = self.inner.find(query, max)?;
-        for hit in &hits {
+        let found = self.inner.search(query, max)?;
+        for hit in &found.hits {
             self.note_refs(hit.window.id, [&hit.element.r]);
         }
-        Ok(hits)
+        Ok(found)
     }
 
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {

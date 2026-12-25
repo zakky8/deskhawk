@@ -2914,6 +2914,9 @@ impl Desktop for NoWindowCapture {
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
         self.0.find(query, max)
     }
+    fn search(&self, query: &Query, max: usize) -> Result<deskhawk_core::Found> {
+        self.0.search(query, max)
+    }
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
         self.0.act(steps, stop_on_error)
     }
@@ -3487,6 +3490,49 @@ fn a_control_is_not_called_gone_while_its_app_does_not_answer() {
     for window in &windows {
         assert!(lim.wait(0, &gone(window), 120).unwrap().met, "{window:?}");
         assert_eq!(wait_for(window).error, None);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Windows hides a hung window and shows a ghost with its title in its place.
+/// Here the ghost is the other app's window.
+#[test]
+fn a_control_is_not_called_gone_when_a_ghost_stands_for_its_window() {
+    let (desktop, lim, dir) = limited("ghost", Some(&["fakeedit"]));
+    let query = |window: &WindowSel| Query {
+        window: window.clone(),
+        text: "no such control".into(),
+        role: None,
+    };
+    let gone = |window: &WindowSel| WaitUntil::Element {
+        query: query(window),
+        present: false,
+    };
+    // It was listed while it answered.
+    lim.windows().unwrap();
+    desktop.act(
+        &[Step::Focus {
+            window: WindowSel::Id(NOTES_ID),
+        }],
+        true,
+    );
+    desktop.close(EDITOR_ID, "fakeedit");
+    let windows = [
+        WindowSel::Focused,
+        WindowSel::Title("notes".into()),
+        WindowSel::Id(EDITOR_ID),
+        WindowSel::All,
+    ];
+    for hung in [true, false] {
+        desktop.silence(NOTES_ID, hung);
+        desktop.silence(EDITOR_ID, hung);
+        for window in &windows {
+            let met = lim.wait(0, &gone(window), 120).unwrap().met;
+            assert_eq!(met, !hung, "{window:?}");
+        }
+        let found = lim.search(&query(&WindowSel::All), 10).unwrap();
+        let unread: Vec<u64> = found.unread.iter().map(|u| u.window.id).collect();
+        assert_eq!(unread, if hung { vec![EDITOR_ID] } else { vec![] });
     }
     let _ = fs::remove_dir_all(&dir);
 }

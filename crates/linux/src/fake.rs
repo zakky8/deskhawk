@@ -1781,6 +1781,88 @@ fn errors_from_the_system_reach_the_caller_as_they_are() {
     assert!(d.see(&WindowSel::Focused, &see_all()).is_ok());
 }
 
+#[test]
+fn nothing_is_called_gone_or_searched_that_could_not_be_read() {
+    let query = |window: &WindowSel| Query {
+        text: "no such control".into(),
+        role: None,
+        window: window.clone(),
+    };
+    let gone = |window: &WindowSel| WaitUntil::Element {
+        query: query(window),
+        present: false,
+    };
+    let windows = [WindowSel::Focused, WindowSel::Id(1), WindowSel::All];
+    let silent = Error::timeout("the app did not answer within 1500 ms");
+    let lost = Error::os("the connection broke");
+    let stale = Error::stale("the window is gone");
+    let fails = [silent, lost, stale].map(|e| (Some(e), false));
+    for (error, cut) in fails.into_iter().chain([(None, true)]) {
+        let fake = editor();
+        let d = fake.desktop();
+        fake.state().read_error = error.clone();
+        fake.state().desk.cut = cut;
+        for window in &windows {
+            assert!(!d.wait(0, &gone(window), 120).unwrap().met, "{window:?}");
+            let step = Step::WaitFor {
+                until: gone(window),
+                timeout_ms: 120,
+            };
+            let result = d.act(&[step], true).remove(0);
+            assert_eq!(result.error, Some(ErrorCode::Timeout), "{result:?}");
+        }
+        let found = d.search(&query(&WindowSel::All), 10).unwrap();
+        assert!(found.hits.is_empty());
+        assert_eq!(found.unread.len(), 1, "{found:?}");
+        if let Some(error) = &error {
+            // The window is still there, so it has not closed.
+            let code = match error.code {
+                ErrorCode::StaleRef => ErrorCode::Os,
+                code => code,
+            };
+            assert_eq!(found.unread[0].why.code, code);
+            let one = d.find(&query(&WindowSel::Focused), 10).unwrap_err();
+            assert_eq!(one.code, code);
+        }
+
+        fake.state().read_error = None;
+        fake.state().desk.cut = false;
+        fake.hub.mark(1);
+        for window in &windows {
+            assert!(d.wait(0, &gone(window), 5_000).unwrap().met, "{window:?}");
+        }
+        let found = d.search(&query(&WindowSel::All), 10).unwrap();
+        assert!(found.unread.is_empty(), "{found:?}");
+    }
+}
+
+#[test]
+fn no_window_is_called_closed_without_a_list_of_windows() {
+    let fake = editor();
+    let d = fake.desktop();
+    let _ = d.see(&WindowSel::Focused, &see_all()).unwrap();
+    fake.state().list_error = Some(Error::timeout("nobody answered"));
+    fake.hub.windows_dirty();
+    std::thread::sleep(Duration::from_millis(450));
+    let closed = WaitUntil::Window {
+        title_contains: "no such window".into(),
+        present: false,
+    };
+    assert!(!d.wait(0, &closed, 120).unwrap().met);
+    let gone = WaitUntil::Element {
+        query: Query {
+            text: "no such control".into(),
+            role: None,
+            window: WindowSel::All,
+        },
+        present: false,
+    };
+    assert!(!d.wait(0, &gone, 120).unwrap().met);
+    fake.state().list_error = None;
+    fake.hub.windows_dirty();
+    assert!(d.wait(0, &closed, 5_000).unwrap().met);
+}
+
 // ---------------------------------------------- hover, drag, hold, modifiers
 
 fn at(x: i32, y: i32) -> Target {

@@ -194,6 +194,12 @@ impl Error {
     pub fn os(m: impl Into<String>) -> Self {
         Self::new(ErrorCode::Os, m)
     }
+
+    /// Does a read that failed with this say that the window is not there any
+    /// more? After any other error nobody knows what is in it.
+    pub fn says_gone(&self) -> bool {
+        matches!(self.code, ErrorCode::NotFound | ErrorCode::StaleRef)
+    }
 }
 
 impl fmt::Display for Error {
@@ -334,6 +340,73 @@ pub struct Query {
 pub struct FindHit {
     pub window: WindowInfo,
     pub element: Element,
+}
+
+/// What a search came to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    /// Best matches first.
+    pub hits: Vec<FindHit>,
+    /// The windows that were to be searched and were not, or not whole.
+    /// Whether something is in them is not known.
+    #[serde(default)]
+    pub unread: Vec<Unread>,
+}
+
+/// A window that a search could not look through.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unread {
+    pub window: WindowInfo,
+    pub why: Error,
+}
+
+impl Unread {
+    pub fn new(window: &WindowInfo, why: Error) -> Self {
+        Self {
+            window: window.clone(),
+            why,
+        }
+    }
+}
+
+impl Error {
+    /// What the failed read of a window comes to. A part of it can go away
+    /// while it is read, so "the element is gone" says that the window closed
+    /// only when it is not open any more. `open` is asked for that; `None`
+    /// means that nobody can tell.
+    pub fn of_window(self, open: impl FnOnce() -> Option<bool>) -> Self {
+        if !matches!(self.code, ErrorCode::StaleRef | ErrorCode::Os) {
+            return self;
+        }
+        match open() {
+            Some(false) => Self::not_found("the window closed"),
+            _ if self.code == ErrorCode::Os => self,
+            _ => Self::os("a part of the window went away while it was read"),
+        }
+    }
+
+    /// A window was read, with more in it than one read takes.
+    pub fn cut_read() -> Self {
+        Self::unsupported("it holds more than one read takes, and the rest was not searched")
+    }
+}
+
+/// Look into one window after the other until something is there. `None` when
+/// nothing was found and a window could not be looked into: then nobody knows.
+/// A window that has closed has nothing in it.
+pub fn look_through<W>(
+    windows: impl IntoIterator<Item = W>,
+    mut look: impl FnMut(W) -> Result<bool>,
+) -> Option<bool> {
+    let mut unsure = false;
+    for window in windows {
+        match look(window) {
+            Ok(true) => return Some(true),
+            Ok(false) => {}
+            Err(e) => unsure |= !e.says_gone(),
+        }
+    }
+    (!unsure).then_some(false)
 }
 
 // ---------------------------------------------------------------- timeline
@@ -1066,6 +1139,12 @@ pub trait Desktop: Send + Sync {
         None
     }
 
+    /// Does the system say that the app of this open window, listed or not,
+    /// does not respond? `false` also on a backend that cannot tell.
+    fn hangs(&self, _window: u64) -> bool {
+        false
+    }
+
     /// The listed window that a click at this point of the screen goes to,
     /// or into a menu of whose program it goes. `None` when no window is
     /// there, or one that is not listed: a list can lack the windows of
@@ -1093,6 +1172,16 @@ pub trait Desktop: Send + Sync {
 
     /// Elements matching the query, best matches first, at most `max`.
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>>;
+
+    /// [`Desktop::find`], and which windows it could not look through. A
+    /// backend that does not tell them says that there were none.
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        let hits = self.find(query, max)?;
+        Ok(Found {
+            hits,
+            unread: Vec::new(),
+        })
+    }
 
     /// Run steps in order. Returns one result per step, always the same
     /// length as `steps`: after a failure with `stop_on_error`, the rest are
@@ -1221,6 +1310,34 @@ mod tests {
             text: text.into(),
             into: Some("e6".into()),
         }
+    }
+
+    #[test]
+    fn nothing_is_called_absent_that_nobody_could_look_for() {
+        let look = |all: &[Result<bool>]| look_through(all.iter().cloned(), |one| one);
+        let silent = || Err(Error::timeout("the app did not answer"));
+        let closed = || Err(Error::not_found("the window closed"));
+        assert_eq!(look(&[]), Some(false));
+        assert_eq!(look(&[Ok(false), Ok(false)]), Some(false));
+        assert_eq!(look(&[Ok(false), closed()]), Some(false));
+        assert_eq!(look(&[silent(), Ok(true)]), Some(true));
+        assert_eq!(look(&[silent(), Ok(false)]), None);
+        for code in [ErrorCode::NoAccess, ErrorCode::Os, ErrorCode::Refused] {
+            assert_eq!(look(&[Err(Error::new(code, "no"))]), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_has_closed_only_when_it_is_not_open_any_more() {
+        let stale = || Error::stale("the element is gone");
+        assert!(stale().of_window(|| Some(false)).says_gone());
+        assert!(!stale().of_window(|| Some(true)).says_gone());
+        assert!(!stale().of_window(|| None).says_gone());
+        assert!(Error::os("broke").of_window(|| Some(false)).says_gone());
+        let broke = Error::os("broke");
+        assert_eq!(broke.clone().of_window(|| Some(true)), broke);
+        let slow = Error::timeout("slow");
+        assert_eq!(slow.clone().of_window(|| unreachable!()), slow);
     }
 
     #[test]

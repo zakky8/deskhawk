@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::place::{fits_in_call, numbered, Display};
 use deskhawk_core::{
-    drag_echo, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect, Element,
-    ElementColors, Error, ErrorCode, FindHit, Look, LookTarget, MouseButton, Program, Query, Rect,
-    Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice, StepResult,
-    StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo, WindowSel, MAX_DRAG_VIA,
-    MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
+    drag_echo, look_through, Anywhere, Bounds, Change, ChangeKind, ColorShare, Desktop, Effect,
+    Element, ElementColors, Error, ErrorCode, FindHit, Found, Look, LookTarget, MouseButton,
+    Program, Query, Rect, Result, RunState, Scope, SeeOptions, Snapshot, Status, Step, StepNotice,
+    StepResult, StepWatcher, Target, Unread, WaitResult, WaitUntil, WatcherSlot, WindowInfo,
+    WindowSel, MAX_DRAG_VIA, MAX_HOLD_MS, MAX_STEPS, MAX_WAIT_MS, MIN_HOLD_MS,
 };
 
 mod calc;
@@ -105,6 +105,8 @@ struct Inner {
     desk: desk::Desk,
     /// What was typed into each pretend Calculator since its last result.
     sums: HashMap<u64, String>,
+    /// The windows whose app does not answer.
+    silent: HashSet<u64>,
 }
 
 /// What is on the pretend clipboard. A paste puts it back, so it looks the
@@ -530,14 +532,21 @@ impl Inner {
         match until {
             WaitUntil::AnyChange => self.latest() > since,
             WaitUntil::Quiet { ms } => self.last_change.elapsed() >= Duration::from_millis(*ms),
-            WaitUntil::Element { query, present } => self.matches(query).is_empty() != *present,
+            WaitUntil::Element { query, present } => {
+                let found = look_through(self.selected(&query.window), |wi| {
+                    self.answers(wi)?;
+                    Ok(!self.matches_in(query, wi).is_empty())
+                });
+                found == Some(*present)
+            }
             WaitUntil::Text { contains, window } => {
                 let needle = contains.to_lowercase();
                 self.selected(window).iter().any(|&wi| {
-                    self.windows[wi]
-                        .elements
-                        .iter()
-                        .any(|e| text_of(e).to_lowercase().contains(&needle))
+                    self.answers(wi).is_ok()
+                        && self.windows[wi]
+                            .elements
+                            .iter()
+                            .any(|e| text_of(e).to_lowercase().contains(&needle))
                 })
             }
             WaitUntil::Window {
@@ -560,37 +569,42 @@ impl Inner {
         }
     }
 
-    /// Hits with a rank: exact name, then prefix, then anywhere.
-    fn matches(&self, query: &Query) -> Vec<(u8, usize, usize)> {
+    /// The error of a window whose app does not answer.
+    fn answers(&self, wi: usize) -> Result<()> {
+        if self.silent.contains(&self.windows[wi].info.id) {
+            return Err(Error::timeout("the app did not answer"));
+        }
+        Ok(())
+    }
+
+    /// Hits of one window with a rank: exact name, then prefix, then anywhere.
+    fn matches_in(&self, query: &Query, wi: usize) -> Vec<(u8, usize, usize)> {
         let needle = query.text.to_lowercase();
         let mut hits = Vec::new();
-        for wi in self.selected(&query.window) {
-            for (ei, e) in self.windows[wi].elements.iter().enumerate() {
-                if query.role.as_deref().is_some_and(|r| r != e.role) {
-                    continue;
-                }
-                let name = e.name.to_lowercase();
-                let value = if e.password {
-                    String::new()
-                } else {
-                    e.value.clone().unwrap_or_default().to_lowercase()
-                };
-                let rank = if needle.is_empty() || name == needle {
-                    0
-                } else if name.starts_with(&needle) {
-                    1
-                } else if name.contains(&needle)
-                    || value.contains(&needle)
-                    || e.aid.to_lowercase().contains(&needle)
-                {
-                    2
-                } else {
-                    continue;
-                };
-                hits.push((rank, wi, ei));
+        for (ei, e) in self.windows[wi].elements.iter().enumerate() {
+            if query.role.as_deref().is_some_and(|r| r != e.role) {
+                continue;
             }
+            let name = e.name.to_lowercase();
+            let value = if e.password {
+                String::new()
+            } else {
+                e.value.clone().unwrap_or_default().to_lowercase()
+            };
+            let rank = if needle.is_empty() || name == needle {
+                0
+            } else if name.starts_with(&needle) {
+                1
+            } else if name.contains(&needle)
+                || value.contains(&needle)
+                || e.aid.to_lowercase().contains(&needle)
+            {
+                2
+            } else {
+                continue;
+            };
+            hits.push((rank, wi, ei));
         }
-        hits.sort_by_key(|h| h.0);
         hits
     }
 
@@ -1243,6 +1257,7 @@ impl FakeDesktop {
                 platform: "fake",
                 desk: desk::Desk::new(),
                 sums: HashMap::new(),
+                silent: HashSet::new(),
             }),
             changed: Condvar::new(),
             started: Instant::now(),
@@ -1557,6 +1572,17 @@ impl FakeDesktop {
         self.waiting.lock().unwrap().take()
     }
 
+    /// From now on the app of this window does not answer, or does again.
+    #[cfg(test)]
+    pub(crate) fn silence(&self, window: u64, silent: bool) {
+        let mut g = self.lock();
+        if silent {
+            g.silent.insert(window);
+        } else {
+            g.silent.remove(&window);
+        }
+    }
+
     /// How often a window was read since the last call of this.
     #[cfg(test)]
     pub(crate) fn take_reads(&self) -> usize {
@@ -1782,6 +1808,10 @@ impl Desktop for FakeDesktop {
         self.lock().owners.get(&window).copied()
     }
 
+    fn hangs(&self, window: u64) -> bool {
+        self.lock().silent.contains(&window)
+    }
+
     fn front(&self) -> Option<u64> {
         let g = self.lock();
         let listed = g.windows.iter().find(|w| w.info.focused);
@@ -1804,6 +1834,7 @@ impl Desktop for FakeDesktop {
         self.looks();
         let mut g = self.lock();
         let index = g.window_index(window)?;
+        g.answers(index)?;
         let id = g.windows[index].info.id;
         g.seen.insert(id);
         let w = &g.windows[index];
@@ -1824,18 +1855,32 @@ impl Desktop for FakeDesktop {
     }
 
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.search(query, max).map(|found| found.hits)
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
         let g = self.lock();
         if !matches!(query.window, WindowSel::All) {
-            g.window_index(&query.window)?;
+            g.answers(g.window_index(&query.window)?)?;
         }
-        Ok(g.matches(query)
+        let mut hits = Vec::new();
+        let mut unread = Vec::new();
+        for wi in g.selected(&query.window) {
+            match g.answers(wi) {
+                Ok(()) => hits.extend(g.matches_in(query, wi)),
+                Err(e) => unread.push(Unread::new(&g.windows[wi].info, e)),
+            }
+        }
+        hits.sort_by_key(|h| h.0);
+        let hits = hits
             .into_iter()
             .take(max)
             .map(|(_, wi, ei)| FindHit {
                 window: g.windows[wi].info.clone(),
                 element: g.windows[wi].elements[ei].clone(),
             })
-            .collect())
+            .collect();
+        Ok(Found { hits, unread })
     }
 
     fn window_at_point(&self, x: i32, y: i32) -> Result<Option<u64>> {

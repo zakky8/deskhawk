@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use deskhawk_core::place::Display;
 use deskhawk_core::{
-    Change, Desktop, Effect, ElementColors, FindHit, Look, LookTarget, MarkedLook, Query, Rect,
-    Result, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil,
+    Change, Desktop, Effect, ElementColors, FindHit, Found, Look, LookTarget, MarkedLook, Query,
+    Rect, Result, SeeOptions, Snapshot, Status, Step, StepResult, Target, WaitResult, WaitUntil,
     WindowInfo, WindowSel,
 };
 
@@ -274,9 +274,14 @@ impl Desktop for PointerDesktop {
     }
 
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
-        let hits = self.inner.find(query, max)?;
-        self.learn(hits.iter().map(|h| (h.element.r.clone(), h.element.rect)));
-        Ok(hits)
+        self.search(query, max).map(|found| found.hits)
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        let found = self.inner.search(query, max)?;
+        let hits = found.hits.iter();
+        self.learn(hits.map(|h| (h.element.r.clone(), h.element.rect)));
+        Ok(found)
     }
 
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
@@ -548,6 +553,9 @@ mod tests {
         }
         fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
             self.inner.find(query, max)
+        }
+        fn search(&self, query: &Query, max: usize) -> Result<deskhawk_core::Found> {
+            self.inner.search(query, max)
         }
         fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {
             if self.inner.act_calls() == 0 {

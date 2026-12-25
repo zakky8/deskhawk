@@ -56,8 +56,8 @@ use std::time::Duration;
 #[cfg(windows)]
 use deskhawk_core::{Bounds, ElementColors, MarkedLook, Program, StepWatcher};
 use deskhawk_core::{
-    Change, Desktop, FindHit, Look, LookTarget, Query, Result, SeeOptions, Snapshot, Status, Step,
-    StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
+    Change, Desktop, FindHit, Found, Look, LookTarget, Query, Result, SeeOptions, Snapshot, Status,
+    Step, StepResult, WaitResult, WaitUntil, WindowInfo, WindowSel,
 };
 pub use deskhawk_input::GuardConfig;
 #[cfg(windows)]
@@ -157,6 +157,10 @@ impl Desktop for WinDesktop {
         winlist::owner_of(window)
     }
 
+    fn hangs(&self, window: u64) -> bool {
+        winlist::hangs(window)
+    }
+
     fn front(&self) -> Option<u64> {
         Some(winlist::foreground()).filter(|id| *id != 0)
     }
@@ -170,7 +174,11 @@ impl Desktop for WinDesktop {
     }
 
     fn find(&self, query: &Query, max: usize) -> Result<Vec<FindHit>> {
-        self.engine.find(query, max)
+        self.search(query, max).map(|found| found.hits)
+    }
+
+    fn search(&self, query: &Query, max: usize) -> Result<Found> {
+        self.engine.search(query, max)
     }
 
     fn act(&self, steps: &[Step], stop_on_error: bool) -> Vec<StepResult> {

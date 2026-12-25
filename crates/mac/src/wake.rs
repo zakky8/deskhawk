@@ -50,6 +50,8 @@ struct Asked {
     app: Handle,
     /// This engine turned the full tree on.
     switched: bool,
+    /// A reader is asking it, or switching it on, just now.
+    pending: bool,
     building: Option<Building>,
 }
 
@@ -67,12 +69,24 @@ pub(crate) struct Waker {
     books: Mutex<Books>,
 }
 
-/// Counts one app less as being asked, also when asking it panics.
-struct Asking<'a>(&'a Waker);
+/// Counts one app less as being asked, and lets the other readers of it go on,
+/// also when asking it panics.
+struct Asking<'a> {
+    waker: &'a Waker,
+    pid: u32,
+    app: Handle,
+}
 
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
-        self.0.books().asking -= 1;
+        let mut books = self.waker.books();
+        books.asking -= 1;
+        if let Some(asked) = books.asked.get_mut(&self.pid) {
+            // Another app can have this process id and an entry of its own.
+            if Arc::ptr_eq(&asked.app, &self.app) {
+                asked.pending = false;
+            }
+        }
     }
 }
 
@@ -105,13 +119,18 @@ impl Waker {
                 Asked {
                     app: Arc::clone(&app),
                     switched: false,
+                    pending: true,
                     building: None,
                 },
             );
             books.asking += 1;
         }
-        let _asking = Asking(self);
-        self.ask(sys, pid, &app, building);
+        let asking = Asking {
+            waker: self,
+            pid,
+            app,
+        };
+        self.ask(sys, pid, &asking.app, building);
     }
 
     fn ask(&self, sys: &dyn Sys, pid: u32, app: &Handle, building: impl FnOnce() -> Building) {
@@ -152,9 +171,10 @@ impl Waker {
         }
     }
 
-    /// Was this app switched on?
-    pub fn switched(&self, pid: u32) -> bool {
-        self.books().asked.get(&pid).is_some_and(|a| a.switched)
+    /// Is another reader asking this app, or switching it on, right now? What
+    /// there is to wait for is known after that.
+    pub fn pending(&self, pid: u32) -> bool {
+        self.books().asked.get(&pid).is_some_and(|a| a.pending)
     }
 
     /// What a reader of this app waits for, if anything.

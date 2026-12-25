@@ -69,10 +69,14 @@ pub(crate) fn mac(handle: &Handle) -> Result<&MacHandle> {
 const WINDOW: [&str; 4] = [n::TITLE, n::POSITION, n::SIZE, n::MINIMIZED];
 
 /// What the app says about its windows: the elements and, beside each, its
-/// rectangle, title and whether it is minimized.
-pub(crate) fn app_windows(pid: u32) -> std::result::Result<(Vec<AxEl>, Vec<AxWindow>), AXError> {
+/// rectangle, title and whether it is minimized. The last word: was one left
+/// out, because the app did not tell these of it?
+pub(crate) fn app_windows(
+    pid: u32,
+) -> std::result::Result<(Vec<AxEl>, Vec<AxWindow>, bool), AXError> {
     let found = AxEl::app(pid).children(n::WINDOWS)?;
     let wanted = ax::names(&WINDOW);
+    let all = found.len();
     let mut els = Vec::with_capacity(found.len());
     let mut described = Vec::with_capacity(found.len());
     for el in found {
@@ -82,7 +86,8 @@ pub(crate) fn app_windows(pid: u32) -> std::result::Result<(Vec<AxEl>, Vec<AxWin
         described.push(describe(&slots));
         els.push(el);
     }
-    Ok((els, described))
+    let left_out = els.len() < all;
+    Ok((els, described, left_out))
 }
 
 fn describe(slots: &[Slot]) -> AxWindow {
@@ -113,13 +118,25 @@ pub(crate) fn every_window(
     Ok((found, described))
 }
 
+/// The accessibility element of a listed window, or `Err` with whether the
+/// app speaks the accessibility API and only this window was not found.
+type Rooted = std::result::Result<AxEl, bool>;
+
+type Pick = fn(Rect, &str, &[AxWindow], bool) -> Option<usize>;
+
 /// The accessibility element of a listed window, when its app has one:
 /// `held` when a step holds on to it.
 fn window_element(info: &WindowInfo, held: Option<&Handle>) -> Result<Option<AxEl>> {
+    let any = |rect, title: &str, told: &[AxWindow], _| windows::pick_ax_window(rect, title, told);
+    Ok(root_of(info, held, any)?.ok())
+}
+
+/// The same, with this choice among the windows the app tells of.
+fn root_of(info: &WindowInfo, held: Option<&Handle>, pick: Pick) -> Result<Rooted> {
     if let Some(held) = held {
-        return Ok(Some(mac(held)?.el.clone()));
+        return Ok(Ok(mac(held)?.el.clone()));
     }
-    let (mut els, described) = match app_windows(info.pid) {
+    let (mut els, described, left_out) = match app_windows(info.pid) {
         Ok(found) => found,
         // An app that does not speak the accessibility API has no tree; that is not an error.
         Err(e)
@@ -127,11 +144,12 @@ fn window_element(info: &WindowInfo, held: Option<&Handle>) -> Result<Option<AxE
                 || e == AXError::AttributeUnsupported
                 || e == AXError::NoValue =>
         {
-            return Ok(None)
+            return Ok(Err(false))
         }
         Err(e) => return Err(ax::error_for(e, "reading the app's windows")),
     };
-    Ok(windows::pick_ax_window(info.rect, &info.title, &described).map(|i| els.swap_remove(i)))
+    let at = pick(info.rect, &info.title, &described, left_out);
+    Ok(at.map(|i| els.swap_remove(i)).ok_or(true))
 }
 
 /// Take a bulk answer apart. Returns the facts and the element's children.
@@ -194,8 +212,9 @@ fn value_of(v: &CFType) -> AxValue {
     }
 }
 
-/// The node for a window whose app gave no accessibility element.
-fn frame_only(info: &WindowInfo, started: Instant) -> ReadOut {
+/// The node for a window whose app gave no accessibility element. `late`: the
+/// app has a tree for its windows, and it is not known what is in this one.
+fn frame_only(info: &WindowInfo, started: Instant, late: bool) -> ReadOut {
     let node = RawNode {
         control_type: 50032,
         name: info.title.clone(),
@@ -207,7 +226,7 @@ fn frame_only(info: &WindowInfo, started: Instant) -> ReadOut {
         nodes: vec![node],
         handles: vec![handle(AxEl::app(info.pid), n::R_WINDOW)],
         truncated: false,
-        late: false,
+        late,
         ms: started.elapsed().as_secs_f64() * 1000.0,
     }
 }
@@ -220,8 +239,9 @@ pub(crate) fn read_window(
 ) -> Result<ReadOut> {
     let started = Instant::now();
     let until = started + deadline;
-    let Some(root) = window_element(info, held)? else {
-        return Ok(frame_only(info, started));
+    let root = match root_of(info, held, windows::pick_for_read)? {
+        Ok(root) => root,
+        Err(late) => return Ok(frame_only(info, started, late)),
     };
     let wanted = ax::names(&BULK);
 
@@ -236,6 +256,7 @@ pub(crate) fn read_window(
 
     while let Some((el, depth)) = stack.pop() {
         if nodes.len() >= MAX_ELEMENTS || Instant::now() >= until {
+            late |= nodes.len() < MAX_ELEMENTS;
             truncated = true;
             break;
         }
@@ -287,7 +308,7 @@ pub(crate) fn read_window(
         truncated = true;
     }
     if nodes.is_empty() {
-        return Ok(frame_only(info, started));
+        return Ok(frame_only(info, started, late || truncated));
     }
     Ok(ReadOut {
         nodes,
