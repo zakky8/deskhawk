@@ -348,18 +348,12 @@ fn widen_and_look(
     match apps {
         None => write_limit(dir, None, now)?,
         Some(apps) => {
-            let path = dir.join(LIMIT_FILE);
-            // To open it would empty the file that a link leads to.
-            if !fs::symlink_metadata(&path)?.is_file() {
-                return Err(io::Error::other(
-                    "it is not a regular file, and nothing is written through a link",
-                ));
-            }
             let line = json!({ "t": Utc::from(now).iso(), "apps": apps });
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(path)?;
+            // Emptied only once it is known to be no link: to open a link with
+            // `truncate` would empty the file that it leads to.
+            let mut options = fs::OpenOptions::new();
+            let mut file = private::open_in_place(options.write(true), &dir.join(LIMIT_FILE))?;
+            file.set_len(0)?;
             file.write_all(format!("{line}\n").as_bytes())?;
         }
     }

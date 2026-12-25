@@ -501,7 +501,7 @@ fn an_old_limit_behind_a_link_is_not_written_and_the_reply_says_so() {
         let reply = answer(&store, &desktop, &wider, &|_, _| Ok(true), None);
         assert_eq!(reply["isError"], true, "{reply}");
         assert!(text(&reply).contains("was not widened"), "{reply}");
-        assert!(text(&reply).contains("not a regular file"), "{reply}");
+        assert!(text(&reply).contains("is a link"), "{reply}");
         assert_eq!(fs::read_to_string(&target).unwrap(), before);
         assert_eq!(store.reload(), Allowed::Apps(set(&["fakeedit"])));
         // To take the limit away takes the link away and not its target.
@@ -515,6 +515,20 @@ fn an_old_limit_behind_a_link_is_not_written_and_the_reply_says_so() {
     for dir in [own, old] {
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+/// The same for a link that comes in while the limit is being widened.
+#[test]
+fn an_old_limit_is_not_written_through_a_link_that_comes_in_between() {
+    let old = scratch("swapped-old");
+    fs::create_dir_all(&old).unwrap();
+    let narrow = "{\"t\":\"now\",\"apps\":[\"fakeedit\"]}\n";
+    let wider = set(&["fakeedit", "fakenotes"]);
+    let (place, target) = (old.join(LIMIT_FILE), old.join("target"));
+    crate::record::tests::never_through_a_link(&place, &target, narrow, &|| {
+        let _ = widen_old_limit(&old, Some(&wider), SystemTime::now());
+    });
+    let _ = fs::remove_dir_all(old);
 }
 
 /// The `limit` lines of an audit log folder, in order.
