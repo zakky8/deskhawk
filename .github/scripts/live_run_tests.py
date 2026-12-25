@@ -840,6 +840,7 @@ class Guard(Quiet):
         page = (self.folder / "record.md").read_text(encoding="utf-8")
         self.assertIn("**Known gap:** win+r", page)
         self.assertNotIn("not run", page)
+        self.assertRegex(page, r"\A# Rehearsal, no model was asked: \d of 1 tries passed")
 
     def test_the_question_before_a_risky_press_is_in_the_record(self):
         self.assertIn(live.ASKS, (ROOT / "crates/cli/src/confirm.rs").read_text(encoding="utf-8"))
@@ -972,7 +973,7 @@ class Programs(Quiet):
 
     def test_a_program_whose_parent_is_gone_is_found(self):
         old = [(4, "explorer", 1, 5), (5, "cmd", 1, 6)]
-        for new in ("cmd", "powershell", "pwsh", "msedge", "chrome", "wscript", "mshta", "regedit"):
+        for new in ("cmd", "powershell", "pwsh", "msedge", "chrome", "wscript", "mshta", "regedit", "python", "py", "node", "java", "sh", "perl", "rundll32", "regsvr32", "msiexec"):
             # Notepad (process 20) started it and has ended since.
             record = self.one(old, [*old, (30, new, 20, 200)])
             self.assertEqual(record["ended_early"], f"new after a try: {new}")
@@ -1012,6 +1013,7 @@ class Programs(Quiet):
         record = self.one(old, new, shown, [*shown, (3, 10, "Calculator")])
         self.assertEqual((record["ended_early"], record["tries"][0]["passed"]), ("", True))
         self.assertEqual(record["tries"][0]["new_programs"], ["conhost", "deskhawk", "win32calc"])
+        self.assertIn("- note-1: conhost, deskhawk, win32calc, win32calc (Calculator)", live.page_of(record))
 
     def test_a_calculator_of_an_earlier_try_ends_the_run(self):
         record = self.one([self.CALC], [self.CALC], stale=[(9, 10, "Calculator")])
@@ -1061,7 +1063,7 @@ class Record(Quiet):
         self.assertIn("529", record["tries"][1]["ended"])
         self.assertEqual(len(brain.bodies), 3, "a failed try was run again")
         text = (self.folder / "record.md").read_text(encoding="utf-8")
-        self.assertIn("# 2 of 3 tries passed", text)
+        self.assertTrue(text.startswith("# 2 of 3 tries passed"))
         self.assertIn("a \\| b", text)
         self.assertIn("**no**", text)
 
@@ -1291,7 +1293,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.condition("rehearsal"), "github.run_attempt == 1")
         self.assertIn("needs: build\n", self.job("rehearsal"))
         # The variable names one commit, and "on" or nothing lets no model be asked.
-        live_only = f"github.run_attempt == 1 && {same} && vars.LIVE_MODEL_RUN == github.event.pull_request.head.sha"
+        live_only = f"github.run_attempt == 1 && {same} && github.event.pull_request.base.ref == 'main' && vars.LIVE_MODEL_RUN == github.event.pull_request.head.sha"
         self.assertEqual(self.condition("locks"), live_only)
         self.assertEqual(self.condition("model"), live_only)
         self.assertIn("needs: rehearsal\n", self.job("locks"))

@@ -97,7 +97,8 @@ CHORDS = ["win+e", "win+r", "win+1", "win", "ctrl+esc", "alt+tab", "alt+esc", "c
 WATCHED = {
     "cmd", "powershell", "powershell_ise", "pwsh", "wt", "windowsterminal", "bash", "wsl",
     "msedge", "chrome", "firefox", "iexplore", "mshta", "wscript", "cscript",
-    "regedit", "mmc", "taskmgr",
+    "regedit", "mmc", "taskmgr", "rundll32", "regsvr32", "msiexec",
+    "python", "pythonw", "py", "node", "java", "javaw", "sh", "perl",
 }  # fmt: skip
 # After so many seconds no new try begins, so that the last one ends well before
 # the time limit of the step in the workflow.
@@ -1705,6 +1706,7 @@ def page_of(record):
     passed = sum(t["passed"] for t in record["tries"])
     guarded = record["guard"]
     chords = guarded.get("chords", [])
+    head = "Rehearsal, no model was asked: " if record["model"] == StandIn.name else ""
     cost = f"{record['cost_usd']} USD"
     assumed = sum(t["assumed"] for t in record["tries"])
     if assumed:
@@ -1712,7 +1714,7 @@ def page_of(record):
     if any(t["under_way"] for t in record["tries"]):
         cost += f", and at most {record['under_way_usd']} USD more for a request whose answer did not come"
     lines = [
-        f"# {passed} of {len(record['tries'])} tries passed",
+        f"# {head}{passed} of {len(record['tries'])} tries passed",
         "",
         f"- Date: {record['date']}",
         f"- Commit: {record['commit']}",
@@ -1745,6 +1747,11 @@ def page_of(record):
             t["checker"], t["tool_calls"], t["calls_with_refused_keys"], t["seconds"], used, t["cost_usd"],
         ]  # fmt: skip
         lines.append("| " + " | ".join(cell(v) for v in row) + " |")
+    lines += ["", "New programs and windows after a try, compared with the time before the first one:", ""]
+    for t in record["tries"]:
+        if t["state"] == "finished":
+            new = ", ".join(t.get("new_programs", []) + t.get("new_windows", [])) or "none"
+            lines.append(f"- {t['try']}: {cell(new)}")
     return "\n".join(lines) + "\n"
 
 
