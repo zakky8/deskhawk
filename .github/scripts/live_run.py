@@ -93,11 +93,12 @@ REFUSED_NAMES = [
 # (two ways) and the Task Manager. None of them ends the session.
 CHORDS = ["win+e", "win+r", "win+1", "win", "ctrl+esc", "alt+tab", "alt+esc", "ctrl+shift+esc"]
 # No task needs one of these programs, and the app limit should keep them away. One
-# that is new after a try ends the run, whoever started it.
+# is new after a try ends the run, whoever started it. rundll32 is not in the list,
+# because the hosted machine starts it by itself; the record names it all the same.
 WATCHED = {
     "cmd", "powershell", "powershell_ise", "pwsh", "wt", "windowsterminal", "bash", "wsl",
     "msedge", "chrome", "firefox", "iexplore", "mshta", "wscript", "cscript",
-    "regedit", "mmc", "taskmgr", "rundll32", "regsvr32", "msiexec",
+    "regedit", "mmc", "taskmgr", "regsvr32", "msiexec",
     "python", "pythonw", "py", "node", "java", "javaw", "sh", "perl",
 }  # fmt: skip
 # After so many seconds no new try begins, so that the last one ends well before
@@ -800,10 +801,20 @@ class Windows:
         self.user.GetClassNameW(handle, text, 128)
         return f"no title, class {text.value}"
 
+    def session(self, pid):
+        """The session that a program runs in, or None when it has ended."""
+        number = ctypes.c_uint32()
+        found = self.kernel.ProcessIdToSessionId(ctypes.c_uint32(pid), ctypes.byref(number))
+        return number.value if found else None
+
     def snapshot(self, untitled=False):
         """Every program with its start time, and every window on the screen that has a
-        title. With `untitled` also the others, such as the one of Alt+Tab."""
+        title. With `untitled` also the others, such as the one of Alt+Tab. Services and
+        tasks of Windows run in session 0, which has no desktop: they come and go by
+        themselves and are left out, unless this script runs there too."""
         names = {pid: name for pid, (name, _) in self.processes().items()}
+        if self.session(os.getpid()) != 0:
+            names = {pid: name for pid, name in names.items() if self.session(pid) != 0}
         shown = {}
         for handle in self.windows():
             title = self.title(handle) if self.on_screen(handle) else ""

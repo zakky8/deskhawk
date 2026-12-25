@@ -931,7 +931,7 @@ class Programs(Quiet):
 
     CALC = (10, "win32calc", 1, 100)
 
-    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None):
+    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=()):
         state = {"ran": False, "looks": 0}
 
         class System(live.Windows):
@@ -963,6 +963,9 @@ class Programs(Quiet):
 
             def on_screen(self, handle):
                 return True
+
+            def session(self, pid):
+                return 0 if pid in services else 2
 
             def owner(self, handle):
                 return next(w[1] for w in (*shown_before, *shown_after, *stale) if w[0] == handle)
@@ -1002,7 +1005,7 @@ class Programs(Quiet):
 
     def test_a_program_whose_parent_is_gone_is_found(self):
         old = [(4, "explorer", 1, 5), (5, "cmd", 1, 6)]
-        for new in ("cmd", "powershell", "pwsh", "msedge", "chrome", "wscript", "mshta", "regedit", "python", "py", "node", "java", "sh", "perl", "rundll32", "regsvr32", "msiexec"):
+        for new in ("cmd", "powershell", "pwsh", "msedge", "chrome", "wscript", "mshta", "regedit", "python", "py", "node", "java", "sh", "perl", "regsvr32", "msiexec"):
             # Notepad (process 20) started it and has ended since.
             record = self.one(old, [*old, (30, new, 20, 200)])
             self.assertEqual(record["ended_early"], f"new after a try: {new}")
@@ -1044,6 +1047,14 @@ class Programs(Quiet):
         self.assertEqual(record["tries"][0]["new_programs"], ["conhost", "deskhawk", "win32calc"])
         self.assertIn("- note-1: conhost, deskhawk, win32calc, win32calc (Calculator)", live.page_of(record))
 
+    def test_what_windows_starts_without_a_desktop_is_no_alarm(self):
+        new = [(30, "powershell", 1, 200)]
+        self.assertEqual(self.one([], new, services=(30,))["ended_early"], "")
+        self.assertIn("powershell", self.one([], new)["ended_early"], "the same on the desktop has to end the run")
+        # As seen on the hosted machine: it is written down and ends nothing.
+        record = self.one([], [(31, "rundll32", 1, 200)])
+        self.assertEqual((record["ended_early"], record["tries"][0]["new_programs"]), ("", ["rundll32"]))
+
     def test_a_calculator_of_an_earlier_try_ends_the_run(self):
         record = self.one([self.CALC], [self.CALC], stale=[(9, 10, "Calculator")])
         self.assertIn("a window of an earlier try is still open", record["tries"][0]["ended"])
@@ -1056,7 +1067,8 @@ class Programs(Quiet):
         first = system.start_time(os.getpid())
         self.assertGreater(first, 0)
         self.assertEqual(first, system.start_time(os.getpid()))
-        self.assertTrue(system.snapshot(True)["programs"])
+        self.assertIn((os.getpid(), first), {(pid, start) for pid, _, start in system.snapshot(True)["programs"]})
+        self.assertIsNotNone(system.session(os.getpid()))
 
 
 class Record(Quiet):
