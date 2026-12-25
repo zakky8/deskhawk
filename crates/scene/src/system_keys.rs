@@ -8,8 +8,12 @@
 //! switching to something outside the app in front, or as ending or locking
 //! the session. Read on 2026-12-25:
 //!
-//! - Windows: "Keyboard shortcuts in Windows", support.microsoft.com
-//! - macOS: "Mac keyboard shortcuts", support.apple.com/102650
+//! - Windows: "Keyboard shortcuts in Windows", support.microsoft.com. Alt+Space
+//!   is the menu of the window in front there, but Copilot and other launchers
+//!   take it for themselves, so it is refused as well.
+//! - macOS: "Mac keyboard shortcuts", support.apple.com/102650. F3, F4 and
+//!   F11 without another key, and Control with Left or Right, are not on it
+//!   and are refused as well.
 //! - Linux: GNOME Help "Useful keyboard shortcuts", docs.xfce.org/xfce/xfwm4
 //!   "Keyboard shortcuts" and KDE "Common Keyboard Shortcuts". The desktops
 //!   differ and the engine does not know which one runs, so all of them count.
@@ -24,9 +28,11 @@ use crate::open::Platform;
 use deskhawk_core::Result;
 
 const VK_D: u16 = 0x44;
+const VK_H: u16 = 0x48;
 const VK_Q: u16 = 0x51;
 const VK_3: u16 = 0x33;
 const VK_6: u16 = 0x36;
+const VK_8: u16 = 0x38;
 const VK_F3: u16 = VK_F1 + 2;
 const VK_F4: u16 = VK_F1 + 3;
 const VK_F5: u16 = VK_F1 + 4;
@@ -34,21 +40,40 @@ const VK_F8: u16 = VK_F1 + 7;
 const VK_F11: u16 = VK_F1 + 10;
 const VK_F24: u16 = VK_F1 + 23;
 
-/// Does the system answer this chord? With no platform the answer is yes when
-/// one of the systems does. A chord that cannot be read is an error, so a
-/// caller that sends only after a "no" never sends it.
-pub fn system_takes(chord: &str, platform: Option<Platform>) -> Result<bool> {
+/// Why a chord of the system is not for the app in front.
+pub const SYSTEM_CHORD: &str = "the system answers this chord, not the app in front";
+/// Why a modifier alone is not sent.
+pub const LONE_MODIFIER: &str =
+    "a modifier key alone can act together with the key of another step";
+
+/// Why an app limit does not let this chord out, or `None` when it is one for
+/// the app in front. With no platform the chords of all systems count. A chord
+/// that cannot be read is an error, so a caller that sends only after `None`
+/// never sends it.
+///
+/// A modifier alone is not let out on any system. With Sticky Keys on it stays
+/// down for the key of the next step, so Alt and then Tab are Alt+Tab, and
+/// Shift pressed five times is what brings up the question of Windows whether
+/// to turn that on. Each step is looked at alone, so the first half is refused.
+pub fn kept_back(chord: &str, platform: Option<Platform>) -> Result<Option<&'static str>> {
     let keys = parse_chord(&with_mac_names(chord))?;
-    Ok(on_any(platform, |system| takes(&keys, system)))
+    if on_any(platform, |system| takes(&keys, system)) {
+        return Ok(Some(SYSTEM_CHORD));
+    }
+    Ok(keys.iter().all(|k| k.modifier).then_some(LONE_MODIFIER))
 }
 
 /// The same for the modifiers that a click holds. They go down before the
 /// click and up after it, so the Windows or Super key is a chord there too.
 /// With Command a click stays a click in the app.
-pub fn system_takes_click_with(with: &str, platform: Option<Platform>) -> Result<bool> {
+pub fn kept_back_with_click(
+    with: &str,
+    platform: Option<Platform>,
+) -> Result<Option<&'static str>> {
     let keys = parse_modifiers(&with_mac_names(with))?;
     let win = keys.iter().any(|k| is_win(k.vk));
-    Ok(on_any(platform, |system| win && system != Platform::MacOs))
+    let taken = on_any(platform, |system| win && system != Platform::MacOs);
+    Ok(taken.then_some(SYSTEM_CHORD))
 }
 
 fn on_any(platform: Option<Platform>, takes: impl Fn(Platform) -> bool) -> bool {
@@ -72,11 +97,12 @@ fn takes(keys: &[Key], system: Platform) -> bool {
     let key = keys.iter().find(|k| !k.modifier).map_or(0, |k| k.vk);
     match system {
         // Start, and every shortcut of the Windows key. Switching windows,
-        // Start by Ctrl+Esc, the Task Manager and the security screen. Alt+F4
-        // and Alt+Space act on the window in front, which the limit checks.
+        // Start by Ctrl+Esc, the Task Manager and the security screen, and
+        // Alt+Space for Copilot and other launchers. Alt+F4 acts on the window
+        // in front, which the limit checks.
         Platform::Windows => {
             win || match key {
-                VK_TAB => alt,
+                VK_TAB | VK_SPACE => alt,
                 VK_ESCAPE => alt || ctrl,
                 VK_DELETE => ctrl && alt,
                 _ => false,
@@ -103,8 +129,10 @@ fn takes(keys: &[Key], system: Platform) -> bool {
             VK_3..=VK_6 => win && shift,
             // Lock the screen, log out.
             VK_Q => win && (shift || ctrl),
-            // Show or hide the Dock.
-            VK_D => win && alt,
+            // Show or hide the Dock; hide all other apps.
+            VK_D | VK_H => win && alt,
+            // The colours and the contrast of the whole screen.
+            VK_8 | VK_OEM_COMMA | VK_OEM_PERIOD => win && ctrl && alt,
             _ => false,
         },
         // Each desktop fills Ctrl+Alt in its own way: a terminal, a file
@@ -130,11 +158,11 @@ mod tests {
 
     fn all(chords: &str, system: Platform, taken: bool) {
         for chord in chords.split_whitespace() {
-            let got = system_takes(chord, Some(system)).unwrap_or_else(|e| panic!("{chord}: {e}"));
-            assert_eq!(got, taken, "{chord} on {system:?}");
+            let got = kept_back(chord, Some(system)).unwrap_or_else(|e| panic!("{chord}: {e}"));
+            assert_eq!(got, taken.then_some(SYSTEM_CHORD), "{chord} on {system:?}");
             // One that any system takes is taken where the system is unknown.
             if taken {
-                assert_eq!(system_takes(chord, None), Ok(true), "{chord}");
+                assert_eq!(kept_back(chord, None), Ok(Some(SYSTEM_CHORD)), "{chord}");
             }
         }
     }
@@ -143,7 +171,7 @@ mod tests {
     fn what_windows_answers_itself() {
         all(
             "win win+e win+r win+1 win+d win+tab win+space win+shift+s win+ctrl+right \
-             alt+tab alt+shift+tab ctrl+alt+tab alt+esc alt+shift+esc \
+             alt+tab alt+shift+tab ctrl+alt+tab alt+esc alt+shift+esc alt+space alt+shift+space \
              ctrl+esc ctrl+shift+esc ctrl+alt+delete",
             Windows,
             true,
@@ -151,8 +179,8 @@ mod tests {
         // These go to the app in front.
         all(
             "a enter esc tab shift+tab ctrl+tab ctrl+shift+tab ctrl+s ctrl+shift+s ctrl+alt+s \
-             alt alt+f alt+f4 alt+space alt+enter f1 f4 f11 ctrl+f4 delete ctrl+delete \
-             ctrl+shift+delete alt+left ctrl+left ctrl shift",
+             alt+f alt+f4 alt+enter shift+space ctrl+space f1 f4 f11 ctrl+f4 delete ctrl+delete \
+             ctrl+shift+delete alt+left ctrl+left",
             Windows,
             false,
         );
@@ -166,7 +194,8 @@ mod tests {
              ctrl+up ctrl+down ctrl+left ctrl+right ctrl+shift+up \
              f3 f4 f11 cmd+f3 alt+f3 ctrl+f1 ctrl+f2 ctrl+f3 ctrl+f4 ctrl+f8 ctrl+shift+f6 \
              cmd+f5 cmd+alt+f5 cmd+shift+3 cmd+shift+4 cmd+shift+5 cmd+shift+6 \
-             cmd+ctrl+shift+4 ctrl+cmd+q cmd+shift+q cmd+alt+shift+q cmd+alt+d",
+             cmd+ctrl+shift+4 ctrl+cmd+q cmd+shift+q cmd+alt+shift+q cmd+alt+d \
+             cmd+alt+h ctrl+alt+cmd+8 ctrl+alt+cmd+, ctrl+alt+cmd+.",
             MacOs,
             true,
         );
@@ -174,7 +203,8 @@ mod tests {
         all(
             "a enter esc tab ctrl+tab cmd+c cmd+s cmd+shift+s cmd+q cmd+alt+q cmd+h cmd+w \
              cmd+d cmd+3 cmd+shift+2 cmd+shift+7 cmd+` cmd+left cmd+up alt+left shift+up up \
-             space ctrl+space alt+tab f1 f5 f12 ctrl+a ctrl+f9 ctrl alt shift",
+             space ctrl+space alt+tab f1 f5 f12 ctrl+a ctrl+f9 cmd+8 cmd+, \
+             cmd+alt+8 cmd+shift+h ctrl+alt+space",
             MacOs,
             false,
         );
@@ -191,11 +221,34 @@ mod tests {
             true,
         );
         all(
-            "a enter esc tab ctrl+tab ctrl+s ctrl+shift+s alt alt+f alt+f4 alt+left ctrl+left \
-             f1 f2 f11 shift+f10 ctrl+space ctrl+delete ctrl shift",
+            "a enter esc tab ctrl+tab ctrl+s ctrl+shift+s alt+f alt+f4 alt+left ctrl+left \
+             f1 f2 f11 shift+f10 ctrl+space ctrl+delete alt+insert alt+delete",
             Linux,
             false,
         );
+    }
+
+    /// With Sticky Keys on, the first of two steps is a modifier alone.
+    #[test]
+    fn a_modifier_alone_is_kept_back_everywhere() {
+        for system in [Some(Windows), Some(MacOs), Some(Linux), None] {
+            for lone in [
+                "shift",
+                "Ctrl",
+                "control",
+                "ALT",
+                "option",
+                "opt",
+                "shift+SHIFT",
+            ] {
+                assert_eq!(kept_back(lone, system), Ok(Some(LONE_MODIFIER)), "{lone}");
+            }
+            for win in ["win", "meta", "cmd", "Command"] {
+                assert_eq!(kept_back(win, system), Ok(Some(SYSTEM_CHORD)), "{win}");
+            }
+            // The key that would be the second step is an ordinary one.
+            assert_eq!(kept_back("tab", system), Ok(None));
+        }
     }
 
     /// Every order, case and name of the same keys has the same answer.
@@ -243,7 +296,11 @@ mod tests {
             ),
         ] {
             for chord in spellings {
-                assert_eq!(system_takes(chord, Some(system)), Ok(true), "{chord:?}");
+                assert_eq!(
+                    kept_back(chord, Some(system)),
+                    Ok(Some(SYSTEM_CHORD)),
+                    "{chord:?}"
+                );
             }
         }
     }
@@ -281,7 +338,7 @@ mod tests {
             "vk_lwin",
         ] {
             for system in [Some(Windows), Some(MacOs), Some(Linux), None] {
-                let e = system_takes(chord, system).expect_err(chord);
+                let e = kept_back(chord, system).expect_err(chord);
                 assert_eq!(e.code, ErrorCode::Invalid, "{chord:?}");
             }
         }
@@ -290,14 +347,20 @@ mod tests {
     #[test]
     fn a_click_with_the_windows_key() {
         for with in ["win", "ctrl+win", "META+shift", "command"] {
-            assert_eq!(system_takes_click_with(with, Some(Windows)), Ok(true));
-            assert_eq!(system_takes_click_with(with, Some(Linux)), Ok(true));
-            assert_eq!(system_takes_click_with(with, None), Ok(true));
-            assert_eq!(system_takes_click_with(with, Some(MacOs)), Ok(false));
+            assert_eq!(
+                kept_back_with_click(with, Some(Windows)),
+                Ok(Some(SYSTEM_CHORD))
+            );
+            assert_eq!(
+                kept_back_with_click(with, Some(Linux)),
+                Ok(Some(SYSTEM_CHORD))
+            );
+            assert_eq!(kept_back_with_click(with, None), Ok(Some(SYSTEM_CHORD)));
+            assert_eq!(kept_back_with_click(with, Some(MacOs)), Ok(None));
         }
         for with in ["ctrl", "ctrl+shift", "alt"] {
-            assert_eq!(system_takes_click_with(with, None), Ok(false), "{with}");
+            assert_eq!(kept_back_with_click(with, None), Ok(None), "{with}");
         }
-        assert!(system_takes_click_with("win+e", None).is_err());
+        assert!(kept_back_with_click("win+e", None).is_err());
     }
 }
