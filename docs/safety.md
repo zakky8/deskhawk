@@ -264,6 +264,10 @@ New in 0.2.1. It is off until you run `deskhawk confirm on`. The [command refere
 - **Sends telemetry.** There is none.
 - **Runs elevated.** The engine host refuses to start when it is elevated through User Account Control (started from an administrator terminal) and exits with code 3. Where User Account Control is turned off, an administrator's programs have full rights and the host does not refuse. On macOS and Linux it refuses to run as root. A host of the fake desktop, which is used by the tests and reaches nothing on the machine, is the one exception.
 
+## What it changes in other programs
+
+After 0.2.1 there is one setting, on macOS only and off by default, with which reading a window also changes something in another program. With `DESKHAWK_MAC_FULL_TREE=on`, in an Electron app whose window is read, DeskHawk turns on the switch that Electron documents for assistive tools, so that the app shows all its controls. It does so only when the app has the switch and does not say that it is on, and not after a stop. It turns it off again when the engine host ends in the normal way, if the app answers then. That can also end it for another assistive tool that had turned it on, because Electron does not tell the two apart. [The details](platforms.md#apps-that-show-few-controls). This is type-checked and tested against a pretend desktop only; it has not run on a Mac.
+
 ## What Windows itself blocks
 
 A program with normal rights cannot read or drive:
