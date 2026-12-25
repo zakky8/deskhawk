@@ -9,7 +9,7 @@
 
 # DeskHawk: computer use for AI agents on Windows
 
-DeskHawk is open-source computer use for AI agents: it reads Windows apps as text through the accessibility tree, clicks, types and reports what changed.
+Open-source computer use for AI agents: your agent reads a Windows app as text, with no screenshot sent by default, then clicks, types and gets back what changed.
 
 ## Install
 
@@ -25,7 +25,7 @@ Then open a new terminal and give Claude Code the skill (for Codex, write `codex
 deskhawk skill --install claude
 ```
 
-Start a new session (if you use the Claude desktop app, quit it completely first) and tell your agent:
+Start a new session and tell your agent (in the Claude desktop app: quit it completely, start it again and use the Code tab):
 
 ```text
 Use deskhawk to open Calculator and work out 127 times 46.
@@ -44,10 +44,8 @@ DeskHawk finishes 127 × 46 in Calculator, then types into the file search of a 
 CI means automatic runs on GitHub's computers. [What has not been tested](#what-has-been-tested).
 
 - **Whole tasks, by script:** on a hosted Windows Server, a CI job saved a file in Notepad and filled a web form in Edge ([2026-12-20](docs/status.md#windows-11-x64)).
-- **Stop key:** CI jobs pressed it on Windows, macOS and Linux (X11), and a step after it was refused until a Yes in a box. [No person has pressed it in a test](docs/safety.md#what-has-been-checked).
-- **App limit, in code after 0.2.1 (not released yet):** on hosted desktops on 2026-12-25, three key chords that the system answers were refused on each system, for example Windows+R on Windows: [Windows](https://github.com/zakky8/deskhawk/actions/runs/51702946886), [macOS](https://github.com/zakky8/deskhawk/actions/runs/51702947177), [Linux, X11](https://github.com/zakky8/deskhawk/actions/runs/51702946909). [What that does not show](docs/safety.md#what-has-been-checked).
-- **MCP server:** all 200 checks with the official Python client passed on 2026-12-24 with a debug build of 0.2.1, on Linux with a pretend desktop and [no model](docs/status.md#mcp).
-- **With an agent:** the maintainer reports a Calculator task done by Claude in the Claude desktop app on Windows 11; [no log is published](docs/status.md#claude-code).
+- **Stop key:** on 2026-12-20, CI jobs pressed it on Windows, macOS and Linux (X11), and a step after it was refused until the job's script answered Yes in a box. [No person has pressed it in a test](docs/safety.md#what-has-been-checked).
+- **With an agent:** the maintainer reports a Calculator task done by Claude in the Claude desktop app on Windows 11 on 2026-12-18; [no log is published](docs/status.md#claude-code).
 
 <p align="center">
   <a href="https://github.com/zakky8/deskhawk/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zakky8/deskhawk/actions/workflows/ci.yml/badge.svg"></a>
