@@ -84,7 +84,8 @@ prints the pairs that differ: send those, they are system constants.
 ### 2. Status with nothing granted
 
 Remove the terminal from Accessibility, Screen Recording and Input Monitoring
-(System Settings > Privacy & Security), then:
+(System Settings > Privacy & Security; macOS 27.0 to 27.2 shows the first as
+Device Control and Data Access), then:
 
 ```
 cargo run --example mac_probe -- status windows "see focused"
@@ -97,7 +98,11 @@ Expect:
 - `reason` holding three sentences, one per setting, each starting with the
   setting's name: `Accessibility is off for this app: turn it on in System
   Settings > Privacy & Security > Accessibility.` and the same for Screen
-  Recording and Input Monitoring;
+  Recording and Input Monitoring. On macOS 27.0 to 27.2 the first one ends with
+  `Device Control and Data Access.` From 27.3 on it goes on: it may be
+  System & App Protection Override (unchecked), with the address of
+  [issue 29](https://github.com/zakky8/deskhawk/issues/29). Say which version
+  `sw_vers` prints;
 - `windows` still lists windows (ids, rectangles, `accessible=false`); titles
   may have length 0 without Screen Recording;
 - `see focused` prints `error NoAccess:` and the Accessibility sentence.
@@ -105,6 +110,12 @@ Expect:
 No system prompt may appear at any point. If one does, that is a failure.
 
 ### 3. Status with everything granted
+
+On macOS 27.3 and later nobody has checked which entry DeskHawk needs. If
+Accessibility alone is not enough there, either stop and report that, or follow
+step 4 of [issue 29](https://github.com/zakky8/deskhawk/issues/29). It allows
+only the calculator, with Ask First, so leave out the steps below that read or
+drive another app. Never click Bypass System Protections.
 
 Grant all three, restart the terminal, run `status`. Expect capabilities to
 hold `wait timeline see find act accessibility events look screen_recording
@@ -554,8 +565,14 @@ them and settles none of them for other apps.
 - A sheet is listed by the system as a window of its own; read through its
   own id it gives a frame only. Read the window it belongs to.
 - Chromium and Electron apps build their accessibility tree only when asked
-  to by a private attribute; this crate does not set it, so such windows may
-  read as nearly empty (`has_tree=false`).
+  to, so such windows may read as nearly empty (`has_tree=false`). With
+  `DESKHAWK_MAC_FULL_TREE=on` this crate sets the attribute that Electron
+  documents for it (`AXManualAccessibility`, see `src/wake.rs`) and no other.
+  That is off by default, type-checked and tested against a pretend desktop
+  only. To test it: start an Electron app and run `deskhawk see` on its window.
+  Then run `deskhawk serve --shutdown`, set the variable to `on` and run `see`
+  twice. Send how many controls each showed and how long the second one took.
+  `deskhawk status` then has `full_tree` among the capabilities.
 - `colors` and `look_marked` are not implemented: they return `Unsupported`.
 - Reading costs up to three calls to the app per element. Nothing was
   measured.
