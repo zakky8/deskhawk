@@ -8,7 +8,7 @@ last_modified_at: 2026-12-25
 
 `deskhawk` is one program. Every command that reads or acts prints plain text and takes `--json` for the same data as JSON (`act` takes `--as-json`, because its `--json` reads steps from a file). The first command starts the engine host in the background; later commands reuse it.
 
-**This page describes version 0.2.1.** The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) says what older versions lack. `deskhawk confirm` is new in 0.2.1. After an upgrade, run `deskhawk serve --shutdown` once and `deskhawk skill --install claude --force`; see [Install](install.md#after-an-upgrade).
+**This page describes version 0.2.1.** What is newer is marked "after 0.2.1". The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) says what older versions lack. `deskhawk confirm` is new in 0.2.1. After an upgrade, run `deskhawk serve --shutdown` once and `deskhawk skill --install claude --force`; see [Install](install.md#after-an-upgrade).
 
 ## In short
 
@@ -253,7 +253,7 @@ deskhawk wait <condition> [--timeout MS]
 
 Waits on the PC until the condition holds, then prints what changed. One `wait` lasts at most 45 seconds.
 
-The exit code is 0 when the condition was met, and 1 when it was not met in time, also with `--json`. The reply then says `condition not met after ... ms`, or has `"met":false` with `--json`.
+The exit code is 0 when the condition was met. After 0.2.1 (not released yet) it is 1 when the condition was not met in time, also with `--json`. In 0.2.1 and older it is 0 then too, so read the reply: it says `condition not met after ... ms`, or has `"met":false` with `--json`.
 
 | Condition | Holds when |
 |---|---|
@@ -481,7 +481,7 @@ If the instructions file is a link, as in a dotfiles setup, the file it points t
 | Code | Meaning |
 |---|---|
 | 0 | Done |
-| 1 | The operation reported an error, and the text says which. From `deskhawk wait` also: the condition was not met in time |
+| 1 | The operation reported an error, and the text says which. After 0.2.1 (not released yet), from `deskhawk wait` also: the condition was not met in time. In 0.2.1 and older `wait` ends with 0 then |
 | 2 | The command was written wrongly |
 | 3 | The engine host cannot be reached, or it refuses to run because it was elevated through User Account Control (Windows) or would run as root (macOS, Linux). After 0.2.1 (not released yet), on macOS and Linux, a message that starts with `cannot reach the engine host: the system does not permit` usually means that a sandbox around the command refuses the connection; `deskhawk serve` does not help there, and DeskHawk has no way around a sandbox |
 

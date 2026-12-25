@@ -1,7 +1,7 @@
 ---
 title: "Platforms: Windows, macOS and Linux support"
 description: Which systems DeskHawk runs on, how each backend was checked, and what does not work yet on macOS and Linux.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # DeskHawk on Windows, macOS and Linux
@@ -20,7 +20,7 @@ On every system the engine host refuses to run with raised rights: as administra
 
 To build it, you need Rust 1.95 or newer on every system.
 
-This page describes version 0.2.1. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack. Windows 10 has not been tested.
+This page describes version 0.2.1. What is newer is marked "after 0.2.1". The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack. Windows 10 has not been tested.
 
 ## Windows
 
