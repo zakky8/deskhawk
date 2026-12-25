@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.2.2] - 2026-12-25
 
-An app limit now also refuses key shortcuts that the system answers itself. `deskhawk stop` is put on record first, reaches more engine hosts and says when it did not reach one. Of a typed text the audit log holds only the length. **`deskhawk wait` now ends with exit code 1 when its condition was not met, so a script that relied on 0 must be changed.** A window that could not be read no longer counts as one without the control. After an upgrade, run `deskhawk serve --shutdown` once and install the skill again with `--force`.
+An app limit now also refuses key shortcuts that the system answers itself. `deskhawk stop` is put on record first, reaches more engine hosts and says when it did not reach one. Of a typed text the audit log holds only the length. **`deskhawk wait` now ends with exit code 1 when its condition was not met, so a script that relied on 0 must be changed.** A window that could not be read no longer counts as one without the control. When you upgrade, run `deskhawk serve --shutdown` once before it (on Windows `install.ps1` does it by itself), and after it install the skill again with `--force`.
 
 ### Added
 
