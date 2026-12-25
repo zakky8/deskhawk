@@ -1,12 +1,12 @@
 ---
 title: "Roadmap: what is built, next and not planned"
 description: What DeskHawk does today on Windows, macOS and Linux, what is being worked on, what is planned for 0.3.0, what is not planned, and how you can help.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # DeskHawk roadmap
 
-Last updated: 2026-12-24.
+Last updated: 2026-12-25.
 
 DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.
 
@@ -21,7 +21,7 @@ The latest release is 0.2.1, from 2026-12-24. An agent uses it through the comma
 | Windows | Used on one Windows 11 PC, and in automatic jobs on hosted Windows Server machines. Windows 10 is not tested |
 | macOS | Ran in automatic jobs on hosted machines, with Calculator. Scrolling, `hover`, `drag`, `hold`, window steps, menus, paste and `open` have not run on a Mac. No person has reported using it on their own Mac |
 | Linux | Ran on virtual X11 displays; `hover`, `drag`, `hold`, paste and `open` have not run there. On a virtual Wayland display, reading and pressing buttons ran; real mouse and keyboard input and pictures are not supported there. No person has reported using it on their own desktop |
-| Agents | The maintainer reports that Claude in the Claude desktop app did a Calculator task when the request named DeskHawk; no log is published. No other agent has used it with a model. Six agent programs were [set up on Linux without one](agents.md) and started the MCP server. Cursor is not tested |
+| Agents | The maintainer reports that Claude in the Claude desktop app did a Calculator task when the request named DeskHawk; no log is published. No other agent has used it with a model. Eight agent programs were [set up on Linux without one](agents.md), and six of them started the MCP server. Claude Desktop, Cursor, VS Code, Windsurf, Continue and Zed are not tested |
 | Stop key | Automatic jobs have pressed it on Windows, macOS and Linux with X11. No person has in a test. There is no stop key on Wayland |
 | [Question before a risky press](safety.md#the-question-before-a-risky-press) | New in 0.2.1 and off by default. On a real desktop it has run in one automatic job, on one button |
 | Badge and pointer | [On Windows](presence.md). Not on macOS or Linux |

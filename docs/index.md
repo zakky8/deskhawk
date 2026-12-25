@@ -1,7 +1,7 @@
 ---
 title: DeskHawk
 description: DeskHawk is an open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 <p>
@@ -45,7 +45,7 @@ Names, values, states and places. After each step the reply says what changed an
 
 **Agent mode** works today. Your agent does the thinking, DeskHawk is its eyes and hands. A skill is a text file that teaches the agent the commands. MCP is a standard way for AI apps to use other programs.
 
-- **An agent with a shell** (it can run typed commands): in a terminal, run `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. The maintainer reports that Claude in the Claude desktop app (Code tab) has used it (no log is published), and no other agent has; six agent programs were set up with it on Linux and checked without a model. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. Then start a new session in the Code tab and say: "Use deskhawk to open Calculator and work out 127 times 46." The answer is 5,842. The skill lets Claude click and type [without asking you each time](claude-code-windows.md#does-claude-ask-me-before-each-step). [Set it up](claude-code-windows.md)
+- **An agent with a shell** (it can run typed commands): in a terminal, run `deskhawk skill --install claude` or `--install codex`; for another agent, give it the text of `deskhawk skill`. The maintainer reports that Claude in the Claude desktop app (Code tab) has used it (no log is published), and no other agent has; eight agent programs were set up with it on Linux and checked without a model. If you use that app, quit it completely and start it again, so that it finds `deskhawk`. Then start a new session in the Code tab and say: "Use deskhawk to open Calculator and work out 127 times 46." The answer is 5,842. The skill lets Claude click and type [without asking you each time](claude-code-windows.md#does-claude-ask-me-before-each-step). [Set it up](claude-code-windows.md)
 - **An app over MCP:** `deskhawk mcp`. Automatic tests, and six agent programs started it on Linux without a model. No desktop app tried. [Set it up](mcp.md)
 
 [Use DeskHawk from your agent program](agents.md): one page per program, with what was tested.
@@ -73,7 +73,7 @@ CI means automatic runs on GitHub's computers.
 | Windows 10 | Not tested |
 | macOS | CI only. No person has reported using it |
 | Linux | CI and virtual displays. No person has reported using it |
-| Agents | The maintainer reports a task done with Claude in the Claude desktop app (Code tab); no log is published. No other agent has used it with a model; six programs were [set up on Linux without one](agents.md) |
+| Agents | The maintainer reports a task done with Claude in the Claude desktop app (Code tab); no log is published. No other agent has used it with a model; eight programs were [set up on Linux without one](agents.md) |
 | MCP | Automatic tests. Six agent programs started the server on Linux, without a model |
 | Voice | Automatic tests only |
 

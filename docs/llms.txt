@@ -6,7 +6,7 @@ An agent uses DeskHawk by running shell commands (`deskhawk see`, `deskhawk act`
 
 Install on Windows 11, in PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zakky8/deskhawk/main/install.ps1)))`. Then open a new terminal and run `deskhawk demo` (no agent and no key), or `deskhawk skill --install claude` for Claude Code. If you use the Claude desktop app, quit it completely and start it again, so that it finds `deskhawk`. The programs are not code-signed.
 
-Used by one agent, Claude in the Claude desktop app (Code tab), as the maintainer reports; no log is published. Claude Code in a terminal, Codex and four more agent programs were set up with it on Linux and checked without a model. Windows 10 has not been tested. The assistant mode, where you type or talk to DeskHawk itself, is not released.
+Used by one agent, Claude in the Claude desktop app (Code tab), as the maintainer reports; no log is published. Claude Code in a terminal, Codex and six more agent programs were set up with it on Linux and checked without a model. Windows 10 has not been tested. The assistant mode, where you type or talk to DeskHawk itself, is not released.
 
 ## Start here
 
