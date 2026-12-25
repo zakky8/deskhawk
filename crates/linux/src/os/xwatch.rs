@@ -414,6 +414,9 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
             .name("deskhawk-x11-stop-key".into())
             .spawn(move || remind(&conn, wake_window, &until));
         // Without this thread the engine runs on, and has no stop key.
+        if let Err(e) = &spawned {
+            crate::debug(|| format!("no thread: the stop key is not tried again: {e}"));
+        }
         reminder = spawned.is_ok().then_some(tx);
     }
     let state = State {

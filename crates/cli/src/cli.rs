@@ -527,6 +527,29 @@ impl LeavingHost {
     }
 }
 
+/// `deskhawk serve --shutdown`: tell this host to end, and wait until it has.
+fn shut_down(mut door: Door) -> Result<String, Fail> {
+    let pid = door.host["pid"].as_u64().unwrap_or(0);
+    let old = LeavingHost::of(&door);
+    door.request("deskhawk/shutdown", json!({}))
+        .map_err(Fail::Runtime)?;
+    drop(door);
+    let gone = if old.pipe_gone() {
+        old.process_gone()
+    } else {
+        Some(false)
+    };
+    match gone {
+        Some(true) => Ok(format!("the engine host (process {pid}) has exited\n")),
+        Some(false) => Err(Fail::Runtime(format!(
+            "the engine host (process {pid}) has not exited in time"
+        ))),
+        None => Err(Fail::Runtime(format!(
+            "the engine host (process {pid}) no longer answers, but its process cannot be seen from here, so it may still be ending"
+        ))),
+    }
+}
+
 /// Why nobody is asked on the fake desktop.
 const FAKE_NOBODY: &str = "the fake desktop has nobody to ask";
 
@@ -657,10 +680,10 @@ fn resume_asking(
     };
     match fresh {
         Ok(mut door) => print(&resumed(&mut door, crate::on_wayland())),
-        // A stop during the waits found no host, and is only on record.
+        // A stop during the waits is then only on record.
         Err(_) => match state::stop_on_record(own.iter().chain(&default)) {
             Some(record) => print(&format!(
-                "{}no engine host runs, and the next one starts stopped\n",
+                "{}no engine host answered, and the next one starts stopped\n",
                 stopped_again(&record.reason)
             )),
             None => print("resumed: the next command starts the engine host\n"),
@@ -896,26 +919,11 @@ fn serve(rest: &[String], mut common: Common) -> Result<i32, Fail> {
             return Err(usage("--pipe-name does not go with --shutdown"));
         }
         let name = common.client_name()?;
-        let Some(mut door) = Door::existing(common.fake, &name)? else {
+        let Some(door) = Door::existing(common.fake, &name)? else {
             print("no engine host is running\n");
             return Ok(0);
         };
-        let pid = door.host["pid"].as_u64().unwrap_or(0);
-        let old = LeavingHost::of(&door);
-        door.request("deskhawk/shutdown", json!({}))
-            .map_err(Fail::Runtime)?;
-        drop(door);
-        if !old.pipe_gone() || old.process_gone() == Some(false) {
-            return Err(Fail::Runtime(format!(
-                "the engine host (process {pid}) has not exited in time"
-            )));
-        }
-        if old.process.is_none() {
-            return Err(Fail::Runtime(format!(
-                "the engine host (process {pid}) no longer answers, but its process cannot be seen from here, so it may still be ending"
-            )));
-        }
-        print(&format!("the engine host (process {pid}) has exited\n"));
+        print(&shut_down(door)?);
         return Ok(0);
     }
     // Ten years is as good as never.
@@ -1161,6 +1169,31 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stand-in for the host gives a process number that no system here
+    /// hands out, as one that cannot be seen from a sandbox would look.
+    #[test]
+    fn a_host_whose_process_cannot_be_seen_is_not_said_to_have_exited() {
+        const PID: u32 = 4_000_000_000;
+        let name = pipe::name_for(&format!("test-unseen-{}", std::process::id())).unwrap();
+        let mut listener = pipe::Listener::bind(&name).unwrap();
+        let host = std::thread::spawn(move || {
+            let stream = listener.accept(20_000).unwrap().expect("a client");
+            serve_stand_in(stream, |method| match method {
+                "deskhawk/hello" => Some(json!({ "pid": PID })),
+                _ => Some(json!({})),
+            });
+        });
+        let door = Door::existing_at("test", &name).ok().flatten().unwrap();
+        let Err(Fail::Runtime(why)) = shut_down(door) else {
+            panic!("it was said to have exited");
+        };
+        assert_eq!(
+            why,
+            "the engine host (process 4000000000) no longer answers, but its process cannot be seen from here, so it may still be ending"
+        );
+        host.join().unwrap();
     }
 
     /// Answer every request on this connection until it closes, as a host

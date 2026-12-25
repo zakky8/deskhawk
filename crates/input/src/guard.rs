@@ -431,6 +431,9 @@ mod imp {
             if missing.is_some() {
                 // SAFETY: a timer of this thread, without window or callback.
                 timer = unsafe { SetTimer(None, 0, stop_key::RETRY.as_millis() as u32, None) };
+                if timer == 0 {
+                    debug(|| "no timer: the stop hotkey is not tried again".to_owned());
+                }
             }
             // SAFETY: `msg` is a valid MSG; the loop runs on the thread that
             // owns the hooks and the hotkey. The hooks are called from inside
