@@ -172,7 +172,7 @@ Read [`llms.txt`](docs/llms.txt), then the skill. Take the text that `deskhawk s
 What is being worked on, what is planned and what is not: [Roadmap](docs/roadmap.md).
 
 - Run a real task with [your agent or MCP app](https://github.com/zakky8/deskhawk/issues/new?template=tested_on_my_system.yml) and tell us how it went.
-- Try it on a real [Mac](crates/mac/TESTING.md) or [Linux](crates/linux/TESTING.md) desktop.
+- Testers wanted on macOS and Linux: [four read-only commands](https://github.com/zakky8/deskhawk/issues/29). The full steps: [Mac](crates/mac/TESTING.md), [Linux](crates/linux/TESTING.md).
 - Test the [voice pilot](crates/pilot/TESTING.md) with your own key.
 
 [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md) · [Report a security problem](SECURITY.md)

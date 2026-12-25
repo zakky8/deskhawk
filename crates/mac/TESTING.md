@@ -38,7 +38,7 @@ to be needed; the list at the end says where they are most likely.
 - A Mac with macOS 14 or later for all steps. `look` needs macOS 14; the
   crate links ScreenCaptureKit, which Apple's documentation lists from
   macOS 12.3, so nothing is expected to start on an older system.
-- Rust 1.85 or later. Run every command inside `crates/mac`.
+- Rust 1.95 or newer. Run every command inside `crates/mac`.
 - A test app with nothing private in it: **TextEdit** with one new, empty
   document (Format > Make Plain Text is fine). Steps that click or type are
   aimed at that document only.
@@ -70,9 +70,10 @@ your own apps.
 cargo test
 ```
 
-Expect `test result: ok.` with 322 passed, 0 failed: 316 of the 317 tests
-that pass on Linux (one only exists off macOS) plus six that only exist
-on a Mac (`mac::tests`). Those six check when a menu item counts as one
+Expect `test result: ok.` with 0 failed. In CI on 2026-12-24, at commit
+`176d424`, 325 passed: 319 of the 320 tests that pass on another system (one
+only exists off macOS) plus six that only exist on a Mac (`mac::tests`). Newer
+source can have more. Those six check when a menu item counts as one
 without a shortcut, compare the accessibility names written out in `src/axnames.rs` with the ones
 AppKit exports, list the displays and their scales, write to a pasteboard of
 their own and look at its change count, and ask for the permission state and

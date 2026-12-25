@@ -25,14 +25,17 @@ body:
     attributes:
       label: What worked
       options:
+        - label: "`deskhawk demo` ran to the end (Windows only)"
         - label: "`deskhawk windows` lists my windows"
         - label: "`deskhawk see` reads the controls of the focused window"
         - label: "`deskhawk act invoke` presses a button"
         - label: "`deskhawk act type` types into a field"
         - label: "`deskhawk wait` returns when something changes"
         - label: "`deskhawk look` returns colours for a control"
+        - label: "`deskhawk limit` kept the agent inside one app"
         - label: The stop key stops actions
         - label: "`deskhawk resume` shows a Yes/No box, and only Yes lifts the stop"
+        - label: "My MCP app listed the eleven tools of `deskhawk mcp`"
         - label: "Voice pilot: the session connected and the model's first action ran"
   - type: textarea
     id: notes
