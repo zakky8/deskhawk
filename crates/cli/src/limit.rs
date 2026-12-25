@@ -2412,6 +2412,9 @@ impl Limited {
                 WaitUntil::AnyChange => changes.iter().any(|c| self.keeps(&allowed, c)),
                 WaitUntil::Quiet { ms } => quiet_since.elapsed() >= Duration::from_millis(*ms),
                 WaitUntil::Element { query, present } => {
+                    // An app that did not answer: then nobody knows that the
+                    // control is gone.
+                    let mut unknown = false;
                     let found = self
                         .waited_on(&allowed, &query.window)
                         .into_iter()
@@ -2420,10 +2423,18 @@ impl Limited {
                                 window,
                                 ..query.clone()
                             };
-                            self.find_within(&allowed, &one, 1)
-                                .is_ok_and(|hits| !hits.is_empty())
+                            match self.search_within(&allowed, &one, 1) {
+                                Ok((hits, unsure)) => {
+                                    unknown |= unsure;
+                                    !hits.is_empty()
+                                }
+                                Err(e) => {
+                                    unknown |= e.code == ErrorCode::Timeout;
+                                    false
+                                }
+                            }
                         });
-                    found == *present
+                    found == *present && (found || !unknown)
                 }
                 WaitUntil::Text { contains, window } => {
                     let mut found = false;
@@ -2526,6 +2537,18 @@ impl Limited {
     /// `find` within the limit: one window, or every window inside it, front
     /// to back.
     fn find_within(&self, allowed: &Allowed, query: &Query, max: usize) -> Result<Vec<FindHit>> {
+        self.search_within(allowed, query, max)
+            .map(|(hits, _)| hits)
+    }
+
+    /// [`Self::find_within`], and whether a window was passed over because its
+    /// app did not answer in time.
+    fn search_within(
+        &self,
+        allowed: &Allowed,
+        query: &Query,
+        max: usize,
+    ) -> Result<(Vec<FindHit>, bool)> {
         let windows = match &query.window {
             WindowSel::All => self
                 .list()?
@@ -2535,6 +2558,7 @@ impl Limited {
             one => vec![self.pick(allowed, one)?],
         };
         let mut hits = Vec::new();
+        let mut unsure = false;
         for w in windows {
             if hits.len() >= max {
                 break;
@@ -2546,7 +2570,10 @@ impl Limited {
             let found = match self.inner.find(&one, max - hits.len()) {
                 Ok(found) => found,
                 Err(e) if query.window != WindowSel::All => return Err(e),
-                Err(_) => continue,
+                Err(e) => {
+                    unsure |= e.code == ErrorCode::Timeout;
+                    continue;
+                }
             };
             for hit in found {
                 self.note_refs(hit.window.id, [&hit.element.r]);
@@ -2556,7 +2583,7 @@ impl Limited {
             }
         }
         hits.truncate(max);
-        Ok(hits)
+        Ok((hits, unsure))
     }
 
     /// The refusal of a picture that is not of one window inside the limit.

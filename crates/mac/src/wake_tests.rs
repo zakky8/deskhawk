@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use deskhawk_core::{
-    Desktop, Effect, Error, Query, Rect, Result, Scope, SeeOptions, Step, WaitUntil, WindowSel,
+    Desktop, Effect, Error, ErrorCode, Query, Rect, Result, Scope, SeeOptions, Step, WaitUntil,
+    WindowSel,
 };
 use deskhawk_scene::scene::RawNode;
 
@@ -357,6 +358,23 @@ fn an_app_that_was_started_again_is_asked_again() {
 }
 
 #[test]
+fn a_late_no_answer_does_not_forget_the_app_that_was_started_meanwhile() {
+    let (sys, desk) = desktop(config(), vec![(NOTES, electron(1))]);
+    let (other, reader) = (Arc::clone(&sys), Arc::clone(&desk));
+    sys.lock().switches.when_asked = Some(Box::new(move || {
+        // The app is started again under the same process id, and another
+        // reader switches the new one on. Then the first answer fails.
+        other.lock().switches.apps[0].1.run = 1;
+        names(&reader);
+        other.lock().switches.apps[0].1.silent = 1;
+    }));
+    names(&desk);
+    assert_eq!(turned(&sys), [(NOTES, true)]);
+    end(&desk);
+    assert_eq!(turned(&sys), [(NOTES, true), (NOTES, false)]);
+}
+
+#[test]
 fn an_app_switched_while_the_engine_ends_is_switched_back() {
     let (sys, desk) = desktop(config(), vec![(NOTES, electron(1))]);
     let ending = Arc::clone(&desk);
@@ -610,6 +628,46 @@ fn nor_when_it_stays_busy_for_longer_than_the_tree_is_waited_for() {
         });
         assert!(!desk.wait(0, &deep(false), 1_200).unwrap().met);
     });
+}
+
+/// The wait under an app limit is made of these searches.
+#[test]
+fn find_in_one_window_does_not_say_none_while_nobody_knows() {
+    let find = |desk: &MacDesktop, text: &str| {
+        let query = Query {
+            window: WindowSel::Focused,
+            text: text.into(),
+            role: None,
+        };
+        desk.find(&query, 1)
+    };
+    let cfg = || MacConfig {
+        full_tree_wait_ms: 300,
+        ..config()
+    };
+    let busy = Switch {
+        busy: usize::MAX,
+        ..electron(1)
+    };
+    let (_sys, desk) = desktop(cfg(), vec![(NOTES, busy)]);
+    let e = find(&desk, "Deep").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Timeout, "{e:?}");
+
+    // What was there before is an answer.
+    let busy = Switch {
+        busy: usize::MAX,
+        ..electron(1)
+    };
+    let (_sys, desk) = desktop(cfg(), vec![(NOTES, busy)]);
+    assert_eq!(find(&desk, "Add").unwrap().len(), 1);
+
+    // So is none in an app that answers and never gets more controls.
+    let never = Switch {
+        takes: Duration::MAX,
+        ..electron(1)
+    };
+    let (_sys, desk) = desktop(cfg(), vec![(NOTES, never)]);
+    assert!(find(&desk, "Deep").unwrap().is_empty());
 }
 
 #[test]

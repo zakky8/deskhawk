@@ -5,9 +5,9 @@
 //! (<https://www.electronjs.org/docs/latest/tutorial/accessibility>). This
 //! module keeps the books: which running apps were asked, which of them this
 //! engine switched, and which are still building their tree. An app is asked
-//! once, and only when one of its windows is read and the setting is on. An app that does not have
-//! the attribute, or says that it is on already, is left as it is. At the end
-//! the switched ones that still run are switched back.
+//! once, and only when one of its windows is read and the setting is on. An app
+//! that does not have the attribute, or says that it is on already, is left as
+//! it is. At the end the switched ones that still run are switched back.
 //!
 //! Electron's current source never says that it is on after a tool turned it
 //! on: it compares the mode with one that lacks the screen reader flag which
@@ -19,7 +19,7 @@
 //! not documented for this.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::debug;
@@ -103,7 +103,7 @@ impl Waker {
             books.asked.insert(
                 pid,
                 Asked {
-                    app,
+                    app: Arc::clone(&app),
                     switched: false,
                     building: None,
                 },
@@ -111,18 +111,24 @@ impl Waker {
             books.asking += 1;
         }
         let _asking = Asking(self);
-        self.ask(sys, pid, building);
+        self.ask(sys, pid, &app, building);
     }
 
-    fn ask(&self, sys: &dyn Sys, pid: u32, building: impl FnOnce() -> Building) {
+    fn ask(&self, sys: &dyn Sys, pid: u32, app: &Handle, building: impl FnOnce() -> Building) {
         match sys.full_tree(pid) {
             Ok(Some(false)) => {}
             // It has no such switch, or says that somebody else turned it on:
             // then it is not for this engine to turn off either.
             Ok(None | Some(true)) => return,
             Err(_) => {
-                // No answer in time. The next read asks again.
-                self.books().asked.remove(&pid);
+                // No answer in time. The next read asks again. By now another
+                // app can have this process id and an entry of its own, which
+                // says whether that one is switched back at the end.
+                let mut books = self.books();
+                let noted = books.asked.get(&pid);
+                if noted.is_some_and(|noted| Arc::ptr_eq(&noted.app, app)) {
+                    books.asked.remove(&pid);
+                }
                 return;
             }
         }
