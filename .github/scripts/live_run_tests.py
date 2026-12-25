@@ -950,7 +950,7 @@ class Programs(Quiet):
 
     CALC = (10, "win32calc", 1, 100)
 
-    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=(), picture=12.3):
+    def one(self, before, after, shown_before=(), shown_after=(), stale=(), frames=5, number=1, late=None, services=(), picture=12.3, brain=None):
         state = {"ran": False, "looks": 0}
 
         class System(live.Windows):
@@ -992,6 +992,9 @@ class Programs(Quiet):
             def title(self, handle):
                 return next(w[2] for w in (*shown_before, *shown_after, *stale) if w[0] == handle)
 
+            def kind(self, handle):
+                return "no title, class X"
+
         class Task(live.Note):
             def check(self, folder, fake):
                 state["ran"] = True
@@ -1015,14 +1018,18 @@ class Programs(Quiet):
         desk = PretendDesk(answers={"limit": lambda _: (line, False)})
         out = self.folder / f"out{len(list(self.folder.iterdir()))}"
         out.mkdir()
+        self.record_file = out / "record.json"
         live.save(out / "guard.json", json.dumps({"ok": True, "checks": []}))
         self.says_no = mock.Mock(return_value=mock.Mock(pressed=2))
         fakes = {"Windows": System, "Camera": Camera, "SaysNo": self.says_no}
         fakes |= {"end_programs": mock.Mock(), "shut_down": mock.Mock(), "machine": lambda: "test", "BASE": out / "work"}
         with mock.patch.multiple(live, **fakes), mock.patch.object(live.time, "sleep"):
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
-                live.tries("x", out, Paid(done()), number, "c", False, tasks=[Task()], desk_for=lambda *_: desk)
-        return json.loads((out / "record.json").read_text(encoding="utf-8"))
+                live.tries("x", out, brain or Paid(done()), number, "c", False, tasks=[Task()], desk_for=lambda *_: desk)
+        return self.on_disk()
+
+    def on_disk(self):
+        return json.loads(self.record_file.read_text(encoding="utf-8"))
 
     def test_a_program_whose_parent_is_gone_is_found(self):
         old = [(4, "explorer", 1, 5), (5, "cmd", 1, 6)]
@@ -1083,9 +1090,41 @@ class Programs(Quiet):
         new = [(30, "powershell", 1, 200)]
         self.assertEqual(self.one([], new, services=(30,))["ended_early"], "")
         self.assertIn("powershell", self.one([], new)["ended_early"], "the same on the desktop has to end the run")
+
+    def test_rundll32_ends_the_run_only_with_a_window(self):
+        rows = [(31, "rundll32", 1, 200)]
         # As seen on the hosted machine: it is written down and ends nothing.
-        record = self.one([], [(31, "rundll32", 1, 200)])
-        self.assertEqual((record["ended_early"], record["tries"][0]["new_programs"]), ("", ["rundll32"]))
+        record = self.one([], rows)
+        first = record["tries"][0]
+        self.assertEqual((record["ended_early"], first["passed"], first["new_programs"]), ("", True, ["rundll32"]))
+        self.assertEqual(first["rundll32"], "without a window")
+        self.assertIn("- note-1: rundll32. New rundll32: without a window\n", live.page_of(record))
+        for title, told in (("Date and Time", "Date and Time"), ("", "no title, class X")):
+            record = self.one([], rows, shown_after=[(8, 31, title)])
+            first = record["tries"][0]
+            self.assertEqual((record["ended_early"], first["passed"]), (f"new after a try: rundll32 ({told})", False))
+            self.assertEqual(first["rundll32"], f"with a window ({told})")
+            self.assertIn(f"New rundll32: with a window ({told})\n", live.page_of(record))
+        # Windows of other programs without a title are left out, as before.
+        record = self.one([], [self.CALC], shown_after=[(8, 10, "")])
+        self.assertEqual((record["ended_early"], record["tries"][0]["new_windows"], record["tries"][0]["rundll32"]), ("", [], "none"))
+        # A window that was there before the first try is not new.
+        window = (8, 31, "Date and Time")
+        self.assertEqual(self.one(rows, rows, [window], [window])["ended_early"], "")
+
+    def test_a_try_that_is_cut_off_keeps_the_time_to_its_first_picture(self):
+        seen, outer = [], self
+
+        class Dies(Paid):
+            def ask(self, body, timeout):
+                # What is on the disk now is what a machine that is lost here leaves.
+                seen.append(outer.on_disk()["tries"][0])
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.one([], [], picture=41.7, brain=Dies())
+        for entry, state in ((seen[0], "started"), (self.on_disk()["tries"][0], "aborted")):
+            self.assertEqual((entry["state"], entry["first_picture_seconds"]), (state, 41.7))
 
     def test_a_calculator_of_an_earlier_try_ends_the_run(self):
         record = self.one([self.CALC], [self.CALC], stale=[(9, 10, "Calculator")])
