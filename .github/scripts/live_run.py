@@ -76,6 +76,9 @@ RUN_CAP = 6 * DOLLAR
 MAX_TOKENS = 6000
 MAX_TURNS = 30
 TRY_SECONDS = 300
+# How long the recorder of the screen may take to its first picture. PowerShell starts
+# slowly on some hosted machines: 30 seconds were too few once.
+PICTURE_SECONDS = 90
 CALL_SECONDS = 60
 # The most tokens that one picture can cost, and room for what the API adds to a
 # request by itself (285 tokens for the use of tools).
@@ -1367,8 +1370,9 @@ class Camera:
         self.folder = pathlib.Path(folder)
         self.folder.mkdir(parents=True)
         place = str(self.folder).replace("'", "''")
-        command = f"& {{\n{RECORDER}\n}} -Folder '{place}' -Seconds {TRY_SECONDS + 120}"
+        command = f"& {{\n{RECORDER}\n}} -Folder '{place}' -Seconds {PICTURE_SECONDS + TRY_SECONDS + 120}"
         code = base64.b64encode(command.encode("utf-16-le")).decode()
+        self.began = time.monotonic()
         self.child = subprocess.Popen(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", code],
             env=bare_env(),
@@ -1378,11 +1382,15 @@ class Camera:
         )
 
     def wait_for_picture(self):
-        until = time.monotonic() + 30
+        """Returns the seconds from the start of the recorder to its first picture."""
         while not any(self.folder.glob("*.jpg")):
-            if time.monotonic() > until or self.child.poll() is not None:
-                raise OSError("the screen could not be filmed")
+            waited = time.monotonic() - self.began
+            ended = self.child.poll() is not None
+            if ended or waited > PICTURE_SECONDS:
+                why = "the recorder ended" if ended else "no picture came"
+                raise OSError(f"the screen could not be filmed: {why}, {waited:.1f} seconds after the recorder was started")
             time.sleep(0.2)
+        return round(time.monotonic() - self.began, 1)
 
     def stop(self, path):
         """Ends the recording. Returns the number of frames in the film."""
@@ -1744,13 +1752,14 @@ def outcome(result, cost):
         "under_way": result["under_way"],
         "last_words": result["last_words"],
         "film": "",
+        "first_picture_seconds": None,
         "end_run": result["end_run"],
         "steps": [{k: v for k, v in s.items() if k != "reply"} for s in result["steps"]],
     }
 
 
 def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for, result, note, first):
-    camera = desk = nobody = before = None
+    camera = desk = nobody = before = picture = None
     passed, told, frames, trouble = False, "", 0, []
     programs, windows = [], []
 
@@ -1776,7 +1785,8 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
             for file in folder.iterdir():
                 subprocess.Popen(["notepad.exe", str(file)], env=bare_env())
             camera = Camera(out / f"pictures-{name}")
-            camera.wait_for_picture()
+            picture = camera.wait_for_picture()
+            say(f"first picture of the film after {picture} seconds")
         desk = desk_for(program, fake, out / f"desk-{name}")
         if fake:
             # Each pretend desktop is a new one, so it has no limit yet.
@@ -1836,6 +1846,7 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
         "checker": told,
         "checker_passed": bool(passed),
         "film": f"{name}.avi" if frames else "",
+        "first_picture_seconds": picture,
         "boxes_answered_no": nobody.pressed if nobody else 0,
         "new_programs": programs,
         "new_windows": [f"{owner} ({title[:60]})" for owner, title in windows],
@@ -1914,6 +1925,11 @@ def page_of(record):
             t["checker"], t["tool_calls"], t["calls_with_refused_keys"], t["seconds"], used, t["cost_usd"],
         ]  # fmt: skip
         lines.append("| " + " | ".join(cell(v) for v in row) + " |")
+    lines += ["", f"Seconds from the start of the recorder to its first picture, at most {PICTURE_SECONDS}:", ""]
+    for t in record["tries"]:
+        if t["state"] != "not run":
+            first = t.get("first_picture_seconds")
+            lines.append(f"- {t['try']}: {'none' if first is None else first}")
     lines += ["", "New programs and windows after a try, compared with the time before the first one:", ""]
     for t in record["tries"]:
         if t["state"] == "finished":
