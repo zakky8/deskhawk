@@ -824,6 +824,8 @@ class Guard(Quiet):
 
         fakes = {"Windows": System, "SaysNo": lambda _: mock.Mock(pressed=1), "end_programs": mock.Mock(), "shut_down": mock.Mock()}
         fakes["Desk"] = lambda *_: desk
+        tasks = {"looked_at": 9, "of_mozilla": ["m"], "turned_off": ["m"], "also_off_now": [], "still_on": []}
+        fakes["turn_off_browser_task"] = lambda: tasks
 
         def run(folder):
             folder.mkdir()
@@ -840,6 +842,15 @@ class Guard(Quiet):
             self.assertIn(f"reading the {kind} is refused", names)
             self.assertIn(f"typing into the {kind} is refused", names)
         self.assertEqual(len(started), 3)
+        self.assertEqual(said["planned_tasks"], tasks)
+        for wrong in ("also_off_now", "still_on"):
+            with mock.patch.dict(tasks, {wrong: ["x"]}):
+                code, bad = run(self.folder / wrong)
+            self.assertEqual((code, [c["ok"] for c in bad["checks"] if "planned task" in c["check"]]), (1, [False]), wrong)
+        fakes["turn_off_browser_task"] = mock.Mock(side_effect=OSError("no list"))
+        code, bad = run(self.folder / "list")
+        self.assertEqual((code, bad["checks"][0]["seen"], bad["chords"]), (1, "OSError: no list", []))
+        fakes["turn_off_browser_task"] = lambda: tasks
         desk.answers["see"] = lambda _: ("e1 text", False)
         self.assertEqual(run(self.folder / "two")[0], 1, "a terminal that can be read has to fail the guard")
 
@@ -876,7 +887,7 @@ class Guard(Quiet):
         page = "\n".join(live.chord_lines(chords))
         self.assertIn("- New after win+1: rundll32 (id 31, session 2, without a window,", page)
         self.assertIn("Its line of parents: svchost (id 6, session 0, running,", page)
-        self.assertIn("there before the chord), then not known (id 1, ended or not known)", page)
+        self.assertIn("there before the chord, file not known), then not known (id 1, ended or not known)", page)
         self.assertNotIn("excused", page)
 
     def guard_again(self, desk, **more):
@@ -996,6 +1007,9 @@ class Programs(Quiet):
 
             def start_time(self, pid):
                 return next(start for p, _, _, start in self.rows() if p == pid)
+
+            def file_of(self, pid):
+                return f"C:\\{pid}.exe"
 
             def windows(self, parent=None):
                 return [w[0] for w in (shown_after if state["ran"] else (*shown_before, *stale))]
@@ -1148,12 +1162,19 @@ class Programs(Quiet):
         one = first["origins"][0]
         self.assertEqual((one["name"], one["id"], one["session"], one["window"], one["excused"]), ("firefox", 30, 2, False, True))
         self.assertEqual(one["line"], [
-            {"id": 20, "name": "default-browser-agent", "started": "1601-01-01T00:01:40.000Z", "session": 2, "state": "running", "was_there_before": False},
-            {"id": 6, "name": "svchost", "started": "1601-01-01T00:00:07.000Z", "session": 0, "state": "running", "was_there_before": True, "service": "the task planner"},
+            {"id": 20, "name": "default-browser-agent", "started": "1601-01-01T00:01:40.000Z", "session": 2, "file": "C:\\20.exe", "state": "running", "was_there_before": False, "window": False},
+            {"id": 6, "name": "svchost", "started": "1601-01-01T00:00:07.000Z", "session": 0, "state": "running", "file": "C:\\6.exe", "was_there_before": True, "service": "the task planner", "window": False},
         ])  # fmt: skip
         page = live.page_of(record)
-        self.assertIn("- note-1: firefox (id 30, session 2, without a window, started 1601-01-01T00:01:41.000Z), EXCUSED: it has no window, and", page)
-        self.assertIn("then svchost (the task planner, id 6, session 0, running, started 1601-01-01T00:00:07.000Z, there before the first try)\n", page)
+        self.assertEqual(one["file"], "C:\\30.exe")
+        self.assertIn("- note-1: firefox (id 30, session 2, without a window, started 1601-01-01T00:01:41.000Z, file C:\\30.exe), EXCUSED: no window in", page)
+        self.assertIn("then svchost (the task planner, id 6, session 0, running, started 1601-01-01T00:00:07.000Z, there before the first try, file C:\\6.exe)\n", page)
+        self.assertIn("then svchost (the task planner, id 6, session 0, proven after an earlier try, started", page)
+        self.assertIn("| note-1 | finished | yes, with an excused firefox |", page)
+        self.assertNotIn("with an excused", live.page_of(self.one([], [])))
+        self.assertNotIn("Planned tasks", page)
+        record["guard"]["planned_tasks"] = {"looked_at": 9, "of_mozilla": ["m"], "turned_off": ["m"], "also_off_now": ["o"], "still_on": []}
+        self.assertIn("- Planned tasks of Windows turned off before the guard: m. Others that are off since: o (9 looked at)\n", live.page_of(record))
         self.assertIn("EXCUSED", self.printed.getvalue())
         # The same with a window, with a second program that is not excused, and
         # without knowing the task planner.
@@ -1166,6 +1187,12 @@ class Programs(Quiet):
             record = self.one(self.TREE, [*self.TREE, *self.AGENT], services=(4, 6), planner=unknown)
             self.assertEqual(record["ended_early"], "new after a try: firefox")
             self.assertIn("the task planner was not found", record["tries"][0]["origins"][0]["why"])
+
+    def test_the_id_of_this_script_may_not_be_in_the_line(self):
+        rows = [*self.TREE, (os.getpid(), "other", 6, 100 * self.SECOND), (3, "firefox", os.getpid(), 101 * self.SECOND)]
+        record = self.one(self.TREE, rows, services=(4, 6), planner=(6, 7 * self.SECOND))
+        self.assertEqual(record["ended_early"], "new after a try: firefox")
+        self.assertEqual(record["tries"][0]["origins"][0]["why"], "other is in its line of parents")
 
     def test_a_look_that_fails_excuses_nothing(self):
         with mock.patch.object(live, "origins", side_effect=KeyError):
@@ -1221,6 +1248,7 @@ class Programs(Quiet):
         seen = system.snapshot(True)
         self.assertIn((os.getpid(), first), {(pid, start) for pid, _, start in seen["programs"]})
         self.assertEqual((seen["all"][os.getpid()]["parent"], seen["all"][os.getpid()]["start"]), (os.getppid(), first))
+        self.assertTrue(os.path.samefile(seen["all"][os.getpid()]["file"], getattr(sys, "_base_executable", sys.executable)))
         self.assertRegex(live.moment(first), r"\A20\d\d-\d\d-\d\dT")
         self.assertIsNotNone(system.session(os.getpid()))
         # Without the rights of an administrator its start time is not known: then None.
@@ -1265,25 +1293,53 @@ class Excuses(Quiet):
         return {one["id"]: one for one in live.origins(before, after, own, proven)}
 
     def test_started_by_the_task_planner(self):
-        one = self.judge({30: ("wsl", 6, 100, 2)})[30]
+        one = self.judge({30: ("firefox", 6, 100, 2)})[30]
         self.assertEqual((one["excused"], [p["id"] for p in one["line"]]), (True, [6]))
         one = self.judge({**self.AGENT, 30: ("firefox", 20, 101, 2), 31: ("firefox", 30, 102, 2)})[31]
         self.assertEqual((one["excused"], [p["name"] for p in one["line"]]), (True, ["firefox", "agent", "svchost"]))
 
     def test_a_window(self):
-        one = self.judge({30: ("wsl", 6, 100, 2)}, windows=(30,))[30]
+        one = self.judge({30: ("firefox", 6, 100, 2)}, windows=(30,))[30]
         self.assertEqual((one["excused"], one["why"]), (False, "it has a window"))
+        # A window of a parent, one step up and at the top of the line.
+        new = {**self.AGENT, 30: ("firefox", 20, 101, 2)}
+        for owner, name in ((20, "agent"), (6, "svchost")):
+            one = self.judge(new, windows=(owner,))[30]
+            self.assertEqual((one["excused"], one["why"]), (False, f"{name} in its line of parents has a window"))
+            self.assertEqual([p["name"] for p in one["line"] if p["window"]], [name])
+        self.assertTrue(self.judge(new, windows=(11,))[30]["excused"], "a window of another program does not count")
+
+    def test_only_firefox_can_be_excused(self):
+        self.assertEqual(live.EXCUSABLE, {"firefox"})
+        for name in (*live.WATCHED, live.LOADER):
+            one = self.judge({30: (name, 6, 100, 2)})[30]
+            self.assertEqual((one["excused"], one["line"][0]["id"]), (name == "firefox", 6), name)
+
+    def test_a_line_that_never_ends(self):
+        # Every look at a parent finds another one: a bound has to stop it.
+        class Endless(dict):
+            def get(self, pid, other=None):
+                return {"name": "other", "parent": pid + 1, "start": 1, "session": 2}
+
+        table = Endless({30: {"name": "firefox", "parent": 31, "start": 1, "session": 2}})
+        line, _, reached = live.parents_of(30, {}, {"all": table}, {})
+        self.assertEqual((len(line), reached), (live.STEPS_UP, False))
+        # As long as a line may be, and one longer. The planner is the last.
+        for steps, excused in ((live.STEPS_UP, True), (live.STEPS_UP + 1, False)):
+            new = {100 + n: ("other", 101 + n if n < steps - 1 else 6, 200 - n, 2) for n in range(1, steps)}
+            one = self.judge({**new, 30: ("firefox", 101 if steps > 1 else 6, 300, 2)})[30]
+            self.assertEqual((one["excused"], len(one["line"])), (excused, live.STEPS_UP), steps)
 
     def test_a_line_that_only_looks_like_the_service(self):
         for row, more in (
             # The other svchost: the same name and start time, another process id.
-            ({30: ("wsl", 9, 100, 2)}, {}),
+            ({30: ("firefox", 9, 100, 2)}, {}),
             # The service was started again after the first try, also under the same id.
-            ({40: ("svchost", 4, 90, 0), 30: ("wsl", 40, 100, 2)}, {}),
-            ({6: ("svchost", 4, 90, 0), 30: ("wsl", 6, 100, 2)}, {}),
+            ({40: ("svchost", 4, 90, 0), 30: ("firefox", 40, 100, 2)}, {}),
+            ({6: ("svchost", 4, 90, 0), 30: ("firefox", 6, 100, 2)}, {}),
             # A program that took the name.
-            ({40: ("svchost", 11, 90, 2), 30: ("wsl", 40, 100, 2)}, {}),
-            ({30: ("wsl", 6, 100, 2)}, {"planner": None}),
+            ({40: ("svchost", 11, 90, 2), 30: ("firefox", 40, 100, 2)}, {}),
+            ({30: ("firefox", 6, 100, 2)}, {"planner": None}),
         ):
             self.assertFalse(self.judge(row, **more)[30]["excused"], row)
 
@@ -1299,8 +1355,12 @@ class Excuses(Quiet):
             # A start time that Windows does not say.
             ({20: ("agent", 6, 0, 2), **firefox}, {}),
             ({**self.AGENT, 30: ("firefox", 20, 0, 2)}, {}),
-            # A circle.
+            # Circles: of two, of a program with itself, and of two parents.
             ({20: ("agent", 30, 101, 2), **firefox}, {}),
+            ({30: ("firefox", 30, 101, 2)}, {}),
+            ({20: ("agent", 21, 101, 2), 21: ("other", 20, 101, 2), **firefox}, {}),
+            # The task planner itself has ended.
+            ({30: ("firefox", 6, 100, 2)}, {"gone": (6,)}),
         ):
             one = self.judge(new, **more)[30]
             self.assertFalse(one["excused"], (new, more))
@@ -1309,15 +1369,15 @@ class Excuses(Quiet):
         self.assertEqual((named["name"], named["state"]), ("agent", "ended"))
 
     def test_a_program_that_may_not_be_in_the_line(self):
-        for name in ("notepad", "calc", "win32calc", "deskhawk", "explorer", "python"):
-            one = self.judge({20: (name, 6, 100, 2), 30: ("cmd", 20, 101, 2)})[30]
+        for name in ("notepad", "calc", "win32calc", "deskhawk", "explorer", "python", "pythonw", "py"):
+            one = self.judge({20: (name, 6, 100, 2), 30: ("firefox", 20, 101, 2)})[30]
             self.assertEqual((one["excused"], one["why"]), (False, f"{name} is in its line of parents"))
         # Further up, and a helper of this script by its id.
-        one = self.judge({20: ("notepad", 6, 100, 2), 21: ("other", 20, 101, 2), 30: ("cmd", 21, 102, 2)})[30]
+        one = self.judge({20: ("notepad", 6, 100, 2), 21: ("other", 20, 101, 2), 30: ("firefox", 21, 102, 2)})[30]
         self.assertFalse(one["excused"])
-        self.assertFalse(self.judge({**self.AGENT, 30: ("cmd", 20, 101, 2)}, own={20})[30]["excused"])
+        self.assertFalse(self.judge({**self.AGENT, 30: ("firefox", 20, 101, 2)}, own={20})[30]["excused"])
         # A line in the session of the desktop that never reaches the service.
-        self.assertFalse(self.judge({30: ("cmd", 11, 101, 2)})[30]["excused"])
+        self.assertFalse(self.judge({30: ("firefox", 11, 101, 2)})[30]["excused"])
 
     def test_a_line_that_was_proven_is_kept_when_a_parent_ends(self):
         proven = {}
@@ -1326,13 +1386,66 @@ class Excuses(Quiet):
         later = self.judge({**new, 31: ("firefox", 30, 200, 2)}, gone=(20,), proven=proven)
         self.assertEqual({pid: one["excused"] for pid, one in later.items()}, {30: True, 31: True})
         self.assertEqual([p["name"] for p in later[31]["line"]], ["firefox", "agent", "svchost"])
+        self.assertEqual([p["state"] for p in later[31]["line"]], ["running"] + 2 * ["proven after an earlier try"])
         # A window later on, and another program with the same id.
         self.assertFalse(self.judge(new, gone=(20,), windows=(30,), proven=proven)[30]["excused"])
         self.assertFalse(self.judge({30: ("firefox", 20, 300, 2)}, proven=proven)[30]["excused"])
+        # A parent that has ended proves nothing for a new child, although its line was
+        # proven for another one: its id can have belonged to somebody else since.
+        proven, old = {}, {**self.OLD, **self.AGENT}
+        first = {30: ("firefox", 20, 101, 2)}
+        self.assertTrue(self.judge(first, old=old, proven=proven)[30]["excused"])
+        self.assertIn((20, 100), proven)
+        later = self.judge({**first, 31: ("firefox", 20, 200, 2)}, old=old, gone=(20,), proven=proven)
+        self.assertEqual({pid: one["excused"] for pid, one in later.items()}, {30: True, 31: False})
         # What was not excused proves nothing.
         proven = {}
         self.judge(new, windows=(30,), proven=proven)
         self.assertEqual(proven, {})
+
+
+class PlannedTasks(Quiet):
+    """The guard turns off one planned task of the hosted machine. No command runs here."""
+
+    OURS = live.BROWSER_TASK + " 308046B0AF4A39CB"
+
+    def turn_off(self, tasks, obeys=True, meanwhile=()):
+        """`tasks` is {name: state}. Gives the result and the names that were asked for."""
+        asked = []
+
+        def run(command, **more):
+            self.assertEqual((command[0], set(more["env"]) - live.PASSED_ON), ("schtasks.exe", set()))
+            if "/change" in command:
+                self.assertEqual((command[1:3], command[4:]), (["/change", "/tn"], ["/disable"]))
+                asked.append(command[3])
+                tasks.update({command[3]: "Disabled"} if obeys else {}, **dict.fromkeys(meanwhile, "Disabled"))
+                return mock.Mock(returncode=0)
+            self.assertEqual(command[1:], ["/query", "/fo", "csv", "/nh"])
+            return mock.Mock(stdout="".join(f'"{name}","N/A","{state}"\n' for name, state in tasks.items()) + "\nINFO: a folder\n")
+
+        with mock.patch.object(live.subprocess, "run", run):
+            return live.turn_off_browser_task(), asked
+
+    def test_only_the_task_of_the_browser_is_turned_off(self):
+        update = "\\Mozilla\\Firefox Background Update 1"
+        tasks = {self.OURS: "Ready", update: "Ready", "\\Microsoft\\Windows\\A, b": "Ready", "\\Old": "Disabled", "\\Else\\Firefox Default Browser Agent": "Ready"}
+        said, asked = self.turn_off(tasks)
+        self.assertEqual(asked, [self.OURS])
+        self.assertEqual(said, {"looked_at": 5, "of_mozilla": [update, self.OURS], "turned_off": [self.OURS], "also_off_now": [], "still_on": []})
+        self.assertIn(f"before the guard: {self.OURS}. Others that are off since: none (5 looked at)", live.task_line(said))
+
+    def test_a_machine_without_it_goes_on(self):
+        for tasks in ({"\\A": "Ready"}, {"\\A": "Ready", self.OURS: "Disabled"}):
+            said, asked = self.turn_off(tasks)
+            self.assertEqual((asked, said["turned_off"], said["also_off_now"], said["still_on"]), ([], [], [], []))
+        self.assertIn("before the guard: none. Others that are off since: none", live.task_line(said))
+
+    def test_what_did_not_work_is_said(self):
+        self.assertEqual(self.turn_off({self.OURS: "Ready"}, obeys=False)[0]["still_on"], [self.OURS])
+        said, _ = self.turn_off({self.OURS: "Running", "\\A": "Ready"}, meanwhile=("\\A",))
+        self.assertEqual((said["turned_off"], said["also_off_now"]), ([self.OURS], ["\\A"]))
+        with self.assertRaises(OSError):
+            self.turn_off({})
 
 
 class Record(Quiet):
