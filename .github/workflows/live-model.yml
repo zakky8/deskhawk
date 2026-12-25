@@ -60,15 +60,17 @@ name: Live model run
 # the script does not pass on key chords that belong to Windows; a terminal, a
 # browser or a file manager that is new after a try ends the run, and so does a new
 # window of rundll32 (the menus of Notepad can open a browser, and that is seen only
-# then); the repository token can only read; the access token is only in the memory of
-# the script. What does not: a program that is in no list is only written down, one
-# that started and ended within a try is not seen, the account of a hosted machine is an
-# administrator, the "Save As" window of Notepad can show and overwrite files, and
-# another program of this account could read the memory of the script or ask GitHub for
-# an identity token. A file that the model saves in the right place could run as a
-# program later, so nothing that is read from the disk is run after the model was asked,
-# except DeskHawk, the programs of the tasks and the upload. So this is a set of
-# layers and not a wall. The machine is thrown away after the job.
+# then). Excused, and written down, is only a program without a window whose whole line
+# of parents leads to the task planner of Windows; the repository token can only read;
+# the access token is only in the memory of the script. What does not: a program that is
+# in no list is only written down, one that started and ended within a try is not seen,
+# a planned task of Windows can run a file that the model has overwritten, the account
+# of a hosted machine is an administrator, the "Save As" window of Notepad can show and
+# overwrite files, and another program of this account could read the memory of the
+# script or ask GitHub for an identity token. A file that the model saves in the right
+# place could run as a program later, so nothing that is read from the disk is run after
+# the model was asked, except DeskHawk, the programs of the tasks and the upload. So
+# this is a set of layers and not a wall. The machine is thrown away after the job.
 
 on:
   pull_request:
