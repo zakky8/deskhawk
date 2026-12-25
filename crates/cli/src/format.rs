@@ -198,11 +198,15 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
 }
 
 /// The hint for an error with this message. A message about a permission or a
-/// switch that is off says itself what to turn on, and no window belongs to a
-/// more privileged process then.
+/// switch that is off says itself what to turn on, and one about the watcher of
+/// the person's input is about no window: no more privileged process is there.
 fn hint_with(code: ErrorCode, message: &str) -> Option<&'static str> {
     match code {
-        ErrorCode::NoAccess if message.contains("turn it on") => None,
+        ErrorCode::NoAccess
+            if message.contains("turn it on") || message.contains("input watcher could not") =>
+        {
+            None
+        }
         code => hint(code),
     }
 }
@@ -1622,6 +1626,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             "Accessibility is off: turn it on in System Settings > Privacy & Security > Accessibility.",
             "Screen Recording is off for this app: turn it on in System Settings > Privacy & Security > Screen Recording.",
             "the desktop's accessibility switch is off, so apps do not publish their controls; turn it on with: busctl",
+            "The input watcher could not start: the system refused a new thread.",
         ] {
             let mut out = String::new();
             error_lines(&mut out, ErrorCode::NoAccess, message);
