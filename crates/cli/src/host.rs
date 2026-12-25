@@ -778,6 +778,7 @@ mod tests {
         assert!(most > Duration::from_millis(MAX_HOLD_MS.max(MAX_GIVE_BACK_MS)));
         // The command that ends a host waits longer than the host does.
         assert!(crate::cli::HOST_EXIT_WAIT > SHUTDOWN_GRACE + LAST_INPUT_GRACE);
+        assert!(crate::cli::PROCESS_EXIT_WAIT > LAST_INPUT_GRACE);
     }
 
     #[test]

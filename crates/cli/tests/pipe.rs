@@ -3216,6 +3216,21 @@ fn a_stop_outlives_the_host() {
     refused(&bed);
 }
 
+/// A host gives up its pipe before its stop key, so the next host may only
+/// start once the process has ended. `resume` waits in the same way.
+#[test]
+fn a_host_that_was_told_to_end_has_ended_as_a_process() {
+    let mut bed = Bed::new("process-end");
+    for round in 0..5 {
+        let pid = bed.start_host(&[]);
+        let (code, out, err) = bed.run(&["--fake", "serve", "--shutdown"]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out, format!("the engine host (process {pid}) has exited\n"));
+        let ended = bed.host_exit(Duration::ZERO);
+        assert_eq!(ended, Some(0), "round {round}: process {pid} still runs");
+    }
+}
+
 #[test]
 fn a_stop_with_no_host_running_holds_for_the_next_one() {
     let mut bed = Bed::new("stop-early");

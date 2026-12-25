@@ -613,6 +613,55 @@ pub fn exists(name: &str) -> bool {
     connect(name).is_ok()
 }
 
+/// A process that is expected to end.
+pub struct Ending(u32);
+
+impl Ending {
+    /// `None` when there is no such process.
+    pub fn of(pid: u32) -> Option<Self> {
+        runs(pid).then_some(Self(pid))
+    }
+
+    /// Wait for its end, for `wait` at most. Has it ended?
+    pub fn ended_within(&self, wait: Duration) -> bool {
+        let begun = Instant::now();
+        while runs(self.0) {
+            if begun.elapsed() >= wait {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        true
+    }
+}
+
+/// Does this process still run? One that has ended and that the program which
+/// started it has not asked about yet (`deskhawk mcp` can be that program)
+/// keeps its number, and does not run.
+#[cfg(not(target_os = "macos"))]
+fn runs(pid: u32) -> bool {
+    // The state is the letter after the name, which stands in brackets and
+    // can hold any character.
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        let state = stat
+            .rsplit(')')
+            .next()
+            .and_then(|s| s.trim().chars().next());
+        !matches!(state, None | Some('Z' | 'X'))
+    })
+}
+
+/// The same on macOS, which names the program of a running process only.
+#[cfg(target_os = "macos")]
+fn runs(pid: u32) -> bool {
+    let Ok(pid) = libc::c_int::try_from(pid) else {
+        return false;
+    };
+    let mut path = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as the call is told.
+    unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) > 0 }
+}
+
 /// Nothing to do here: the host is started with no share in this program's
 /// input or output.
 pub fn keep_std_handles_private() {}
