@@ -117,7 +117,7 @@ Tested only against local stand-ins that speak the providers' message formats. N
 
 ## Claude Code
 
-The maintainer reports that in tests with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. No transcript is published. No other agent program has used DeskHawk with a model. Six have been set up with it on Linux and checked without one: see [agent programs](agents.md).
+The maintainer reports that in tests with Claude in the Claude desktop app (Code tab), a fresh agent with the skill installed finished a Calculator task in four commands when the request named DeskHawk; with a plain request it chose Claude's built-in computer-use tool instead. No transcript is published. No other agent program has used DeskHawk with a model. Eight agent programs have been set up with it on Linux and checked without one: see [agent programs](agents.md).
 
 The maintainer reports these runs of 2026-12-18 with Claude in the Claude desktop app (Code tab), on Windows 11, with the skill installed; no transcript is published:
 

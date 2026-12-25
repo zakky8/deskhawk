@@ -14,7 +14,7 @@ DeskHawk gives an agent eyes and hands for desktop apps. It has three ways in, a
 - **A skill or instruction file.** A short text that teaches the agent those commands. `deskhawk skill` prints it and can install it.
 - **MCP.** `deskhawk mcp` is an MCP server on standard input and output with eleven tools, for a program without a shell. It costs more tokens than the commands.
 
-**What is tested:** on 2026-12-24, on one Linux system, six of the programs below were given `deskhawk mcp` exactly as their pages say. All six started it and finished the MCP handshake, one of them only under a condition that its page names. Two of the six, Codex and GitHub Copilot CLI, also listed its eleven tools. **What is not:** a model using DeskHawk through any of them. No model key was used and nobody signed in, so no model called a tool in these tests. The maintainer reports that Claude Code's desktop app used the skill on Windows 11; no log is published: see [test status](status.md#claude-code).
+**What is tested:** on 2026-12-24, on one Linux system, eight agent programs were set up with DeskHawk as their pages say, without a model. Six of them started `deskhawk mcp` and finished the MCP handshake, one only under a condition that its page names. Two of the six, Codex and GitHub Copilot CLI, also listed its eleven tools. The other two, goose and Cline, listed the skill and showed the server's entry; they did not start the server. **What is not:** a model using DeskHawk through any of them. No model key was used and nobody signed in, so no model called a tool in these tests. The maintainer reports that Claude Code's desktop app used the skill on Windows 11; no log is published: see [test status](status.md#claude-code).
 
 ## The programs
 

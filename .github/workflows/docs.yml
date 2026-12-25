@@ -6,9 +6,9 @@ name: Docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", "Cargo.toml", ".github/workflows/docs.yml", ".github/scripts/check_site.py", ".github/scripts/check_meta.py"]
+    paths: ["docs/**", "README.md", "records/**", "Cargo.toml", ".github/workflows/docs.yml", ".github/scripts/check_site.py", ".github/scripts/check_meta.py"]
   pull_request:
-    paths: ["docs/**", "Cargo.toml", ".github/workflows/docs.yml", ".github/scripts/check_site.py", ".github/scripts/check_meta.py"]
+    paths: ["docs/**", "README.md", "records/**", "Cargo.toml", ".github/workflows/docs.yml", ".github/scripts/check_site.py", ".github/scripts/check_meta.py"]
 
 permissions:
   contents: read

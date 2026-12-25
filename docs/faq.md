@@ -1,12 +1,12 @@
 ---
 title: "FAQ: AI agents and Windows desktop apps"
 description: Short answers about what DeskHawk is, how to use it from Claude Code and Codex, what it sends, how fast it is and what it cannot do.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # DeskHawk questions and answers
 
-Last updated: 2026-12-24.
+Last updated: 2026-12-25.
 
 ## What is DeskHawk?
 
@@ -55,7 +55,7 @@ More: [test status](status.md#codex) and [the pause while you work](safety.md#wh
 
 ## Does it work with Cursor, Grok or other agents?
 
-Any agent that can run a shell command and read its output can use DeskHawk. Print the skill with `deskhawk skill` and put the text where the agent reads its instructions. No model has used DeskHawk through any of these. Six agent programs were set up with it on Linux and checked without a model; each program has a page: [agent programs](agents.md).
+Any agent that can run a shell command and read its output can use DeskHawk. Print the skill with `deskhawk skill` and put the text where the agent reads its instructions. No model has used DeskHawk through any of these. Eight agent programs were set up with it on Linux and checked without a model; each program has a page: [agent programs](agents.md).
 
 ## Does DeskHawk send screenshots to the AI?
 
