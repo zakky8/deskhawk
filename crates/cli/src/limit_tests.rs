@@ -3737,3 +3737,32 @@ fn under_a_limit_a_modifier_alone_is_not_sent() {
     assert_eq!(desktop.take_done(), ["key alt"]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The two long sentences about the permission on macOS, as
+/// `crates/mac/src/permission.rs` has them: this crate is built with that one
+/// on a Mac only. The person must never read the name of the override without
+/// the warning, wherever a reader of the result cuts it.
+#[test]
+fn the_words_before_a_message_leave_no_warning_behind_the_cut() {
+    const WARNING: &str = "never click Bypass System Protections;";
+    let start =
+        "Accessibility is off: turn it on in System Settings > Privacy & Security > Accessibility";
+    let end = " From 27.3 never click Bypass System Protections; read zakky8.github.io/deskhawk/install.html#mac-permission: it may be System & App Protection Override (untested).";
+    for said in [
+        format!("{start}.{end}"),
+        format!("{start} (27.0-27.2: Device Control and Data Access).{end}"),
+    ] {
+        let wrapped = unread(&Error::new(ErrorCode::NoAccess, said.clone())).message;
+        assert!(wrapped.contains(&said) && wrapped != said);
+        for message in [&said, &wrapped] {
+            for cut in [160, 300] {
+                let seen = crate::format::plain(message, cut);
+                assert!(
+                    !seen.contains("System & App") || seen.contains(WARNING),
+                    "{cut}: {seen}"
+                );
+            }
+            assert!(crate::format::plain(message, 300).contains(WARNING));
+        }
+    }
+}

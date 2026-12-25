@@ -498,6 +498,6 @@ If the instructions file is a link, as in a dotfiles setup, the file it points t
 | `DESKHAWK_IDLE_EXIT_S` | Seconds of idleness after which the host exits. Default 600; `0` is never |
 | `DESKHAWK_PRESENCE` | `on` (default), `off` or `record`: whether the host shows the person what agents do. Read once, when a command starts the host. See [presence](presence.md) |
 | `DESKHAWK_PACE` | `fast` (default), `follow` or `slow`: whether a step waits for the pointer on screen. Read once, when a command starts the host |
-| `DESKHAWK_MAC_FULL_TREE` | macOS only, after 0.2.1. `off` (default) or `on`: whether DeskHawk asks an Electron app that it reads for its full list of controls. Any other value counts as `off`. Read once, when the host starts. See [apps that show few controls](platforms.md#apps-that-show-few-controls) |
+| `DESKHAWK_MAC_FULL_TREE` | macOS only, after 0.2.1 (not released yet). `off` (default) or `on`: whether DeskHawk asks an Electron app that it reads for its full list of controls. Any other value counts as `off`. Read once, when the host starts. See [apps that show few controls](platforms.md#apps-that-show-few-controls) |
 | `DESKHAWK_MCP_STRUCTURED` | `1` adds the reply's data as JSON to the text of every MCP reply. Off by default; `deskhawk mcp` reads it when it starts. See [DeskHawk over MCP](mcp.md#things-to-know) |
 | `DESKHAWK_DEBUG` | Set it to get method names and timings on standard error |

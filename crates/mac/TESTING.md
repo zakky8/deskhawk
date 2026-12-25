@@ -96,16 +96,18 @@ Expect:
 - `platform macos state Ready`;
 - `capabilities [wait,timeline]` and nothing else;
 - `reason` holding three sentences, one per setting, each starting with the
-  setting's name: `Accessibility is off for this app: turn it on in System
-  Settings > Privacy & Security > Accessibility.` and the same for Screen
-  Recording and Input Monitoring. On macOS 27.0 to 27.2 the first one ends with
-  `Device Control and Data Access.` From 27.3 on it goes on: it may be
-  System & App Protection Override (unchecked), with the address of
-  [issue 29](https://github.com/zakky8/deskhawk/issues/29). Say which version
+  setting's name: `Accessibility is off: turn it on in System Settings >
+  Privacy & Security > Accessibility.`, and `... is off for this app: ...` for
+  Screen Recording and Input Monitoring. On macOS 27.0 to 27.2 the first one ends with
+  `Device Control and Data Access.` From 27.3 on it goes on: never
+  click Bypass System Protections, the address of the
+  [install page](../../docs/install.md#mac-permission), and that it may be
+  System & App Protection Override (untested). Say which version
   `sw_vers` prints;
 - `windows` still lists windows (ids, rectangles, `accessible=false`); titles
   may have length 0 without Screen Recording;
-- `see focused` prints `error NoAccess:` and the Accessibility sentence.
+- `see focused` prints `error NoAccess:` and the Accessibility sentence, and no
+  hint about a more privileged process.
 
 No system prompt may appear at any point. If one does, that is a failure.
 
@@ -113,7 +115,7 @@ No system prompt may appear at any point. If one does, that is a failure.
 
 On macOS 27.3 and later nobody has checked which entry DeskHawk needs. If
 Accessibility alone is not enough there, either stop and report that, or follow
-step 4 of [issue 29](https://github.com/zakky8/deskhawk/issues/29). It allows
+the steps on the [install page](../../docs/install.md#mac-permission). They allow
 only the calculator, with Ask First, so leave out the steps below that read or
 drive another app. Never click Bypass System Protections.
 

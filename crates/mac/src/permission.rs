@@ -16,7 +16,8 @@
 //! says that known apps, which it does not name, are not affected for now.
 //! Which entry DeskHawk needs there has not been checked on a Mac. So the
 //! sentence names Accessibility first, sends nobody to the other one without
-//! the steps of issue 29, and warns of the button that ends the protection for all apps.
+//! the steps on the install page, and warns of the button that ends the
+//! protection for all apps.
 
 use std::sync::OnceLock;
 
@@ -26,15 +27,19 @@ pub(crate) type Version = (i64, i64);
 macro_rules! off {
     ($place:literal) => {
         concat!(
-            "Accessibility is off for this app: turn it on in System Settings > Privacy & Security",
+            "Accessibility is off: turn it on in System Settings > Privacy & Security",
             $place
         )
     };
 }
 
+/// The warning comes first and the name of the override last, because the
+/// message is cut in places (after 160 characters in the pilot, after 300 on
+/// the command line, there also with words in front of it): whoever reads the
+/// name has read the warning.
 macro_rules! maybe_override {
     () => {
-        " From 27.3 it may be System & App Protection Override (unchecked): first read github.com/zakky8/deskhawk/issues/29, never click Bypass System Protections."
+        " From 27.3 never click Bypass System Protections; read zakky8.github.io/deskhawk/install.html#mac-permission: it may be System & App Protection Override (untested)."
     };
 }
 
@@ -99,36 +104,91 @@ mod tests {
         }
     }
 
+    /// Every version that gets a sentence of its own, and the unknown ones.
+    const VERSIONS: [Option<Version>; 8] = [
+        Some((14, 0)),
+        Some((26, 0)),
+        Some((27, 0)),
+        Some((27, 3)),
+        Some((27, 4)),
+        Some((28, 0)),
+        Some((10, 16)),
+        None,
+    ];
+
+    /// `limit_tests.rs` in the `deskhawk` crate has the two long ones too, for
+    /// the words that the command puts in front of them.
+    #[test]
+    fn the_sentences_word_for_word() {
+        const FROM_27_3: &str = " From 27.3 never click Bypass System Protections; read zakky8.github.io/deskhawk/install.html#mac-permission: it may be System & App Protection Override (untested).";
+        let start = "Accessibility is off: turn it on in System Settings > Privacy & Security";
+        assert_eq!(
+            sentence(Some((27, 3))),
+            format!("{start} > Accessibility.{FROM_27_3}")
+        );
+        assert_eq!(
+            sentence(None),
+            format!(
+                "{start} > Accessibility (27.0-27.2: Device Control and Data Access).{FROM_27_3}"
+            )
+        );
+    }
+
     #[test]
     fn nobody_is_sent_to_the_override_without_the_doubt_and_the_steps() {
         for version in [Some((27, 3)), Some((27, 4)), Some((28, 0)), None] {
             let said = sentence(version);
-            let first = said.find("> Accessibility").expect("it comes first");
-            let other = said.find("System & App Protection Override").unwrap();
-            assert!(first < other, "{version:?}: {said}");
+            let mut from = 0;
             for part in [
-                "From 27.3 it may be System & App Protection Override (unchecked)",
-                "first read github.com/zakky8/deskhawk/issues/29",
-                "never click Bypass System Protections",
+                "> Accessibility",
+                "From 27.3 never click Bypass System Protections",
+                "read zakky8.github.io/deskhawk/install.html#mac-permission",
+                "it may be System & App Protection Override (untested)",
             ] {
-                assert!(said.contains(part), "{version:?}: {said}");
+                let at = said[from..].find(part);
+                from += at.unwrap_or_else(|| panic!("{version:?}: no {part:?} there: {said}"));
             }
-            // The command line cuts an error after 300 characters, and the
-            // warning stands at the end.
-            assert!(said.len() <= 300, "{version:?}: {}", said.len());
+        }
+    }
+
+    #[test]
+    fn wherever_it_is_cut_the_override_never_stands_without_its_warning() {
+        // What the program can put in front: nothing, the words of `confirm`,
+        // and those of a step whose window had come to the front.
+        for before in [
+            "",
+            "not pressed: what it would press could not be read (",
+            "e12 could not be found again after its window came to the front: ",
+        ] {
+            for version in VERSIONS {
+                let said = format!("{before}{}", sentence(version));
+                assert!(said.is_ascii());
+                for cut in 0..=said.len() {
+                    let seen = &said[..cut];
+                    assert!(
+                        !seen.contains("System & App")
+                            || seen.contains("never click Bypass System Protections;"),
+                        "{version:?} cut at {cut}: {seen}"
+                    );
+                }
+                // The command line shows all of it, with the words of
+                // `confirm` at least the warning and the address, and
+                // always the warning.
+                let seen = &said[..said.len().min(300)];
+                assert!(!before.is_empty() || seen == said, "{}", said.len());
+                if said.contains("Bypass") {
+                    assert!(seen.contains("System Protections;"), "{seen}");
+                    let whole = seen.contains("#mac-permission:");
+                    assert!(whole || before.starts_with("e12"), "{seen}");
+                }
+            }
         }
     }
 
     #[test]
     fn a_version_that_cannot_be_trusted_gets_every_entry() {
         for version in [None, Some((10, 16)), Some((16, 0)), Some((17, 3))] {
-            let said = sentence(version);
-            for name in [
-                "> Accessibility (27.0-27.2: Device Control and Data Access).",
-                "From 27.3 it may be System & App Protection Override",
-            ] {
-                assert!(said.contains(name), "{version:?}: {said}");
-            }
+            assert_eq!(sentence(version), ANY, "{version:?}");
         }
     }
 }
