@@ -3217,7 +3217,8 @@ fn a_stop_outlives_the_host() {
 }
 
 /// A host gives up its pipe before its stop key, so the next host may only
-/// start once the process has ended. `resume` waits in the same way.
+/// start once the process has ended. That `resume` waits for it has a test in
+/// `cli.rs`: here nobody can say Yes.
 #[test]
 fn a_host_that_was_told_to_end_has_ended_as_a_process() {
     let mut bed = Bed::new("process-end");

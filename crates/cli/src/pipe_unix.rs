@@ -622,7 +622,7 @@ pub fn exists(name: &str) -> bool {
 pub struct Ending(u32);
 
 impl Ending {
-    /// `None` when there is no such process.
+    /// `None` when no such process is seen from here.
     pub fn of(pid: u32) -> Option<Self> {
         runs(pid).then_some(Self(pid))
     }
@@ -645,15 +645,28 @@ impl Ending {
 /// keeps its number, and does not run.
 #[cfg(not(target_os = "macos"))]
 fn runs(pid: u32) -> bool {
+    // Its other threads, which it can have for a moment after its first one
+    // has ended. A folder that cannot be read lists none.
+    let threads = || fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat_runs(&stat, threads))
+}
+
+/// The same from the text of `/proc/<pid>/stat`, which tells about the first
+/// thread only, and the number of threads, that one included. What the
+/// process holds is given back when the last of them has ended.
+#[cfg(not(target_os = "macos"))]
+fn stat_runs(stat: &str, threads: impl FnOnce() -> usize) -> bool {
     // The state is the letter after the name, which stands in brackets and
     // can hold any character.
-    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        let state = stat
-            .rsplit(')')
-            .next()
-            .and_then(|s| s.trim().chars().next());
-        !matches!(state, None | Some('Z' | 'X'))
-    })
+    let state = stat
+        .rsplit(')')
+        .next()
+        .and_then(|s| s.trim().chars().next());
+    match state {
+        None | Some('X') => false,
+        Some('Z') => threads() > 1,
+        Some(_) => true,
+    }
 }
 
 /// The same on macOS, which names the program of a running process only.
@@ -793,6 +806,30 @@ fn show_box(title: &str, question: &str, wait: Option<Duration>) -> crate::quest
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_process_runs_until_its_last_thread_has_ended() {
+        let stat = |state: &str| format!("7 (a) Z b) {state} 1 7 7 0 -1");
+        for (state, threads, runs) in [
+            ("S", 1, true),
+            ("R", 3, true),
+            // The first thread has ended, and others have not.
+            ("Z", 2, true),
+            ("Z", 1, false),
+            // The folder of the threads is gone too.
+            ("Z", 0, false),
+            ("X", 1, false),
+        ] {
+            assert_eq!(
+                stat_runs(&stat(state), || threads),
+                runs,
+                "{state} {threads}"
+            );
+        }
+        assert!(!stat_runs("", || 1));
+        assert!(runs(std::process::id()));
+    }
     use std::io::{BufRead, BufReader};
 
     /// A socket name in a private folder of this test's own.

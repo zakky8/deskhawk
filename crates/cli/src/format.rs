@@ -639,7 +639,7 @@ pub const STOP_KEY: &str = "Ctrl+Alt+Shift+X";
 const STOP_KEY_INACTIVE: &str =
     "stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X); use the stop command or the stop tool";
 /// The same on Wayland, where no program can take a key.
-const NO_STOP_KEY_ON_WAYLAND: &str =
+pub(crate) const NO_STOP_KEY_ON_WAYLAND: &str =
     "stop key: not available on Wayland; use deskhawk stop or the stop tool";
 
 /// A real engine (not the fake desktop) whose stop key is not registered.

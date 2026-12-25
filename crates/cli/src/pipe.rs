@@ -587,7 +587,7 @@ pub fn exists(name: &str) -> bool {
 pub struct Ending(Owned);
 
 impl Ending {
-    /// `None` when there is no such process, or it cannot be waited for.
+    /// `None` when there is no such process, or this one may not wait for it.
     pub fn of(pid: u32) -> Option<Self> {
         // SAFETY: plain call; the handle is closed by its owner.
         unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }
