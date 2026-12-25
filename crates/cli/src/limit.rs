@@ -44,7 +44,7 @@ use deskhawk_core::{
     WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
 use deskhawk_scene::open::Platform;
-use deskhawk_scene::system_keys::{system_takes, system_takes_click_with};
+use deskhawk_scene::system_keys::{kept_back, kept_back_with_click};
 use serde_json::{json, Map, Value};
 
 use crate::audit::{Audit, Utc};
@@ -1631,20 +1631,18 @@ impl Limited {
             "linux" => Some(Platform::Linux),
             _ => None,
         };
-        let taken = match step {
-            Step::Key { chord } | Step::Hold { chord, .. } => system_takes(chord, system())?,
-            Step::Click { with, .. } if !with.is_empty() => {
-                system_takes_click_with(with, system())?
-            }
-            _ => false,
+        let why = match step {
+            Step::Key { chord } | Step::Hold { chord, .. } => kept_back(chord, system())?,
+            Step::Click { with, .. } if !with.is_empty() => kept_back_with_click(with, system())?,
+            _ => None,
         };
-        if taken {
-            return Err(Error::new(
+        match why {
+            Some(why) => Err(Error::new(
                 ErrorCode::OutOfScope,
-                format!("{SYSTEM_CHORD}; {}", allowed.refusal()),
-            ));
+                format!("{why}; {}", allowed.refusal()),
+            )),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn stopped(&self) -> bool {
@@ -3120,9 +3118,6 @@ impl Desktop for Limited {
         self.inner.keeps_clipboard()
     }
 }
-
-/// Why a chord is refused under a limit though the allowed app is in front.
-const SYSTEM_CHORD: &str = "the system answers this chord, not the app in front";
 
 /// Said after a step that pressed keys under a limit, when the keyboard is not
 /// in a window inside it any more.

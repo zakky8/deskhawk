@@ -7,6 +7,7 @@ use deskhawk_core::place::Arrange;
 use deskhawk_core::{
     ChangeKind, Effect, ErrorCode, MouseButton, Rect, RunState, Scope, Target, MAX_STEPS,
 };
+use deskhawk_scene::system_keys::{LONE_MODIFIER, SYSTEM_CHORD};
 use serde_json::json;
 use std::fs;
 use std::time::{Duration, Instant};
@@ -3634,9 +3635,9 @@ fn a_key_step_says_when_the_keyboard_is_outside_the_limit_afterwards() {
     }
 }
 
-/// The eight that the desktop runs send, by name, through the engine's limit.
+/// The chords that a person knows best, by name, with a plain key around each.
 #[test]
-fn the_eight_chords_of_the_desktop_runs_are_refused_on_windows() {
+fn eight_system_chords_are_refused_on_windows() {
     let (desktop, lim, dir) = limited("eight-chords", Some(&["fakeedit"]));
     desktop.runs_on("windows");
     for chord in [
@@ -3656,5 +3657,36 @@ fn the_eight_chords_of_the_desktop_runs_are_refused_on_windows() {
         assert_eq!(one(&lim, key("home")).error, None, "after {chord}");
         assert_eq!(desktop.take_done(), ["key home", "key home"], "{chord}");
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// With Sticky Keys on, Alt in one step and Tab in the next are Alt+Tab. The
+/// limit sees one step at a time and refuses the first.
+#[test]
+fn under_a_limit_a_modifier_alone_is_not_sent() {
+    let (desktop, lim, dir) = limited("lone-modifier", Some(&["fakeedit"]));
+    for platform in ["windows", "macos", "linux", "fake"] {
+        desktop.runs_on(platform);
+        for lone in ["shift", "ctrl", "alt", "option"] {
+            for step in [key(lone), held(lone)] {
+                let r = one(&lim, step);
+                refused_out_of_scope(&r);
+                assert!(r.detail.starts_with(LONE_MODIFIER), "{r:?}");
+            }
+        }
+        // Without a stop at the first error the second step goes out alone.
+        let results = lim.act(&[key("alt"), key("tab")], false);
+        refused_out_of_scope(&results[0]);
+        assert_eq!(results[1].error, None, "{:?}", results[1]);
+        assert_eq!(desktop.take_done(), ["key tab"], "{platform}");
+        // What brings up the Sticky Keys question of Windows.
+        let shifts = lim.act(&vec![key("shift"); 5], false);
+        shifts.iter().for_each(refused_out_of_scope);
+        assert!(desktop.take_done().is_empty());
+    }
+    // Without a limit it is sent as before.
+    lim.store.save(None).unwrap();
+    assert_eq!(one(&lim, key("alt")).error, None);
+    assert_eq!(desktop.take_done(), ["key alt"]);
     let _ = fs::remove_dir_all(&dir);
 }
