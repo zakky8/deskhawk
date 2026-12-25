@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Gemini CLI 0.74.1 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected, and Gemini CLI listed the skill. **Not tested:** its list of the server's tools, which needs a session and so a sign-in, Gemini CLI on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with Gemini CLI 0.74.1 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still called itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected, and Gemini CLI listed the skill. **Not tested:** its list of the server's tools, which needs a session and so a sign-in, Gemini CLI on Windows or macOS, and a model using DeskHawk through it.
 
 The program's README says that since 2026-06-18 Gemini CLI is for enterprise licences, and that other plans moved to another program, Antigravity CLI ([README](https://github.com/google-gemini/gemini-cli#readme), read 2026-12-24). This page is about Gemini CLI only.
 
@@ -25,7 +25,7 @@ deskhawk skill --install gemini
 
 This writes `~/.gemini/skills/deskhawk/SKILL.md`, the folder Gemini CLI reads personal skills from ([skills](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/skills.md), read 2026-12-24). A different file already there is kept unless you add `--force`. Add `--prefer` to put one marked line into `~/.gemini/GEMINI.md`, the file Gemini CLI reads in every session; `--no-prefer` takes it out again. When `GEMINI_CLI_HOME` is set, both files go into the `.gemini` folder inside it, as Gemini CLI does itself.
 
-The word `gemini` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.gemini/skills` writes the same file.
+The word `gemini` is new in 0.2.2. With 0.2.1, `deskhawk skill --dir ~/.gemini/skills` writes the same file.
 
 Things to know:
 
@@ -56,7 +56,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

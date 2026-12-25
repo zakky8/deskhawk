@@ -14,7 +14,7 @@ This page says what is there today, what is planned and what is not. Plans have 
 
 ## Where DeskHawk is today
 
-The latest release is 0.2.1, from 2026-12-24. An agent uses it through the command line or the optional [MCP server](mcp.md).
+The latest release is 0.2.2, from 2026-12-25. An agent uses it through the command line or the optional [MCP server](mcp.md).
 
 | Part | State |
 |---|---|
@@ -28,12 +28,12 @@ The latest release is 0.2.1, from 2026-12-24. An agent uses it through the comma
 | [Voice pilot](pilot.md) | Experimental. It has never been connected to a live provider |
 | Downloads | Checksums and build provenance (a signed record of where and how a file was built). The programs are not code-signed |
 
-### Changed since 0.2.1
+### New in 0.2.2
 
-These changes are in the source on `main` and not in a release yet. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) has the details and the rest.
+Some of what 0.2.2 changed. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) has the details and the rest.
 
 - `deskhawk wait` ends with exit code 1 when its condition was not met in time. In 0.2.1 it ends with 0.
-- The install scripts end by naming a demo: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop. In the 0.2.1 source their last line names `deskhawk status`. The one-line install takes the scripts from `main`, so it has this already. `install.ps1` also leaves names such as `%USERPROFILE%` in your PATH as they are.
+- The install scripts end by naming a demo: `deskhawk demo` on Windows, and on macOS and Linux `deskhawk --fake demo`, on a pretend desktop. In 0.2.1 their last line names `deskhawk status`. `install.ps1` also leaves names such as `%USERPROFILE%` in your PATH as they are.
 - `deskhawk --fake pilot` starts nothing and says so. In 0.2.1 it drops `--fake`, the switch for the pretend desktop, and starts the voice pilot on the real one.
 - The audit log holds only the length of a text that a step typed, set or waited for, for every field ([what it can still hold](privacy.md#what-it-keeps-on-your-pc)).
 - `deskhawk stop` puts the stop on record before it asks any engine host. It waits for the disk half a second at most before it asks the first host, and when the system has no thread for the writing, the stop is written last, after the hosts were asked. It says when a host could not be reached. It takes about 10 seconds at most when a host does not answer; only that last writing has no time limit, when there is still no thread for it.
@@ -95,7 +95,7 @@ Send words that are missing or wrong to [Discussions](https://github.com/zakky8/
 ## Rules that every part must keep
 
 1. **The stop key stays** wherever the system lets a program have one and no other program holds the same keys. DeskHawk lifts a stop only after a Yes in a box on your screen. A program running as you could press it.
-2. **The app limit stays yours.** An agent can make it narrower. To widen it, DeskHawk asks you. It is not a lock against an agent with a free shell.
+2. **The app limit stays yours.** An agent can make it narrower. To widen it, DeskHawk asks you. The limit binds the steps that DeskHawk itself takes and does not contain an agent that also has a shell or other tools.
 3. **Passwords are not read.** The value of a field that an app marks as a password field is left out.
 4. **Test status is honest.** What has not been tested is called untested, and failures are published.
 

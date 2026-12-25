@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with GitHub Copilot CLI 1.0.129 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below, and in a session without a sign-in the program showed it as connected with its eleven tools. It also listed the skill and the instructions line. With DeskHawk 0.2.1 or older one thing must hold for the plain entry to connect: see [the temporary folder](#the-temporary-folder). The code after 0.2.1 was tested the same day in the case that failed, and the plain entry connected. **Not tested:** Copilot CLI on Windows or macOS, and a model using DeskHawk through it.
+**Status:** tested on 2026-12-24 with GitHub Copilot CLI 1.0.129 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still called itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below, and in a session without a sign-in the program showed it as connected with its eleven tools. It also listed the skill and the instructions line. With DeskHawk 0.2.1 or older one thing must hold for the plain entry to connect: see [the temporary folder](#the-temporary-folder). The code after 0.2.1 was tested the same day in the case that failed, and the plain entry connected. **Not tested:** Copilot CLI on Windows or macOS, and a model using DeskHawk through it.
 
 ## What to install
 
@@ -23,7 +23,7 @@ deskhawk skill --install copilot
 
 This writes `~/.copilot/skills/deskhawk/SKILL.md`, one of the two folders Copilot CLI reads personal skills from; the other is `~/.agents/skills/` ([command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference), read 2026-12-24 in the same repository). A different file already there is kept unless you add `--force`. Add `--prefer` to put one marked line into `~/.copilot/copilot-instructions.md`, the file Copilot CLI reads for all your repositories ([instructions](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions)); `--no-prefer` takes it out again. When `COPILOT_HOME` is set, both files go into that folder, as Copilot CLI does itself.
 
-The word `copilot` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.copilot/skills` writes the same file.
+The word `copilot` is new in 0.2.2. With 0.2.1, `deskhawk skill --dir ~/.copilot/skills` writes the same file.
 
 GitHub's documentation warns that leaving a tool out of a skill's `allowed-tools` list does not guarantee a question before the tool is used ([skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills)). How Copilot CLI reads the entries in DeskHawk's skill, such as `Bash(deskhawk see*)`, we did not find documented, and it is not tested.
 
@@ -54,7 +54,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 When your terminal has no `TMPDIR`, which is usual on Linux, Copilot CLI gives an MCP server a temporary folder of its own: in the test the server's `TMPDIR` was a new folder such as `/tmp/copilot-620c...`. When the terminal had a `TMPDIR`, the server got the same one.
 
-The code after 0.2.1 (not released yet) takes the folder of the engine host's socket from the system and reads no variable for it. With a build of it the plain entry connected without `XDG_RUNTIME_DIR` and without `TMPDIR` in the terminal, and you need nothing below.
+Since 0.2.2 DeskHawk takes the folder of the engine host's socket from the system and reads no variable for it. With a build of the code after 0.2.1, made before that release, the plain entry connected without `XDG_RUNTIME_DIR` and without `TMPDIR` in the terminal, so with 0.2.2 or later you need nothing below.
 
 DeskHawk 0.2.1 and older keep the socket on Linux and macOS in the folder that `XDG_RUNTIME_DIR` names, and in the temporary folder when that variable is not set. With 0.2.1:
 
@@ -72,7 +72,7 @@ With that entry the server connected in the test. macOS has no `XDG_RUNTIME_DIR`
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

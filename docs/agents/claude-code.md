@@ -8,7 +8,7 @@ last_modified_at: 2026-12-24
 
 Last updated: 2026-12-24.
 
-**Status:** tested on 2026-12-24 with Claude Code 2.1.358 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still calls itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected. No request went to a model in that test. **Not on record:** its list of the server's tools and its list of skills, because both need a session, and a session needs a sign-in. The maintainer reports that the Code tab of the Claude desktop app used the skill on Windows 11; no log is published: see [test status](../status.md#claude-code). **Not tested:** Claude Code in a terminal on Windows or macOS, and a model calling the MCP tools.
+**Status:** tested on 2026-12-24 with Claude Code 2.1.358 on Ubuntu 24.04 (x86-64), with a debug build of the code after 0.2.1, which still called itself 0.2.1, and the built-in fake desktop behind it: the MCP server was added with the command below and connected. No request went to a model in that test. **Not on record:** its list of the server's tools and its list of skills, because both need a session, and a session needs a sign-in. The maintainer reports that the Code tab of the Claude desktop app used the skill on Windows 11; no log is published: see [test status](../status.md#claude-code). **Not tested:** Claude Code in a terminal on Windows or macOS, and a model calling the MCP tools.
 
 Claude Code has a shell, so the skill is the main way in. It costs fewer tokens than MCP.
 
@@ -48,7 +48,7 @@ If the program cannot find `deskhawk`, give the full path in place of the bare n
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use deskhawk to read what the Calculator window shows. Do not click anything.

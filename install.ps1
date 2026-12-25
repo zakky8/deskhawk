@@ -10,7 +10,7 @@
 # and needs no administrator rights. A name such as %LOCALAPPDATA% in -Dir is
 # replaced by what it stands for.
 #
-# Usage:  .\install.ps1 [-Version 0.2.1] [-Dir FOLDER] [-NoPath]
+# Usage:  .\install.ps1 [-Version 0.2.2] [-Dir FOLDER] [-NoPath]
 param(
     [string]$Version = $env:DESKHAWK_VERSION,
     [string]$Dir = $env:DESKHAWK_INSTALL_DIR,
@@ -99,7 +99,7 @@ if (-not $Version) {
     $Version = $latest.tag_name
 }
 $Version = "$Version".TrimStart('v')
-if ($Version -notmatch '^[0-9A-Za-z.+-]+$') { throw 'Cannot tell which release to install; pass -Version, for example -Version 0.2.1.' }
+if ($Version -notmatch '^[0-9A-Za-z.+-]+$') { throw 'Cannot tell which release to install; pass -Version, for example -Version 0.2.2.' }
 
 $name = "deskhawk-$Version-windows-x64"
 $base = "https://github.com/$repo/releases/download/v$Version"

@@ -41,7 +41,7 @@ Zed reads skills from `~/.agents/skills/` and from `.agents/skills/` of a projec
 deskhawk skill --install agents
 ```
 
-The word `agents` is new after version 0.2.1. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file.
+The word `agents` is new in 0.2.2. With 0.2.1, `deskhawk skill --dir ~/.agents/skills` writes the same file.
 
 Zed's own standing instructions are in `~/.config/zed/AGENTS.md`, on Windows `%APPDATA%\Zed\AGENTS.md`, and it reads `AGENTS.md` of a project ([instructions](https://github.com/zed-industries/zed/blob/main/docs/src/ai/instructions.md)). `deskhawk skill` does not edit that file.
 
@@ -49,7 +49,7 @@ Zed runs the agent's terminal commands in a sandbox. Its documentation says that
 
 ## Try it
 
-Open the Calculator yourself. To keep the agent to that one app, run `deskhawk limit Calculator` in a terminal first. Then ask:
+Open the Calculator yourself. To keep DeskHawk's own steps to that one app, run `deskhawk limit Calculator` in a terminal first; this does not contain an agent that also has a shell or other tools. Then ask:
 
 ```
 Use the deskhawk tools to read what the Calculator window shows. Do not click anything.
