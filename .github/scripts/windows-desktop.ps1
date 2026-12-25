@@ -22,20 +22,41 @@ public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, 
 [DllImport("user32.dll")]
 public static extern bool IsWindowVisible(IntPtr hwnd);
 [DllImport("user32.dll")]
+public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")]
 public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder text, int most);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder text, int most);
+[DllImport("dwmapi.dll")]
+public static extern int DwmGetWindowAttribute(IntPtr hwnd, int which, out int value, int size);
 public delegate bool EachWindow(IntPtr hwnd, IntPtr more);
 [DllImport("user32.dll")]
 public static extern bool EnumWindows(EachWindow each, IntPtr more);
-// Every visible window at the top level, as "handle process-id".
-public static string[] Shown() {
-    var all = new System.Collections.Generic.List<string>();
+// Every window at the top level that a person can see. Windows keeps some
+// ready that are visible by name only: those it calls cloaked (14).
+public static IntPtr[] Shown() {
+    var all = new System.Collections.Generic.List<IntPtr>();
     EnumWindows(delegate(IntPtr hwnd, IntPtr more) {
-        uint pid;
-        GetWindowThreadProcessId(hwnd, out pid);
-        if (IsWindowVisible(hwnd)) { all.Add(hwnd.ToInt64() + " " + pid); }
+        int cloaked = 0;
+        DwmGetWindowAttribute(hwnd, 14, out cloaked, 4);
+        if (IsWindowVisible(hwnd) && cloaked == 0) { all.Add(hwnd); }
         return true;
     }, IntPtr.Zero);
     return all.ToArray();
+}
+public static uint Owner(IntPtr hwnd) {
+    uint pid;
+    GetWindowThreadProcessId(hwnd, out pid);
+    return pid;
+}
+public static string Words(IntPtr hwnd) {
+    var kind = new System.Text.StringBuilder(128);
+    var title = new System.Text.StringBuilder(128);
+    GetClassNameW(hwnd, kind, 128);
+    GetWindowTextW(hwnd, title, 128);
+    return "class '" + kind + "', title '" + title + "'";
 }
 '@
 
@@ -59,6 +80,35 @@ function Refused([string]$word) {
     $r = Step @args
     if ($r.Code -eq 0 -or $r.Out -notmatch [regex]::Escape($word)) { Bad "not refused with '$word'" }
     return $r
+}
+
+# The name of the program that a window belongs to; empty when it has ended.
+function Program-Of([IntPtr]$window) {
+    $p = Get-Process -Id ([int][Native.Win]::Owner($window)) -ErrorAction SilentlyContinue
+    if ($p) { return $p.ProcessName }
+    return ''
+}
+
+# The windows of other programs that are there now and were not before. One
+# whose program has ended does not count, and neither does a notification.
+function New-Strangers($before) {
+    foreach ($window in [Native.Win]::Shown()) {
+        if ($before -contains $window) { continue }
+        $of = Program-Of $window
+        if ($of -and $of -notin 'deskhawk', 'notepad', 'ShellExperienceHost') {
+            [pscustomobject]@{ Window = $window; Of = $of; Says = "$of, $([Native.Win]::Words($window))" }
+        }
+    }
+}
+
+# Ask those of them that belong to the desktop itself, as the Run box and a
+# folder do, to close, and bring Notepad back for the steps that follow.
+function Close-Strangers($found) {
+    foreach ($one in $found | Where-Object { $_.Of -eq 'explorer' }) {
+        $null = [Native.Win]::PostMessageW($one.Window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    }
+    Start-Sleep -Seconds 1
+    $null = Step act focus Notepad
 }
 
 # Look for the box for 20 seconds, every so many milliseconds.
@@ -167,6 +217,23 @@ $r = Step act focus Notepad then type 'deskhawk 42'
 $r = Step see --window Notepad --scope all --max 60
 if ($r.Out -notmatch 'deskhawk 42') { Bad "the typed text was not read back" }
 
+# With no limit Windows+R opens the Run box. This shows that the look for new
+# windows below can see what such a chord opens. The box is closed with nothing
+# in it. A machine that shows none gets a warning, because the limit is not at
+# fault then.
+$null = Step act focus Notepad
+$before = [Native.Win]::Shown()
+$null = Step act key win+r
+$found = @()
+for ($i = 0; $i -lt 10 -and -not $found; $i++) {
+    Start-Sleep -Milliseconds 500
+    $found = @(New-Strangers $before)
+}
+if ($found) { Write-Host "with no limit win+r opened: $($found.Says -join '; ')" }
+else { Write-Host "::warning::win+r opened no window with no limit, so the looks for new windows below prove little" }
+Close-Strangers $found
+if (New-Strangers $before | Where-Object { $_.Of -eq 'explorer' }) { Bad "test setup: what win+r opened did not close" }
+
 # The app limit.
 $r = Step limit Notepad
 if ($r.Out -notmatch '(?m)^limit: "notepad"') { Bad "the limit was not set" }
@@ -179,22 +246,26 @@ $r = Step act focus Notepad then key a
 if ($r.Out -notmatch 'confirmed') { Bad "a step inside the limit did not run" }
 
 # Chords that Windows answers itself, with the allowed Notepad in front: each is
-# refused for that reason, and no window of another program comes up. The list
-# is from Windows, because DeskHawk's own leaves out what is outside the limit.
+# refused for that reason, no window of another program comes up, and Notepad
+# stays in front. The windows are asked of Windows, because DeskHawk's own list
+# leaves out what is outside the limit.
+$chords = ''
 foreach ($chord in 'win+r', 'win+e', 'alt+tab') {
     $before = [Native.Win]::Shown()
     $k = Refused out_of_scope act key $chord
-    if ($k.Out -notmatch 'the system answers this chord') { Bad "$chord was refused for another reason" }
+    $chords += $k.Out
+    if ($k.Out -notmatch 'the system answers this chord') { Bad "$chord was refused for another reason, or not at all" }
     Start-Sleep -Seconds 3
-    foreach ($new in [Native.Win]::Shown() | Where-Object { $before -notcontains $_ }) {
-        $of = Get-Process -Id ([int]($new -split ' ')[1]) -ErrorAction SilentlyContinue
-        if ($of.ProcessName -notin 'deskhawk', 'notepad') { Bad "after $chord a window of '$($of.ProcessName)' came up" }
-    }
+    $found = @(New-Strangers $before)
+    if ($found) { Bad "after $chord a window came up: $($found.Says -join '; ')" }
+    $front = Program-Of ([Native.Win]::GetForegroundWindow())
+    if ($front -ne 'notepad') { Bad "after $chord the window in front is of '$front'" }
+    if ($found -or $front -ne 'notepad') { Close-Strangers $found }
 }
 $k = Step act key home
 if ($k.Code -ne 0) { Bad "a plain key did not go to Notepad after the refused chords" }
 
-if (($inside.Out + $a.Out + $b.Out + $c.Out + $r.Out) -match 'Character Map|charmap') { Bad "a reply named the app outside the limit" }
+if (($inside.Out + $a.Out + $b.Out + $c.Out + $r.Out + $chords) -match 'Character Map|charmap') { Bad "a reply named the app outside the limit" }
 
 # The question box: DeskHawk cannot answer it, letters and a click that comes
 # too early do nothing, No keeps the limit, and Yes removes it, with the

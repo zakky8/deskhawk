@@ -86,16 +86,22 @@ grep -q 'confirmed' in.txt || { echo "a step inside the limit did not run"; fail
 # refused for that reason, no window comes up and the same one stays in front.
 # Which chords these are is decided from the documentation of GNOME, KDE and
 # Xfce; this desktop has only openbox, so it does not show what those three do.
-shown() { xdotool search --onlyvisible --name '.+' 2>/dev/null | sort; echo "front $(xdotool getactivewindow 2>/dev/null)"; }
+shown() { xdotool search --onlyvisible --name '.+' 2>/dev/null | sort; }
+front() { xdotool getactivewindow 2>/dev/null; }
 step act focus galculator
 sleep 1
 for chord in win+e alt+tab ctrl+alt+t; do
-  before=$(shown)
+  before=$(shown); had=$(front)
+  [ -n "$had" ] || { echo "test setup: no window is in front"; fail=1; }
   refused 'out_of_scope.*the system answers this chord' act key "$chord"
   sleep 2
-  after=$(shown)
-  echo "before: $before"
-  [ "$before" = "$after" ] || { echo "after $chord the windows are not the same: $before / $after"; fail=1; }
+  # A window that has gone meanwhile is not the chord's doing.
+  new=$(comm -13 <(echo "$before") <(shown)); has=$(front)
+  for win in $new; do echo "after $chord a window came up: $win $(xdotool getwindowname "$win" 2>/dev/null)"; fail=1; done
+  if [ "$had" != "$has" ]; then
+    echo "after $chord another window is in front: $has instead of $had"; fail=1
+    step act focus galculator
+  fi
 done
 if grep -qi mousepad w3.txt refused.txt in.txt; then echo "a reply named the app outside the limit"; fail=1; fi
 
