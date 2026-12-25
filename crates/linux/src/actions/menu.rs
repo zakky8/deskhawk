@@ -17,7 +17,7 @@ use deskhawk_scene::rank::match_rank;
 use super::window::{still_free, Placed};
 use super::Stop;
 use crate::engine::{lock, Engine, WindowModel, LIST_FRESH};
-use crate::session::SessionKind;
+use crate::session;
 use crate::system::{Handle, MenuOp};
 use crate::winlog;
 
@@ -414,14 +414,8 @@ impl Engine {
     ) -> std::result::Result<(), Stop> {
         // First, so that nobody waits for a step this session cannot do.
         if let Some(kind) = self.sys.no_desk() {
-            return Err(Stop::refused(
-                ErrorCode::Unsupported,
-                if kind == SessionKind::Wayland {
-                    "an open menu takes the mouse and the keyboard, and Wayland does not tell whether the person is using them"
-                } else {
-                    "an open menu takes the mouse and the keyboard, and without an X11 display it cannot be told whether the person is using them"
-                },
-            ));
+            let why = session::no_menu_reason(kind);
+            return Err(Stop::refused(ErrorCode::Unsupported, why));
         }
         // Some apps take a menu item only from the keyboard, and only a key
         // closes their menus.

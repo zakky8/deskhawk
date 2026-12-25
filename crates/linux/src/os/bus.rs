@@ -48,6 +48,8 @@ pub const REGISTRY: &str = "org.a11y.atspi.Registry";
 pub const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 pub const DBUS: &str = "org.freedesktop.DBus";
 pub const DBUS_PATH: &str = "/org/freedesktop/DBus";
+/// The bus name of the desktop portal, on the session bus.
+pub const PORTAL: &str = "org.freedesktop.portal.Desktop";
 
 /// The registry's bus name; the desktop's root object lives there.
 pub const REGISTRY_BUS: &str = "org.a11y.atspi.Registry";
@@ -283,6 +285,20 @@ impl A11y {
     /// The address of the accessibility bus, for one more connection.
     pub fn address(&self) -> &str {
         &self.address
+    }
+
+    /// Has this session a desktop portal, running or to be started? `None`
+    /// when the bus does not tell. Nothing is started for this.
+    pub fn has_portal(&self) -> Option<bool> {
+        let mut found = false;
+        for member in ["ListNames", "ListActivatableNames"] {
+            let reply = self
+                .session
+                .call_method(Some(DBUS), DBUS_PATH, Some(DBUS), member, &());
+            let names: Vec<String> = reply.ok()?.body().deserialize().ok()?;
+            found |= names.iter().any(|name| name == PORTAL);
+        }
+        Some(found)
     }
 
     /// The desktop's accessibility switch (`org.a11y.Status.IsEnabled`).

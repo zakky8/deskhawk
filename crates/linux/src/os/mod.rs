@@ -603,9 +603,10 @@ impl LinuxSystem {
     }
 
     fn display(&self) -> Result<&X> {
-        self.x
-            .as_ref()
-            .ok_or_else(|| Error::unsupported(session::no_look_reason(self.missing())))
+        self.x.as_ref().ok_or_else(|| {
+            let portal = self.a11y.has_portal();
+            Error::unsupported(session::no_look_reason(self.missing(), portal))
+        })
     }
 
     fn clipboard_display(&self) -> Result<&X> {
@@ -839,12 +840,13 @@ impl System for LinuxSystem {
 
     fn activate(&self, id: u64) -> Result<()> {
         let Some(x) = &self.x else {
-            return Err(Error::unsupported(match self.kind {
-                SessionKind::Wayland => {
-                    "a Wayland client cannot bring another app's window to the front; that goes with real input through the RemoteDesktop portal, and that route is not built"
-                }
-                _ => "there is no X11 display, so a window cannot be brought to the front",
-            }));
+            // On Wayland the word of the apps is all there is.
+            let frame = lock(&self.ids).handle(id);
+            let frame = frame.ok_or_else(|| Error::stale("the window is gone"))?;
+            if self.states(&frame)? & STATE_ACTIVE != 0 {
+                return Ok(());
+            }
+            return Err(Error::unsupported(session::no_front_reason(self.missing())));
         };
         let meta = lock(&self.meta).get(&id).copied().unwrap_or_default();
         if meta.in_front.is_some_and(|xid| x.active() == xid) {
@@ -1313,6 +1315,33 @@ mod tests {
             let p = Pretend::new(kind, &[], None);
             let read = p.sys.read_window(p.window, Duration::from_secs(5)).unwrap();
             assert_eq!((read.nodes.len(), read.unread), (2, unread));
+        }
+    }
+
+    /// There is nothing to do then, and nothing that takes real input.
+    #[test]
+    fn on_wayland_only_the_window_that_is_in_front_already_can_be() {
+        let p = Pretend::new(Kind::List, &ALL, None);
+        let e = p.sys.activate(p.window).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported);
+        assert_eq!(e.message, session::no_front_reason(SessionKind::Wayland));
+        lock(&p.program).in_front = true;
+        assert_eq!(p.sys.activate(p.window), Ok(()));
+    }
+
+    #[test]
+    fn why_there_is_no_picture_on_wayland_goes_by_the_portal_there_is() {
+        let p = Pretend::new(Kind::List, &ALL, None);
+        for (names, there) in [
+            (vec!["org.freedesktop.DBus"], Some(false)),
+            (vec!["org.freedesktop.DBus", bus::PORTAL], Some(true)),
+            (vec![], None),
+        ] {
+            lock(&p.program).services = names;
+            let e = p.sys.capture(Rect::new(0, 0, 9, 9)).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Unsupported);
+            let why = session::no_look_reason(SessionKind::Wayland, there);
+            assert_eq!(e.message, why);
         }
     }
 

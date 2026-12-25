@@ -330,7 +330,9 @@ pager's, with no timestamp).
 
 Wayland: every command of this table must print `effect Refused, error
 Some(Unsupported)` with a detail that names the RemoteDesktop portal and
-says the route is not built. Nothing may move or be typed.
+says the route is not built. `focus` says instead that a program can ask for its
+own window only, and is done at once where the window is in front already.
+Nothing may move or be typed.
 
 `linux_probe` has no commands for the steps that rest the pointer or keep
 something down. Check them with the `deskhawk` program, on X11 and with your
@@ -374,8 +376,9 @@ and `status` lists neither capability.
   --window <title>` one window. Open the files: the picture must be the
   screen as you see it (also with a compositor, on a second monitor, and on
   a 30-bit display if you have one), with the right colours.
-- Wayland: `Unsupported: reading the screen on Wayland goes through the
-  ScreenCast portal; that route is not built`.
+- Wayland: `Unsupported: on Wayland a program reads the screen through the
+  desktop's ScreenCast portal`, and that this route is not built. Where the
+  session has no portal, it says that too.
 
 ## 10. Open
 
@@ -593,7 +596,9 @@ Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
   program well, and a `click` on the button in place of `invoke` led to no such
   state. `menu` presses its item with a key for this reason.
 - Wayland: real input, bringing a window to the front, the guard, the stop
-  key and `look` (the portal routes are not built).
+  key and `look`. The reasons are in `docs/platforms.md`. weston 13.0.0, started
+  as in the workflow, offers neither xdg-activation, ext-idle-notify nor a seat,
+  and the session has no portal.
 - Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,
   `minimize`, `restore` and `menu`.
 - Windows of apps that do not speak AT-SPI are not listed, also on X11.

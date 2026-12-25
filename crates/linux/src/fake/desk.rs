@@ -1480,7 +1480,9 @@ fn on_wayland_the_new_steps_are_unsupported_and_nobody_waits() {
     let began = Instant::now();
     for step in every_step() {
         let says = match step {
-            Step::Menu { .. } => "Wayland does not tell whether the person is using them",
+            Step::Menu { .. } => {
+                "on Wayland this engine cannot tell whether the person is using them"
+            }
             _ => "Wayland lets no program move, resize, maximize or minimize",
         };
         let r = one(&d, step);

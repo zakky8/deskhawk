@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux: a window of a program that has just started is found as soon as the program answers. Before, a program that was on the accessibility bus and still busy starting was left alone for three seconds after the first question it missed, so in a Wayland session `wait window` could take that much longer for a dialog of zenity, and a `see` or `find` right after it could fail with `the app did not answer in time`. A program that keeps answering slowly is left alone as before.
 - Linux: `find` without a match names a part of the window that takes the keyboard focus and tells nothing of what it shows, such as the icon view of Thunar, which names its files to no program. It has the new state word `contents_not_told`. Before, the answer was `no matches` and nothing more.
 - Linux: the reply to an `invoke` or `toggle` after which a program made with GTK 2 or 3 tells nothing any more says that a dialog may be open and that a key pressed in it can hang the program. The press itself is as before. See [docs/platforms.md](docs/platforms.md#linux).
+- Linux, Wayland: `focus` on the window that is in front already is no error any more. The replies of `focus`, `menu` and `look` name the real reason why they do not work there. Before, `focus` named a portal that would not bring a window to the front.
 
 ## [0.2.1] - 2026-12-24
 

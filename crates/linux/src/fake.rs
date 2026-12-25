@@ -472,9 +472,8 @@ impl System for Fake {
         let mut s = self.state();
         // The window manager does it, without XTEST.
         if !s.caps.look {
-            return Err(Error::unsupported(
-                "bringing a window to the front needs X11; the portal route is not built",
-            ));
+            let kind = crate::session::SessionKind::Wayland;
+            return Err(Error::unsupported(crate::session::no_front_reason(kind)));
         }
         s.inputs.push(format!("activate {id}"));
         for w in &mut s.windows {
@@ -587,6 +586,7 @@ impl System for Fake {
         if !self.state().caps.look {
             return Err(Error::unsupported(crate::session::no_look_reason(
                 crate::session::SessionKind::Wayland,
+                None,
             )));
         }
         Ok(Rect::new(0, 0, 800, 600))
@@ -1119,11 +1119,13 @@ fn on_wayland_real_input_is_unsupported_and_names_the_portal() {
             "{r:?}"
         );
         assert_eq!(r.route, "none");
-        assert!(
-            r.detail.contains("portal") && r.detail.contains("not built"),
-            "{}",
-            r.detail
-        );
+        // No portal brings a window to the front.
+        let says = if r.step.starts_with("focus ") {
+            ["its own window", "not used"]
+        } else {
+            ["portal", "not built"]
+        };
+        assert!(says.iter().all(|part| r.detail.contains(part)), "{r:?}");
     }
     assert_eq!(
         (out[11].effect, out[11].route.as_str()),

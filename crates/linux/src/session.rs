@@ -63,11 +63,34 @@ pub fn no_input_reason(kind: SessionKind) -> &'static str {
     }
 }
 
-/// The sentence for `look` where the screen cannot be read.
-pub fn no_look_reason(kind: SessionKind) -> &'static str {
-    match kind {
-        SessionKind::Wayland => "reading the screen on Wayland goes through the ScreenCast portal; that route is not built",
+/// The sentence for `look` where the screen cannot be read. `portal` is
+/// whether this session has one, where that is known.
+pub fn no_look_reason(kind: SessionKind, portal: Option<bool>) -> &'static str {
+    match (kind, portal) {
+        (SessionKind::Wayland, Some(false)) => "on Wayland a program reads the screen through the desktop's ScreenCast portal; this session has no portal, and that route is not built",
+        (SessionKind::Wayland, _) => "on Wayland a program reads the screen through the desktop's ScreenCast portal, where the person chooses what it sees; that route is not built",
         _ => "there is no X11 display to read the screen from",
+    }
+}
+
+/// The sentence for a window that cannot be brought to the front. The
+/// `activate` request of the protocol xdg-activation (version 1, read
+/// 2026-12-24) takes a surface, and a program has only its own.
+pub fn no_front_reason(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Wayland => "on Wayland a program can ask to have its own window in front and not the window of another one; the protocols that some desktops add for that are not used. invoke, set, toggle and select work in a window that is not in front",
+        _ => "there is no X11 display, so a window cannot be brought to the front",
+    }
+}
+
+/// The sentence for `menu` where no menu can be opened. To press an item of a
+/// menu that stays closed is no way around it: a program made with GTK 3 hears
+/// nothing more then while a dialog of that item is open, and hangs at the
+/// first key in it (seen 2026-12-24).
+pub fn no_menu_reason(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Wayland => "an open menu takes the mouse and the keyboard, and on Wayland this engine cannot tell whether the person is using them",
+        _ => "an open menu takes the mouse and the keyboard, and without an X11 display it cannot be told whether the person is using them",
     }
 }
 
@@ -227,7 +250,19 @@ mod tests {
     fn the_reasons_name_the_portal_route() {
         assert!(no_input_reason(SessionKind::Wayland).contains("portal"));
         assert!(no_input_reason(SessionKind::Wayland).contains("not built"));
-        assert!(no_look_reason(SessionKind::Wayland).contains("portal"));
+        for (portal, says) in [
+            (Some(false), "this session has no portal"),
+            (Some(true), "the person chooses"),
+            (None, "the person chooses"),
+        ] {
+            let reason = no_look_reason(SessionKind::Wayland, portal);
+            assert!(reason.contains(says) && reason.contains("not built"));
+        }
+        assert!(no_look_reason(SessionKind::Unknown, Some(false)).contains("X11"));
+        assert!(no_front_reason(SessionKind::Wayland).contains("its own window"));
+        assert!(no_front_reason(SessionKind::Unknown).contains("X11"));
+        assert!(no_menu_reason(SessionKind::Wayland).contains("on Wayland"));
+        assert!(no_menu_reason(SessionKind::Unknown).contains("X11"));
         assert!(no_input_reason(SessionKind::Unknown).contains("X11"));
         assert!(no_clipboard_reason(SessionKind::Wayland).contains("not built"));
         assert!(no_clipboard_reason(SessionKind::Unknown).contains("X11"));

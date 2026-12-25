@@ -74,6 +74,10 @@ pub struct Program {
     pub cells_told: usize,
     /// Each request that changes something.
     pub asked: Vec<String>,
+    /// It says that its window is the active one.
+    pub in_front: bool,
+    /// The names on the bus and those it can start. With none, nobody tells.
+    pub services: Vec<&'static str>,
     /// It is busy for so long before it answers a request, the last one first.
     pub busy: Vec<Duration>,
 }
@@ -114,6 +118,9 @@ impl Program {
         let there = STATE_ENABLED | STATE_SENSITIVE | STATE_SHOWING | STATE_VISIBLE;
         if path == "/list" && self.kind == Kind::Table {
             return there | STATE_MANAGES_DESCENDANTS;
+        }
+        if path == "/window" && self.in_front {
+            return there | STATE_ACTIVE;
         }
         if path == "/list" && self.kind == Kind::View {
             return there | STATE_FOCUSABLE;
@@ -238,6 +245,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             let row = p.row_at(y).map(path);
             say!(object(row.as_deref().unwrap_or(NULL_PATH)))
         }
+        "ListNames" | "ListActivatableNames" if !p.services.is_empty() => say!(p.services),
         "GetIndexInParent" => say!(p.shown().position(|i| Some(i) == item)? as i32),
         "GetName" if p.kind == Kind::Table => {
             let names = ["expand or contract", "edit", "activate"];
@@ -337,6 +345,8 @@ impl Pretend {
             cells_told: 0,
             meanwhile: None,
             asked: Vec::new(),
+            in_front: false,
+            services: Vec::new(),
             busy: Vec::new(),
         }));
         let fast = connect(&program, fast);
