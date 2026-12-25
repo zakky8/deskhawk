@@ -158,7 +158,7 @@ CI means automatic runs on GitHub's computers.
 | Voice pilot | Local stand-ins only, never a live provider |
 | Stop key | CI jobs pressed it. No person has in a test |
 | Pause while you use the PC | Automatic tests, one CI job on macOS, and a run by hand on a virtual Linux display. Not confirmed by a person at a real PC |
-| Question boxes | A CI script answered the risky-press box on Windows. No person has seen the new boxes |
+| Question boxes | CI scripts answered the boxes for the limit and for `resume` on Windows, macOS and Linux (X11), and the risky-press box on Windows (2026-12-24). No person has seen the new boxes |
 | Downloads | Checksums and build provenance (a signed record of where and how a file was built). No code signature |
 
 [Dates, runs and gaps](docs/status.md).

@@ -1,16 +1,16 @@
 ---
 title: Control Windows desktop apps from Claude Code
 description: How to let Claude Code control Windows desktop apps with a command-line tool that reads controls as text. Setup, an example, and what is untested.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # How to let Claude Code control Windows desktop apps
 
-Last updated: 2026-12-24.
+Last updated: 2026-12-25.
 
 Install DeskHawk, run `deskhawk skill --install claude`, start a new session and ask Claude to use deskhawk for something in a desktop app. Claude then runs `deskhawk` commands that read the app's controls as text and act on them, with no screenshot needed at each step.
 
-**What is tested:** Claude in the Claude desktop app (Code tab), on Windows 11, as the maintainer reports; no log is published. **What is not:** Claude Code in a terminal. If you try it there, please [tell us what happened](https://github.com/zakky8/deskhawk/issues).
+**What is tested:** Claude in the Claude desktop app (Code tab), on Windows 11, as the maintainer reports; no log is published. **What is not:** Claude Code in a terminal with a model. Without one, version 2.1.358 connected to `deskhawk mcp` on Linux on 2026-12-24 ([details](agents/claude-code.md#what-was-checked)). If you try it in a terminal, please [tell us what happened](https://github.com/zakky8/deskhawk/issues).
 
 ## Does Claude Code have its own computer use on Windows?
 

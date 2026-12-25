@@ -13,6 +13,8 @@ reported using this backend on their own Mac. On GitHub-hosted macOS runners:
   - On 2026-12-20, with the same: a click with the real pointer, the pause
     while another program posted key presses, the stop key and the resume box,
     and `look` at the one allowed window with a window of TextEdit over it.
+  - On 2026-12-24 the same with the code of 0.2.1, whose question box asks for
+    a Yes twice: a script answered No, and then Yes both times.
 
 Not run on a Mac:
 
