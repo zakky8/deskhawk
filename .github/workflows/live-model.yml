@@ -110,7 +110,7 @@ jobs:
     needs: build
     if: github.run_attempt == 1
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -135,6 +135,19 @@ jobs:
         run: |
           python -I -B .github\scripts\live_run.py tries --brain stand-in --program program\deskhawk.exe --out out --commit "$env:COMMIT"
           exit $LASTEXITCODE
+      # Only here: after a model no shell may start.
+      - name: Every film shows something
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          python -I -B .github\scripts\live_run.py films --out out --to pictures
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ always() }}
+        with:
+          name: live-rehearsal-pictures
+          path: pictures/*.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ always() }}
         with:
