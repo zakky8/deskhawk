@@ -43,6 +43,8 @@ use deskhawk_core::{
     StepNotice, StepResult, StepWatcher, Target, WaitResult, WaitUntil, WatcherSlot, WindowInfo,
     WindowSel, MAX_STEPS, MAX_WAIT_MS,
 };
+use deskhawk_scene::open::Platform;
+use deskhawk_scene::system_keys::{system_takes, system_takes_click_with};
 use serde_json::{json, Map, Value};
 
 use crate::audit::{Audit, Utc};
@@ -1533,7 +1535,7 @@ impl Limited {
                 Err(allowed.error())
             }
         };
-        match step {
+        let checked = match step {
             Step::Click {
                 target: Target::Ref(r),
                 ..
@@ -1612,7 +1614,37 @@ impl Limited {
             Step::Wait { .. } | Step::WaitFor { .. } => Ok(step.clone()),
             Step::Paste { into: Some(r), .. } => self.window_of(allowed, r).map(|_| step.clone()),
             Step::Paste { into: None, .. } => inside(focus_allowed(allowed, &self.list()?)),
+        }?;
+        self.chord_reaches_the_app(allowed, step)?;
+        Ok(checked)
+    }
+
+    /// Under a limit the keys of a step must be for the app in front. The
+    /// window there says nothing about a chord that the system answers.
+    fn chord_reaches_the_app(&self, allowed: &Allowed, step: &Step) -> Result<()> {
+        if !allowed.is_limited() {
+            return Ok(());
         }
+        let system = || match self.inner.status().platform.as_str() {
+            "windows" => Some(Platform::Windows),
+            "macos" => Some(Platform::MacOs),
+            "linux" => Some(Platform::Linux),
+            _ => None,
+        };
+        let taken = match step {
+            Step::Key { chord } | Step::Hold { chord, .. } => system_takes(chord, system())?,
+            Step::Click { with, .. } if !with.is_empty() => {
+                system_takes_click_with(with, system())?
+            }
+            _ => false,
+        };
+        if taken {
+            return Err(Error::new(
+                ErrorCode::OutOfScope,
+                format!("{SYSTEM_CHORD}; {}", allowed.refusal()),
+            ));
+        }
+        Ok(())
     }
 
     fn stopped(&self) -> bool {
@@ -1779,6 +1811,16 @@ impl Limited {
                     Err(e) => not_started(step, e),
                 }
             };
+            if matches!(step, Step::Key { .. } | Step::Hold { .. })
+                && result.error.is_none()
+                && result.effect != Effect::Skipped
+                && matches!(self.keyboard(), Err(e) if e.code == ErrorCode::OutOfScope)
+            {
+                result.detail = match result.detail.as_str() {
+                    "" => KEYBOARD_LEFT.into(),
+                    said => format!("{said}; {KEYBOARD_LEFT}"),
+                };
+            }
             result.index = index;
             if result.effect != Effect::Skipped {
                 result.ms = begun.elapsed().as_secs_f64() * 1000.0;
@@ -1918,7 +1960,12 @@ impl Limited {
     /// limit set the questions cost next to nothing, and one set meanwhile is
     /// seen.
     fn run_within(&self, step: &Step, bounds: &dyn Bounds) -> StepResult {
-        match self.inner.act_within(step, bounds) {
+        let bounds = ChordToo {
+            limited: self,
+            step,
+            bounds,
+        };
+        match self.inner.act_within(step, &bounds) {
             Ok(result) => {
                 self.note_changes(&result.changes);
                 result
@@ -2768,6 +2815,56 @@ impl Bounds for Pass<'_> {
     }
 }
 
+/// The bounds of a step, and at each question that comes before its keys or
+/// while they are down also whether its chord is one for the app in front: a
+/// limit can have been set since the step was checked.
+struct ChordToo<'a> {
+    limited: &'a Limited,
+    step: &'a Step,
+    bounds: &'a dyn Bounds,
+}
+
+impl ChordToo<'_> {
+    fn chord(&self) -> Result<()> {
+        self.limited
+            .chord_reaches_the_app(&self.limited.allowed(), self.step)
+    }
+}
+
+impl Bounds for ChordToo<'_> {
+    fn points(&self, points: &[(i32, i32)]) -> Result<()> {
+        self.bounds.points(points)?;
+        self.chord()
+    }
+
+    fn keyboard(&self) -> Result<()> {
+        self.bounds.keyboard()?;
+        self.chord()
+    }
+
+    fn keys_held(&self) -> Result<()> {
+        self.bounds.keys_held()?;
+        self.chord()
+    }
+
+    fn step(&self, step: &Step) -> Result<()> {
+        self.bounds.step(step)?;
+        self.chord()
+    }
+
+    fn program(&self, app: &str) -> Result<()> {
+        self.bounds.program(app)
+    }
+
+    fn window(&self, id: u64) -> Result<()> {
+        self.bounds.window(id)
+    }
+
+    fn item(&self, window: u64, item: &Element) -> Result<()> {
+        self.bounds.item(window, item)
+    }
+}
+
 /// Does `outer` hold all of `inner`?
 fn holds(outer: &deskhawk_core::Rect, inner: &deskhawk_core::Rect) -> bool {
     let end = |at: i32, len: i32| at as i64 + len as i64;
@@ -3023,6 +3120,13 @@ impl Desktop for Limited {
         self.inner.keeps_clipboard()
     }
 }
+
+/// Why a chord is refused under a limit though the allowed app is in front.
+const SYSTEM_CHORD: &str = "the system answers this chord, not the app in front";
+
+/// Said after a step that pressed keys under a limit, when the keyboard is not
+/// in a window inside it any more.
+const KEYBOARD_LEFT: &str = "the keyboard is not in a window inside the app limit now; steps that send keys to the window in front are refused until it is";
 
 /// The result of a step that was refused before the engine saw it.
 fn not_run(index: usize, step: &Step, code: ErrorCode, detail: String) -> StepResult {

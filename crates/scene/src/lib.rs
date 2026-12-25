@@ -6,6 +6,7 @@
 //! - `timeline` is the numbered ring buffer of changes.
 //! - `rank` orders the hits of `find`.
 //! - `keys` parses chords into virtual-key codes.
+//! - `system_keys` knows the chords that the system answers itself.
 //! - `held` keeps a button or keys down for a drag, a hold and a click with
 //!   modifiers, and always lets go.
 //! - `open` decides what the `open` step may open on each system.
@@ -21,4 +22,5 @@ pub mod paste;
 pub mod rank;
 pub mod scene;
 pub mod set;
+pub mod system_keys;
 pub mod timeline;

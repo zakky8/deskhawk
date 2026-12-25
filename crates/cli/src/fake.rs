@@ -1582,6 +1582,12 @@ impl FakeDesktop {
         std::mem::take(&mut *self.done.lock().unwrap())
     }
 
+    /// Take the name of a real system, as `status` tells it.
+    #[cfg(test)]
+    pub(crate) fn runs_on(&self, platform: &'static str) {
+        self.lock().platform = platform;
+    }
+
     /// Change a control, or an item of the menu bar.
     #[cfg(test)]
     pub(crate) fn alter(&self, r: &str, change: impl FnOnce(&mut Element)) {

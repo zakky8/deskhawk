@@ -127,6 +127,23 @@ pub fn parse_modifiers(text: &str) -> Result<Vec<Key>> {
     Ok(modifiers)
 }
 
+/// Write the Mac names of modifiers the way the shared parser knows them:
+/// `option` and `opt` are `alt`, `command` is `cmd`.
+pub fn with_mac_names(chord: &str) -> String {
+    if chord.trim() == "+" {
+        return chord.to_string();
+    }
+    chord
+        .split('+')
+        .map(|name| match name.trim().to_ascii_lowercase().as_str() {
+            "option" | "opt" => "alt",
+            "command" => "cmd",
+            _ => name,
+        })
+        .collect::<Vec<&str>>()
+        .join("+")
+}
+
 fn modifier_vk(name: &str) -> Option<u16> {
     Some(match name {
         "ctrl" | "control" => VK_CONTROL,
