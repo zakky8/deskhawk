@@ -18,7 +18,6 @@
 //! this cannot catch everything. `docs/safety.md` says what it misses.
 
 use std::cell::RefCell;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -35,6 +34,7 @@ use crate::limit::{reply, LimitStore};
 use crate::presence::quoted_to;
 use crate::private;
 use crate::question::{not_stopped, person_is_free, Answer, NotAsked};
+use crate::record;
 use crate::server::{Caller, Gone};
 
 /// The file in the state folder that says that the person is asked.
@@ -73,20 +73,14 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Is it on in this folder? What cannot be looked at counts as on.
 fn recorded(dir: &Path) -> bool {
-    match fs::symlink_metadata(dir.join(CONFIRM_FILE)) {
-        Ok(_) => true,
-        Err(e) => e.kind() != io::ErrorKind::NotFound,
-    }
+    record::is_there(&dir.join(CONFIRM_FILE))
 }
 
 /// Record in one folder that it is on, or take the record away.
 pub(crate) fn record(dir: &Path, on: bool, now: SystemTime) -> io::Result<()> {
     let path = dir.join(CONFIRM_FILE);
     if !on {
-        return match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        return record::remove(&path).map(|_| ());
     }
     private::make_dir(dir)?;
     let line = json!({ "t": Utc::from(now).iso(), "confirm": "on" });

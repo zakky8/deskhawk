@@ -1063,7 +1063,6 @@ pub(crate) mod tests {
 
     /// Neither a link to a file nor one to nothing is followed, and the call
     /// goes on.
-    #[cfg(unix)]
     #[test]
     fn a_link_at_the_logs_place_is_refused() {
         let base = scratch("audit-link");
@@ -1078,7 +1077,9 @@ pub(crate) mod tests {
             if let Some(text) = text {
                 fs::write(&target, text).unwrap();
             }
-            std::os::unix::fs::symlink(&target, &link).unwrap();
+            if !crate::record::tests::link_file(&link, &target) {
+                break;
+            }
             let mut audit = Audit::at(&dir);
             let done = [result(0, "invoke e1", Effect::Confirmed, None)];
             audit.record_at(when, "cli", &[invoke("e1")], &done);

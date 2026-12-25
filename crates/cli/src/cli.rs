@@ -201,16 +201,21 @@ fn decode_text(bytes: &[u8]) -> Option<String> {
 /// The steps of `act --json FILE`: a JSON array of step objects, checked
 /// here the way the tool checks them.
 fn steps_from_json(source: &str) -> Result<Vec<Value>, Fail> {
-    let bytes = if source == "-" {
+    // One byte more than is taken tells a longer one. A named pipe is fine as
+    // the file: some shells hand over the output of a program that way.
+    let read = |from: &mut dyn Read| {
         let mut bytes = Vec::new();
-        std::io::stdin()
-            .lock()
-            .take(MAX_STEPS_FILE as u64 + 1)
+        from.take(MAX_STEPS_FILE as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|e| usage(format!("--json -: cannot read standard input: {e}")))?;
-        bytes
+            .map(|_| bytes)
+    };
+    let bytes = if source == "-" {
+        read(&mut std::io::stdin().lock())
+            .map_err(|e| usage(format!("--json -: cannot read standard input: {e}")))?
     } else {
-        std::fs::read(source).map_err(|e| usage(format!("--json: cannot read the file: {e}")))?
+        std::fs::File::open(source)
+            .and_then(|mut file| read(&mut file))
+            .map_err(|e| usage(format!("--json: cannot read the file: {e}")))?
     };
     if bytes.len() > MAX_STEPS_FILE {
         return Err(usage("--json: the steps are larger than 1 MiB"));
@@ -1052,6 +1057,46 @@ mod tests {
         write_picture(&path, b"2", true).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"2");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_steps_is_taken_up_to_the_bound() {
+        let file = std::env::temp_dir().join(format!("deskhawk-steps-{}", std::process::id()));
+        let steps = |len: usize| {
+            let text = r#"[{"invoke":"e3"}]"#;
+            std::fs::write(&file, format!("{text}{}", " ".repeat(len - text.len()))).unwrap();
+            steps_from_json(file.to_str().unwrap())
+        };
+        assert_eq!(steps(MAX_STEPS_FILE).unwrap().len(), 1);
+        let why = crate::fail_text(&steps(MAX_STEPS_FILE + 1).unwrap_err());
+        assert!(why.contains("larger than 1 MiB"), "{why}");
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// No more is read than tells that it is too long. Here the rest never
+    /// comes. A named pipe is what a shell hands over for `<(program)`.
+    #[cfg(unix)]
+    #[test]
+    fn steps_without_an_end_are_refused_and_not_read_on() {
+        use std::io::Write as _;
+        let pipe = std::env::temp_dir().join(format!("deskhawk-endless-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pipe);
+        crate::record::tests::named_pipe(&pipe);
+        let (close, until) = std::sync::mpsc::channel::<()>();
+        let to = pipe.clone();
+        let writer = std::thread::spawn(move || {
+            let mut to = std::fs::OpenOptions::new().write(true).open(to).unwrap();
+            let _ = to.write_all(&vec![b' '; MAX_STEPS_FILE + 1]);
+            // Held open until the test has its answer.
+            let _ = until.recv();
+        });
+        let from = pipe.to_str().unwrap().to_string();
+        let read = move || crate::fail_text(&steps_from_json(&from).unwrap_err());
+        let why = crate::record::tests::soon("steps", read);
+        assert!(why.contains("larger than 1 MiB"), "{why}");
+        drop(close);
+        writer.join().unwrap();
+        std::fs::remove_file(&pipe).unwrap();
     }
 
     #[test]

@@ -37,6 +37,9 @@ jobs:
       # and send real input run on a contributor's own machine.
       - name: Engine host over its pipe, fake desktop
         run: cargo test --locked -p deskhawk --test pipe --test remote --test stdio --test bench --test resources -- --test-threads=1
+      # Before the next step, which builds DeskHawk again without its MCP server.
+      - name: Script of the live model run, with no model
+        run: python -I -B .github/scripts/live_run_tests.py
       - name: The program without its MCP server
         run: |
           cargo build --locked -p deskhawk --no-default-features --features engine
@@ -84,5 +87,7 @@ jobs:
         run: cargo test --locked -p deskhawk-core -p deskhawk-scene -p deskhawk-linux
       - name: Engine host over its socket, fake desktop
         run: cargo test --locked -p deskhawk -- --test-threads=1
+      - name: Script of the live model run, with no model
+        run: python3 -I -B .github/scripts/live_run_tests.py
       - name: Pilot in text mode against local stand-ins
         run: cargo test --locked -p deskhawk-pilot --no-default-features

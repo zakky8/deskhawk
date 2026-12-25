@@ -1047,6 +1047,33 @@ mod tests {
         let _ = fs::remove_dir_all(&own);
     }
 
+    /// No stop can be on record there and none can be read, so it is not
+    /// known that there is none. The same on every system.
+    #[test]
+    fn a_file_in_the_place_of_the_state_folder_starts_the_host_stopped() {
+        let place = scratch("place-taken");
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        fs::write(&place, "not a folder").unwrap();
+        let free = scratch("place-free");
+        for (own, default) in [(&place, None), (&free, Some(place.as_path()))] {
+            let (host, desktop) = new_host(Some(own), default);
+            host.obey_records();
+            let status = desktop.status();
+            assert_eq!(status.state, RunState::Stopped);
+            let why = status.reason.unwrap();
+            assert!(why.contains("cannot be used as a folder"), "{why}");
+            assert!(!host.limits.allowed().allows("notepad"));
+            assert!(host.limits.confirm.on());
+        }
+        // Nothing in either place is no stop.
+        let (host, desktop) = new_host(Some(&free), None);
+        host.obey_records();
+        assert_ne!(desktop.status().state, RunState::Stopped);
+        assert!(!host.limits.allowed().is_limited());
+        fs::remove_file(&place).unwrap();
+        let _ = fs::remove_dir_all(&free);
+    }
+
     /// The reply to a stop is made while its call still runs, and also when
     /// the program that asks has written the record already.
     #[test]

@@ -145,7 +145,8 @@ pub fn consent_text(scope: &Scope, model: &str) -> String {
 }
 
 fn read_record(dir: &Path) -> Map<String, Value> {
-    std::fs::read_to_string(dir.join(FILE_NAME))
+    // What cannot be read holds no answer.
+    deskhawk::read_kept(&dir.join(FILE_NAME), "the pilot asks you again")
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(|v| v.get("version").and_then(Value::as_u64) == Some(RECORD_VERSION))
@@ -163,13 +164,9 @@ pub fn has_consent(dir: &Path, scope: &Scope) -> bool {
 }
 
 fn write_record(dir: &Path, allowed: Map<String, Value>) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
     let body = json!({"version": RECORD_VERSION, "allowed": allowed});
     let text = serde_json::to_string_pretty(&body).map_err(io::Error::other)?;
-    // Written beside the file and moved over it, so a crash leaves the old record.
-    let tmp = dir.join(format!("{FILE_NAME}.tmp"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, dir.join(FILE_NAME))
+    deskhawk::write_kept(dir, FILE_NAME, &text)
 }
 
 /// Remember that the person agreed to this combination.
@@ -313,6 +310,51 @@ mod tests {
     use super::*;
     use std::io::Cursor;
     use std::path::PathBuf;
+
+    /// A named pipe in the place of the record, or of the new file that the
+    /// pilot once wrote beside it, holds nobody. It is no consent, and an
+    /// answer takes its place, in a file that only the user can read.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_holds_nobody_and_is_no_consent() {
+        use std::os::unix::fs::{symlink, FileTypeExt as _, PermissionsExt as _};
+        for (n, name) in [FILE_NAME, "pilot-consent.json.tmp"].iter().enumerate() {
+            for linked in [false, true] {
+                let dir = temp_dir(&format!("pipe-{n}-{linked}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let (place, other) = (dir.join(name), dir.join("other"));
+                let pipe = if linked { &other } else { &place };
+                let made = std::process::Command::new("mkfifo").arg(pipe).status();
+                assert!(made.unwrap().success());
+                assert!(pipe.symlink_metadata().unwrap().file_type().is_fifo());
+                if linked {
+                    symlink(&other, &place).unwrap();
+                }
+                let of = dir.clone();
+                let (done, wait) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let scope = Scope {
+                        backend: BackendKind::GeminiLive,
+                        planner: None,
+                        input: Input::Text,
+                    };
+                    let before = has_consent(&of, &scope);
+                    let kept = record_consent(&of, &scope).is_ok();
+                    let _ = done.send((before, kept, has_consent(&of, &scope)));
+                });
+                let got = wait.recv_timeout(std::time::Duration::from_secs(1));
+                assert_eq!(got, Ok((false, true, true)), "{name}, linked: {linked}");
+                let kept = dir.join(FILE_NAME).symlink_metadata().unwrap();
+                assert!(kept.is_file());
+                assert_eq!(
+                    kept.permissions().mode() & 0o777,
+                    0o600,
+                    "for the user alone"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let unique = format!(

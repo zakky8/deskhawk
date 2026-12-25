@@ -2,6 +2,7 @@
 //! about, that nothing is pressed without a Yes, and who can turn it off.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use deskhawk_core::{
