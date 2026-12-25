@@ -36,13 +36,18 @@ impl LinuxSystem {
     /// The name and the version of the toolkit an app is made with, empty
     /// where it tells none. Fails only when the app does not answer in time.
     pub(super) fn toolkit(&self, bus: &str) -> Result<(String, String)> {
+        self.toolkit_within(bus, Speed::Fast)
+    }
+
+    /// The same for a read, which may wait longer for the app.
+    pub(super) fn toolkit_within(&self, bus: &str, speed: Speed) -> Result<(String, String)> {
         if let Some(known) = lock(&self.toolkits).get(bus) {
             return Ok(known.clone());
         }
         let app = Handle::new(bus, bus::ROOT_PATH);
         let told = |property: &'static str| {
             let call = Call::get(&app, bus::APPLICATION, property);
-            match self.a11y.call(Speed::Fast, &call) {
+            match self.a11y.call(speed, &call) {
                 Ok(reply) => Ok(bus::property::<String>(&Some(reply)).unwrap_or_default()),
                 Err(e) if e.code == ErrorCode::Timeout => Err(e),
                 Err(_) => Ok(String::new()),

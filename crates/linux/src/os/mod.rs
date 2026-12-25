@@ -714,6 +714,8 @@ impl System for LinuxSystem {
             .handle(id)
             .ok_or_else(|| Error::stale("the window is gone"))?;
         let known = lock(&self.meta).get(&id).copied().unwrap_or_default();
+        // What is asked about the toolkit below is known after this.
+        self.toolkit_within(&frame.bus, Speed::Slow)?;
         let counts = self.counts(&frame.bus)?;
         let inside = |window| self.inside(counts, known.drawn, window);
         let places = match counts {
@@ -1300,6 +1302,16 @@ mod tests {
         let rows = read.nodes.iter().filter(|n| !n.name.is_empty());
         let offered: Vec<bool> = rows.map(|n| n.can_select).collect();
         assert_eq!(offered, [true; 4]);
+    }
+
+    /// A list of windows waits less long for a program than a read does.
+    #[test]
+    fn a_window_of_a_program_that_is_still_busy_starting_is_read() {
+        let short = Duration::from_millis(400);
+        let p = Pretend::with(Kind::List, &ALL, None, short);
+        lock(&p.program).busy = vec![short + Duration::from_millis(200)];
+        let read = p.sys.read_window(p.window, Duration::from_secs(5)).unwrap();
+        assert!(read.nodes.iter().any(|n| n.name == ALL[0].0));
     }
 
     const ROWS: [&str; 9] = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"];

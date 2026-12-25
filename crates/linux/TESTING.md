@@ -28,7 +28,12 @@ What ran:
 - Only in a container, not on GitHub: earlier on that day, before `key enter`
   waited for a disabled default button, opening a letter by its path failed at
   times on X11, and the form failed once on Wayland, because the program did not
-  answer the first reading in time. Nothing was changed for the second.
+  answer the first reading in time. The second came back once more on that day.
+  zenity 4.0.1 is on the accessibility bus in a Wayland session before it can
+  answer. Up to commit `e4f8d32` one question that it missed then failed the
+  reading, or kept its window out of the list for three seconds. Now a reading
+  waits as long for that question as for its others, and a program that missed
+  one is asked again as soon as it answers.
 
 Sections 1 to 11 are written as a plan and report no run, but for the notes at
 the end of section 6 and what the ten tasks used of them. So this file tells of

@@ -72,6 +72,8 @@ pub struct Program {
     pub cells_told: usize,
     /// Each request that changes something.
     pub asked: Vec<String>,
+    /// It is busy for so long before it answers a request, the last one first.
+    pub busy: Vec<Duration>,
 }
 
 impl Program {
@@ -135,6 +137,11 @@ fn object(path: &str) -> ObjectRef {
 fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
     let head = call.header();
     let at = head.path()?.as_str().to_string();
+    // What the session answers does not wait for the program.
+    let session = at == "/org/a11y/bus" || at == bus::DBUS_PATH;
+    if let Some(time) = (!session).then(|| p.busy.pop()).flatten() {
+        std::thread::sleep(time);
+    }
     let item = item_of(&at);
     let body = call.body();
     let number = || body.deserialize::<i32>().ok();
@@ -177,6 +184,7 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
             })
         }
         "GetRole" => say!(match (at.as_str(), p.kind) {
+            (bus::ROOT_PATH, _) => ROLE_APPLICATION,
             ("/window", _) => ROLE_FRAME,
             ("/list", _) => list_role,
             (_, Kind::List) => ROLE_LIST_ITEM,
@@ -262,6 +270,37 @@ fn answer(conn: &Connection, call: &Message, p: &mut Program) -> Option<()> {
     }
 }
 
+const PATIENT: Duration = Duration::from_secs(5);
+
+/// One connection to the program, on which a call may take this long. The
+/// program answers one request after the other, on whichever it comes.
+fn connect(program: &Arc<Mutex<Program>>, timeout: Duration) -> Connection {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let answers = Arc::clone(program);
+    let (listens, is_listening) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let guid = Guid::generate();
+        let conn = Builder::async_io_unix_stream(theirs).server(guid).unwrap();
+        let conn = conn.p2p().build().unwrap();
+        let calls = MessageIterator::from(&conn);
+        listens.send(()).unwrap();
+        for call in calls.map_while(Result::ok) {
+            if call.message_type() != Type::MethodCall {
+                continue;
+            }
+            if answer(&conn, &call, &mut lock(&answers)).is_none() {
+                let none = "org.freedesktop.DBus.Error.UnknownMethod";
+                let _ = conn.reply_error(&call.header(), none, &"no");
+            }
+        }
+    });
+    let conn = Builder::async_io_unix_stream(ours).p2p();
+    let conn = conn.method_timeout(timeout).build().unwrap();
+    // A call that comes before the program listens would get no answer.
+    is_listening.recv().unwrap();
+    conn
+}
+
 /// The engine's Linux side, connected to a pretend program with one window.
 pub struct Pretend {
     pub sys: LinuxSystem,
@@ -271,6 +310,16 @@ pub struct Pretend {
 
 impl Pretend {
     pub fn new(kind: Kind, items: &[(&'static str, bool)], selected: Option<usize>) -> Pretend {
+        Pretend::with(kind, items, selected, PATIENT)
+    }
+
+    /// The same where a short question may take `fast`.
+    pub fn with(
+        kind: Kind,
+        items: &[(&'static str, bool)],
+        selected: Option<usize>,
+        fast: Duration,
+    ) -> Pretend {
         let program = Arc::new(Mutex::new(Program {
             kind,
             items: items.to_vec(),
@@ -281,36 +330,16 @@ impl Pretend {
             cells_told: 0,
             meanwhile: None,
             asked: Vec::new(),
+            busy: Vec::new(),
         }));
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let answers = Arc::clone(&program);
-        let (listens, is_listening) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let guid = Guid::generate();
-            let conn = Builder::async_io_unix_stream(theirs).server(guid).unwrap();
-            let conn = conn.p2p().build().unwrap();
-            let calls = MessageIterator::from(&conn);
-            listens.send(()).unwrap();
-            for call in calls.map_while(Result::ok) {
-                if call.message_type() != Type::MethodCall {
-                    continue;
-                }
-                if answer(&conn, &call, &mut lock(&answers)).is_none() {
-                    let none = "org.freedesktop.DBus.Error.UnknownMethod";
-                    let _ = conn.reply_error(&call.header(), none, &"no");
-                }
-            }
-        });
-        let conn = Builder::async_io_unix_stream(ours).p2p();
-        let conn = conn.method_timeout(Duration::from_secs(5)).build().unwrap();
-        // A call that comes before the program listens would get no answer.
-        is_listening.recv().unwrap();
+        let fast = connect(&program, fast);
+        let slow = connect(&program, PATIENT);
         let mut ids = WindowIds::default();
         let window = ids.id_for(&Handle::new(BUS, "/window"));
         let sys = LinuxSystem {
             kind: SessionKind::Wayland,
             hub: Hub::new(0, 16),
-            a11y: A11y::over(conn),
+            a11y: A11y::over(fast, slow),
             ids: Arc::new(Mutex::new(ids)),
             x: None,
             watch: None,

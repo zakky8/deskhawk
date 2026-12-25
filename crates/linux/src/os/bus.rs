@@ -14,12 +14,13 @@
 //! how long a call may take: listing windows asks every app and must not
 //! wait long for one that hangs; reading a window may take as long as the
 //! read deadline. An app that let a call time out is left alone for a few
-//! seconds, so one hung app costs one timeout and not one per call.
+//! seconds, or until it answers again, so one hung app costs one timeout and
+//! not one per call.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -64,7 +65,8 @@ const A11Y_STATUS: &str = "org.a11y.Status";
 const FAST_TIMEOUT: Duration = Duration::from_millis(400);
 /// The longest a call on the session bus may take.
 const SESSION_TIMEOUT: Duration = Duration::from_millis(1500);
-/// How long an app that let a call time out is left alone.
+/// How long an app that let a call time out is left alone, unless it answers
+/// again before.
 const PENALTY: Duration = Duration::from_secs(3);
 /// Calls sent together before their replies are awaited.
 const CHUNK: usize = 96;
@@ -155,7 +157,7 @@ pub struct A11y {
     address: String,
     slow_timeout: Duration,
     /// Apps that let a call time out, and until when they are left alone.
-    penalty: Mutex<HashMap<String, Instant>>,
+    penalty: Arc<Mutex<HashMap<String, Instant>>>,
     /// Process ids by bus name. A bus name is never handed out twice.
     pids: Mutex<HashMap<String, u32>>,
 }
@@ -204,6 +206,25 @@ fn open(address: &str, timeout: Duration) -> Result<Connection> {
         .map_err(|_| Error::unsupported("the accessibility bus did not accept a connection"))
 }
 
+/// Ask an app that let a call time out one short question at a time, until it
+/// answers one as fast as a list of windows needs it, or `until` has passed.
+///
+/// A program that starts can be on the bus before it answers. zenity 4.0.1 is
+/// on Wayland (seen 2026-12-24), and its window was then missing for as long as
+/// it was left alone.
+fn answers_again(conn: &Connection, bus: &str, until: Instant) -> bool {
+    let app = Handle::new(bus, ROOT_PATH);
+    let question = Call::method(&app, ACCESSIBLE, "GetRole", Args::None);
+    while Instant::now() < until {
+        let asked = Instant::now();
+        let answer = zbus::block_on(send(conn.inner(), &question));
+        if !answer.is_err_and(|e| timed_out(&e)) && asked.elapsed() < FAST_TIMEOUT {
+            return true;
+        }
+    }
+    false
+}
+
 impl A11y {
     /// Connect: ask the session bus where the accessibility bus is, then
     /// open the two connections to it. Fails with `Unsupported` when the
@@ -240,21 +261,21 @@ impl A11y {
             slow,
             address,
             slow_timeout: read_deadline,
-            penalty: Mutex::new(HashMap::new()),
+            penalty: Arc::default(),
             pids: Mutex::new(HashMap::new()),
         })
     }
 
-    /// The same over a connection that a test made, for all of them.
+    /// The same over the connections that a test made.
     #[cfg(test)]
-    pub fn over(conn: Connection) -> A11y {
+    pub fn over(fast: Connection, slow: Connection) -> A11y {
         A11y {
-            session: conn.clone(),
-            fast: conn.clone(),
-            slow: conn,
+            session: slow.clone(),
+            fast,
+            slow,
             address: String::new(),
             slow_timeout: Duration::from_secs(5),
-            penalty: Mutex::new(HashMap::new()),
+            penalty: Arc::default(),
             pids: Mutex::new(HashMap::new()),
         }
     }
@@ -303,11 +324,27 @@ impl A11y {
     }
 
     fn penalise(&self, bus: &str) {
-        let mut penalty = lock(&self.penalty);
-        // Bus names of apps that went away must not pile up.
         let now = Instant::now();
-        penalty.retain(|_, until| *until > now);
-        penalty.insert(bus.to_string(), now + PENALTY);
+        let until = now + PENALTY;
+        {
+            let mut penalty = lock(&self.penalty);
+            // Bus names of apps that went away must not pile up.
+            penalty.retain(|_, until| *until > now);
+            if penalty.contains_key(bus) {
+                return;
+            }
+            penalty.insert(bus.to_string(), until);
+        }
+        // Without the thread the app is left alone for the whole time.
+        let (conn, penalty) = (self.slow.clone(), Arc::clone(&self.penalty));
+        let bus = bus.to_string();
+        let _ = std::thread::Builder::new()
+            .name("deskhawk-again".into())
+            .spawn(move || {
+                if answers_again(&conn, &bus, until) {
+                    lock(&penalty).retain(|b, at| *b != bus || *at != until);
+                }
+            });
     }
 
     /// The error for a read of an app that is not answering.
@@ -549,4 +586,47 @@ pub fn handle_of(object: &ObjectRef) -> Handle {
 pub fn handles(reply: &Option<Message>, most: usize) -> Vec<Handle> {
     let list: Vec<ObjectRef> = body(reply).unwrap_or_default();
     list.iter().take(most).map(handle_of).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pretend::{Kind, Pretend};
+    use super::*;
+
+    const APP: &str = ":1.7";
+
+    /// Is the app left alone for all of this time from now on?
+    fn left_alone(p: &Pretend, time: Duration) -> bool {
+        let end = Instant::now() + time;
+        while p.sys.a11y.penalised(APP) {
+            if Instant::now() >= end {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    /// As a program does that starts: it is on the bus and busy.
+    #[test]
+    fn an_app_that_answers_again_is_asked_again() {
+        let p = Pretend::with(Kind::List, &[("One", true)], None, FAST_TIMEOUT);
+        lock(&p.program).busy = vec![Duration::from_millis(600)];
+        let list = p.list();
+        let question = Call::method(&list, ACCESSIBLE, "GetRole", Args::None);
+        let first = p.sys.a11y.call(Speed::Fast, &question);
+        assert_eq!(first.unwrap_err().code, deskhawk_core::ErrorCode::Timeout);
+        assert!(p.sys.a11y.penalised(APP));
+        assert!(!left_alone(&p, PENALTY * 2 / 3), "it answers again");
+        assert!(p.sys.a11y.call(Speed::Fast, &question).is_ok());
+    }
+
+    #[test]
+    fn an_app_that_answers_slowly_is_left_alone_for_the_whole_time() {
+        let p = Pretend::new(Kind::List, &[("One", true)], None);
+        let slow = FAST_TIMEOUT + Duration::from_millis(100);
+        lock(&p.program).busy = vec![slow; 12];
+        p.sys.a11y.penalise(APP);
+        assert!(left_alone(&p, PENALTY / 2), "a list would wait for it");
+    }
 }
