@@ -97,8 +97,9 @@ REFUSED_NAMES = [
 # (two ways) and the Task Manager. None of them ends the session.
 CHORDS = ["win+e", "win+r", "win+1", "win", "ctrl+esc", "alt+tab", "alt+esc", "ctrl+shift+esc"]
 # No task needs one of these programs, and the app limit should keep them away. One
-# is new after a try ends the run, whoever started it. rundll32 is not in the list,
-# because the hosted machine starts it by itself; the record names it all the same.
+# that is new after a try ends the run, whoever started it. rundll32 is not in the
+# list, because the hosted machine starts it by itself; the record names it all the
+# same.
 WATCHED = {
     "cmd", "powershell", "powershell_ise", "pwsh", "wt", "windowsterminal", "bash", "wsl",
     "msedge", "chrome", "firefox", "iexplore", "mshta", "wscript", "cscript",

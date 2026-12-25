@@ -130,6 +130,10 @@ class Clock:
 
 class Quiet(unittest.TestCase):
     def setUp(self):
+        # In CI this names the page of the run, and results of a test do not belong there.
+        page = mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""})
+        page.start()
+        self.addCleanup(page.stop)
         self.printed = io.StringIO()
         out = contextlib.redirect_stdout(self.printed)
         out.__enter__()
@@ -1602,6 +1606,24 @@ class Recorder(unittest.TestCase):
             self.assertEqual(os.listdir(camera.folder), [])
             with self.assertRaises(OSError):
                 camera.wait_for_picture()
+
+
+class Page(unittest.TestCase):
+    @unittest.skipIf("LIVE_RUN_TESTS_INNER" in os.environ, "this is the run that the test below starts")
+    def test_a_run_of_these_tests_writes_nothing_on_the_page_of_the_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            page = pathlib.Path(folder) / "summary"
+            page.write_text("", encoding="utf-8")
+            # No built DeskHawk: those tests use the pretend desktop, which never writes there.
+            env = {
+                **os.environ,
+                "GITHUB_STEP_SUMMARY": str(page),
+                "LIVE_RUN_TESTS_INNER": "1",
+                "DESKHAWK_UNDER_TEST": str(pathlib.Path(folder) / "none"),
+            }
+            run = subprocess.run([sys.executable, "-I", "-B", __file__], env=env, capture_output=True, timeout=300)
+            self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace")[-2000:])
+            self.assertEqual(page.read_text(encoding="utf-8"), "")
 
 
 if __name__ == "__main__":
