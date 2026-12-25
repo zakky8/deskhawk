@@ -13,7 +13,10 @@ must be the day of its "Last updated" line where it has one.
 The README, the pages and llms.txt say how many agent programs were set up,
 how many of them started the MCP server and how many listed its tools. Those
 numbers must be the ones that follow from the newest record of such runs, in
-the folder records beside DOCS.
+the folder records beside DOCS. Only the wordings in COUNTS are read, with
+numbers in digits or in words up to twelve: a count worded in another way, such
+as "the other two", can be wrong and pass. The README and agents.md must state
+each of the three counts; another page may leave one out.
 
 Exit code: 0 when all is well, 1 with one line per problem, 2 on wrong use.
 """
