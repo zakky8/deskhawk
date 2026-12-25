@@ -36,6 +36,12 @@ use crate::Key;
 mod paste;
 mod programs;
 
+/// Said when a program that hears nothing during a press tells nothing after
+/// one. With GTK 3.24.41 the first key in the dialog of such a button hung the
+/// program for as long as it was watched, on X11 and on Wayland, and a click
+/// that closed the dialog left it well (2026-12-24).
+const HANGS_AT_A_KEY: &str = "the program tells nothing since then, as one made with GTK 2 or 3 does while a dialog of that control is open; a key pressed in the dialog can hang the program, so it is to be closed with the mouse";
+
 /// An accessibility call gets this long. An invoke that opens a modal
 /// dialog may not return until the dialog closes, so a call that runs out
 /// of time is treated as done and left to the settle step.
@@ -73,6 +79,9 @@ struct Ran {
     blind: bool,
     /// For `set`: judged by the value of its control.
     set: Option<SetCheck>,
+    /// The app does what the step is for while it answers the request, and
+    /// hears nothing else until that is done.
+    held: bool,
 }
 
 /// A step that did not run to the end.
@@ -754,6 +763,11 @@ impl Engine {
                     (result.effect, result.detail) =
                         set.judge(now.as_deref(), relevant, &result.detail, shown);
                 }
+                if ran.held && ran.touched.is_some_and(|w| self.sys.is_silent(w)) {
+                    let mut said = vec![result.detail.as_str(), HANGS_AT_A_KEY];
+                    said.retain(|part| !part.is_empty());
+                    result.detail = said.join("; ");
+                }
                 result.changes = changes;
             }
         }
@@ -1109,6 +1123,8 @@ impl Engine {
             }
             _ => None,
         };
+        let presses = matches!(op, ElementOp::Invoke | ElementOp::Toggle(_));
+        let held = presses && self.sys.pressed_by_key(&target.handle).unwrap_or(false);
         // The app limit was asked before the engine got the step. It can be
         // narrower since: a wait and the reads above take their time.
         bounds.step(step).map_err(|e| Stop::from_error("none", e))?;
@@ -1133,6 +1149,7 @@ impl Engine {
                 await_window: false,
                 blind: blind || still_running,
                 set,
+                held,
             }),
             // An app that did not answer in time is like one that is still
             // running the call: the settle step looks for the effect.
@@ -1147,6 +1164,7 @@ impl Engine {
                 await_window: false,
                 blind: true,
                 set,
+                held,
             }),
             Err(e) => Err(Stop::from_error("pattern", e)),
         }
@@ -1264,6 +1282,7 @@ impl Engine {
             await_window: false,
             blind: blind || touched.is_none(),
             set: None,
+            held: false,
         }
     }
 
@@ -1767,6 +1786,7 @@ impl Engine {
                     await_window: true,
                     blind: false,
                     set: None,
+                    held: false,
                 })
             }
             Step::Wait { .. } | Step::WaitFor { .. } => Err(Stop::refused(

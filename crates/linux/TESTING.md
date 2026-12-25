@@ -584,6 +584,14 @@ Firefox, a Java program, a real Flatpak or Snap program, and two real monitors.
   directions and has no name, child, text, value, selection or action. In a
   program made with GTK 4.14 or later none is marked, because the size is not
   known there.
+- A program made with GTK 3 hears nothing while a dialog is open that an action
+  of its own opened from inside the press (`gtk_dialog_run`), and the first key
+  in that dialog hung it for as long as it was watched. Seen on
+  2026-12-24 with a small program with one such button, on X11 (openbox) and on
+  Wayland (mutter 46.2 with a pretend keyboard). `invoke`
+  can end there; its reply then warns. A click that closed the dialog left the
+  program well, and a `click` on the button in place of `invoke` led to no such
+  state. `menu` presses its item with a key for this reason.
 - Wayland: real input, bringing a window to the front, the guard, the stop
   key and `look` (the portal routes are not built).
 - Wayland: `displays`, `look screen N`, `move`, `resize`, `maximize`,

@@ -1631,6 +1631,36 @@ fn a_list_whose_rows_are_left_out_says_so_in_a_default_see() {
     }
 }
 
+/// A dialog that a button of a GTK 3 program opens can hold up its whole
+/// accessibility side, and a key in that dialog can hang the program.
+#[test]
+fn a_press_after_which_such_a_program_tells_nothing_warns_of_the_keyboard() {
+    for (held, goes_silent) in [(true, true), (true, false), (false, true)] {
+        let fake = Fake::new(
+            full(),
+            Box::new(move |s, _, _| {
+                if goes_silent {
+                    s.desk.silent = Some(s.windows.clone());
+                }
+                Ok(())
+            }),
+        );
+        let save = RawNode {
+            can_invoke: true,
+            ..node(CT_BUTTON, "Save", 1)
+        };
+        fake.add(window(1, "Notes", true), vec![save]);
+        fake.state().desk.by_key = held;
+        let d = fake.desktop();
+        let target = ref_of(&d, "Save");
+        let r = d.act(&[Step::Invoke { target }], true).remove(0);
+        assert_eq!(r.error, None, "{r:?}");
+        let warns = r.detail.contains("can hang the program");
+        assert_eq!(warns, held && goes_silent, "{r:?}");
+        assert!(r.detail.chars().count() <= 300, "it has to fit a reply");
+    }
+}
+
 #[test]
 fn stop_refuses_every_step_and_keeps_its_first_reason() {
     let fake = editor();
