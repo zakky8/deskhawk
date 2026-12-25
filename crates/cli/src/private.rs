@@ -169,7 +169,11 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
 /// When it cannot be taken away, the opening is refused.
 pub(crate) fn clear_the_place(path: &Path) {
     if fs::symlink_metadata(path).is_ok_and(|now| !now.is_file() && !now.is_dir()) {
-        let _ = fs::remove_file(path);
+        let gone = fs::remove_file(path);
+        // Windows takes a link to a folder away as a folder. Only the link goes.
+        if cfg!(windows) && gone.is_err() {
+            let _ = fs::remove_dir(path);
+        }
     }
 }
 
@@ -568,6 +572,27 @@ mod tests {
             assert!(fs::symlink_metadata(path).unwrap().is_file());
         }
         assert!(pace().may_ask("a title").is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Windows takes such a link away as a folder and not as a file.
+    #[test]
+    fn a_link_to_a_folder_in_the_place_of_the_questions_is_replaced() {
+        let base = folder("private-questions-folder");
+        let target = base.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("mine"), "mine").unwrap();
+        for name in [crate::question::FILE, crate::question::OPEN_FILE] {
+            assert!(crate::state::tests::link_folder(&base.join(name), &target));
+        }
+        let pace = || crate::question::Pace::new(Some(base.clone()));
+        assert_eq!(pace().ask("a title", || Ok(false)), Ok(false));
+        assert!(pace().may_ask("a title").is_err(), "the pause holds");
+        for name in [crate::question::FILE, crate::question::OPEN_FILE] {
+            assert!(fs::symlink_metadata(base.join(name)).unwrap().is_file());
+        }
+        let left = fs::read_dir(&target).unwrap().count();
+        assert_eq!(left, 1, "what the links lead to stays");
         let _ = fs::remove_dir_all(&base);
     }
 
