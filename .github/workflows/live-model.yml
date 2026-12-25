@@ -60,11 +60,14 @@ name: Live model run
 # the script does not pass on key chords that belong to Windows; a terminal, a
 # browser or a file manager that is new after a try ends the run, and so does a new
 # window of rundll32 (the menus of Notepad can open a browser, and that is seen only
-# then). Excused, and written down, is only a program without a window whose whole line
-# of parents leads to the task planner of Windows; the repository token can only read;
+# then). Before the guard, the planned task that starts Firefox on the hosted machine is
+# turned off, and no other. Should Firefox still come up, it is excused, and written
+# down, only when no program of its line of parents has a window and the line leads to
+# the task planner of Windows; the repository token can only read;
 # the access token is only in the memory of the script. What does not: a program that is
 # in no list is only written down, one that started and ended within a try is not seen,
-# a planned task of Windows can run a file that the model has overwritten, the account
+# a planned task that something in the run has set up or changed could start Firefox,
+# which would be excused but written down, the account
 # of a hosted machine is an administrator, the "Save As" window of Notepad can show and
 # overwrite files, and another program of this account could read the memory of the
 # script or ask GitHub for an identity token. A file that the model saves in the right

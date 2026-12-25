@@ -9,7 +9,8 @@ usage: live_run.py guard --program PROGRAM --out FOLDER [--fake]
 `guard` sets the app limit and shows, with no model, that a terminal, a browser
 and a file manager are refused under it. It also presses key chords that belong
 to Windows itself, and fails when one of them is not refused for the limit or when
-a window of another program comes up.
+a window of another program comes up. Before that it turns off the planned task of the
+hosted machine that starts a browser by itself.
 `tries` runs only after a guard that passed. Each try gets a new `deskhawk mcp`, whose eleven tools are all that the
 model gets: no shell and no file tool. A checker that does not use DeskHawk
 gives the verdict. A failed try is never repeated. `films` looks at three frames of
@@ -34,6 +35,7 @@ stand-in, a try that fails gives 1 too. 2 on wrong use.
 
 import argparse
 import base64
+import csv
 import ctypes
 import datetime
 import hashlib
@@ -101,14 +103,16 @@ REFUSED_NAMES = [
 # (two ways) and the Task Manager. None of them ends the session.
 CHORDS = ["win+e", "win+r", "win+1", "win", "ctrl+esc", "alt+tab", "alt+esc", "ctrl+shift+esc"]
 # No task needs one of these programs, and the app limit should keep them away. One
-# that is new after a try ends the run. The only exception is one without a window that
-# the task planner of Windows started: see excuse().
+# that is new after a try ends the run. The only exception is in excuse().
 WATCHED = {
     "cmd", "powershell", "powershell_ise", "pwsh", "wt", "windowsterminal", "bash", "wsl",
     "msedge", "chrome", "firefox", "iexplore", "mshta", "wscript", "cscript",
     "regedit", "mmc", "taskmgr", "regsvr32", "msiexec",
     "python", "pythonw", "py", "node", "java", "javaw", "sh", "perl",
 }  # fmt: skip
+# The only watched programs that can be excused: those that a record has shown the hosted
+# machine starting by itself, together with what started them. No shell is here.
+EXCUSABLE = {"firefox"}
 # Shows parts of other programs, such as a page of the settings. The hosted machine also
 # starts it by itself, without a window. So only a window of it ends the run, and the
 # record says for each try whether it had one.
@@ -118,6 +122,11 @@ LOADER = "rundll32"
 # and the one that runs this script. What this script started is barred by its id.
 PLANNER = "schedule"
 BARRED = {"deskhawk", "explorer", "python", "pythonw", "py", *LIMIT}
+# So far up a line of parents is followed. A longer one is not proven.
+STEPS_UP = 32
+# Mozilla's planned task that starts the browser on the hosted machine. The guard turns
+# it off there, and no other. The rest of its name differs from machine to machine.
+BROWSER_TASK = "\\Mozilla\\Firefox Default Browser Agent"
 # After so many seconds no new try begins, so that the last one ends well before
 # the time limit of the step in the workflow.
 BEGIN_SECONDS = 50 * 60
@@ -712,6 +721,7 @@ class Windows:
         self.kernel.OpenProcess.restype = ctypes.c_void_p
         self.kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
         self.kernel.GetProcessTimes.argtypes = [ctypes.c_void_p] * 5
+        self.kernel.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_void_p]
 
     def processes(self):
         """{process id: (name without .exe in lower case, id of the parent)}"""
@@ -807,6 +817,19 @@ class Windows:
             self.kernel.CloseHandle(process)
         return times[0].value if done else 0
 
+    def file_of(self, pid):
+        """The path of the file that a program runs from, or "not known". Never its
+        command line, which can hold secrets."""
+        process = self.kernel.OpenProcess(0x1000, 0, pid)
+        if not process:
+            return "not known"
+        path, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint32(1024)
+        try:
+            done = self.kernel.QueryFullProcessImageNameW(process, 0, path, ctypes.addressof(size))
+        finally:
+            self.kernel.CloseHandle(process)
+        return path.value if done else "not known"
+
     def on_screen(self, handle):
         """Windows keeps some windows ready that are visible by name only: cloaked."""
         cloaked = ctypes.c_uint32()
@@ -874,7 +897,7 @@ class Windows:
         and are left out, unless this script runs there too. `all` has them too, because
         one of them can have started a program of the desktop: see origins()."""
         everything = {
-            pid: {"name": name, "parent": parent, "start": self.start_time(pid), "session": self.session(pid)}
+            pid: {"name": name, "parent": parent, "start": self.start_time(pid), "session": self.session(pid), "file": self.file_of(pid)}
             for pid, (name, parent) in self.processes().items()
         }
         names = {pid: one["name"] for pid, one in everything.items()}
@@ -928,12 +951,14 @@ def parents_of(pid, before, after, proven):
     """The line of parents of a program, its keys (id and start time) and whether it
     leads to the task planner that ran before the first try. A parent counts only while
     it runs and is not younger than its child, because Windows gives out ids again. One
-    that has ended breaks the line, unless an earlier look has proven its line."""
+    that has ended breaks the line, also when its own line was proven once: its id can
+    have belonged to a program in between that nobody saw. Only for the same program, and
+    for a parent that still runs, a line that an earlier look has proven is taken over."""
     old, everything = before.get("all", {}), after.get("all", {})
     child, seen, line, keys = everything[pid], {pid}, [], []
     if (pid, child["start"]) in proven:
-        return proven[pid, child["start"]], [], True
-    while True:
+        return again(proven[pid, child["start"]]), [], True
+    for _ in range(STEPS_UP):
         number = child["parent"]
         for state, there in (("running", everything), ("ended", old)):
             up = there.get(number)
@@ -949,6 +974,7 @@ def parents_of(pid, before, after, proven):
             "name": up["name"],
             "started": moment(up["start"]),
             "session": up["session"],
+            "file": up.get("file", "not known"),
             "state": state,
             "was_there_before": (known.get("name"), known.get("start")) == (up["name"], up["start"]),
         })  # fmt: skip
@@ -956,12 +982,18 @@ def parents_of(pid, before, after, proven):
         if state == "running" and key == before.get("planner"):
             line[-1]["service"] = "the task planner"
             return line, keys, True
-        if key in proven:
-            return line + proven[key], keys, True
+        if state == "running" and key in proven:
+            return line + again(proven[key]), keys, True
         if state == "ended":
             return line, keys, False
         seen.add(number)
         child = up
+    return line, keys, False
+
+
+def again(line):
+    """A line from an earlier look. Its programs can have ended since."""
+    return [{**p, "state": "proven after an earlier try"} for p in line]
 
 
 def excuse(one, reached, own, planner):
@@ -969,8 +1001,13 @@ def excuse(one, reached, own, planner):
     Windows proves all of it. Whatever is not known ends the run."""
     if one["name"] == LOADER:
         return False, "rundll32 has its own rule: only a window of it ends the run"
+    if one["name"] not in EXCUSABLE:
+        return False, "no record has shown that the hosted machine starts it by itself"
     if one["window"]:
         return False, "it has a window"
+    shown = [p["name"] for p in one["line"] if p["window"]]
+    if shown:
+        return False, f"{shown[0]} in its line of parents has a window"
     if not planner:
         return False, "the task planner was not found before the first try"
     if not reached:
@@ -978,13 +1015,13 @@ def excuse(one, reached, own, planner):
     barred = [p["name"] for p in one["line"] if p["name"] in BARRED or p["id"] in own]
     if barred:
         return False, f"{barred[0]} is in its line of parents"
-    return True, "it has no window, and its line of parents leads to the task planner of Windows, which ran before the first try"
+    return True, "no window in its whole line of parents, which leads to the task planner of Windows that ran before the first try"
 
 
 def origins(before, after, own=(), proven=None):
     """Where each new watched program and each new rundll32 comes from: its line of
-    parents, its session, whether it has a window on the screen, with a title or
-    without, and whether it is excused. Also for a program that was there and has a new
+    parents, its session, the path of its file, whether it or a parent has a window on
+    the screen, with a title or without, and whether it is excused. Also for a program that was there and has a new
     window that ends the run. `proven` keeps the lines of excused programs for the next
     look, by id and start time, because a parent can have ended by then."""
     proven = {} if proven is None else proven
@@ -996,12 +1033,14 @@ def origins(before, after, own=(), proven=None):
     told = []
     for pid in sorted(found & set(everything) - set(own)):
         line, keys, reached = parents_of(pid, before, after, proven)
+        line = [{**p, "window": p["id"] in owners.values()} for p in line]
         start = everything[pid]["start"]
         one = {
             "name": everything[pid]["name"],
             "id": pid,
             "started": moment(start),
             "session": everything[pid]["session"],
+            "file": everything[pid].get("file", "not known"),
             "window": pid in owners.values(),
             "line": line,
         }
@@ -1020,9 +1059,9 @@ def origin_line(one, since, verdict=True):
             return f"{p['name']} (id {p['id']}, {p['state']})"
         was = "there" if p["was_there_before"] else "not there"
         service = f"{p['service']}, " if "service" in p else ""
-        return f"{p['name']} ({service}id {p['id']}, session {p['session']}, {p['state']}, started {p['started']}, {was} before {since})"
+        return f"{p['name']} ({service}id {p['id']}, session {p['session']}, {p['state']}, {'with a window, ' if p['window'] else ''}started {p['started']}, {was} before {since}, file {p['file']})"
 
-    text = f"{one['name']} (id {one['id']}, session {one['session']}, {'with a window' if one['window'] else 'without a window'}, started {one['started']})"
+    text = f"{one['name']} (id {one['id']}, session {one['session']}, {'with a window' if one['window'] else 'without a window'}, started {one['started']}, file {one['file']})"
     if verdict:
         text += f", {'EXCUSED' if one['excused'] else 'not excused'}: {one['why']}"
     return text + ". Its line of parents: " + ", then ".join(about(p) for p in one["line"])
@@ -1750,13 +1789,62 @@ def guard_chords(desk, window, system=None, pause=2, chords=None):
     return chords
 
 
+def planned_tasks():
+    """{full name of a planned task: its state}"""
+    said = subprocess.run(
+        ["schtasks.exe", "/query", "/fo", "csv", "/nh"],
+        env=bare_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=120,
+    )  # fmt: skip
+    found = {row[0]: row[2] for row in csv.reader(said.stdout.splitlines()) if len(row) == 3 and row[0].startswith("\\")}
+    if not found:
+        raise OSError("the planned tasks could not be listed")
+    return found
+
+
+def turn_off_browser_task():
+    """Turn off the planned task that starts the browser of the hosted machine by itself,
+    and no other. When it is not there, nothing is done. The list after it shows what is
+    off now and was not before, whoever did it."""
+    before = planned_tasks()
+    ours = sorted(name for name in before if name.startswith(BROWSER_TASK))
+    for name in ours:
+        if before[name] != "Disabled":
+            subprocess.run(
+                ["schtasks.exe", "/change", "/tn", name, "/disable"],
+                env=bare_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+            )  # fmt: skip
+    after = planned_tasks()
+    off = sorted(name for name, state in after.items() if state == "Disabled" and before.get(name) != "Disabled")
+    return {
+        "looked_at": len(before),
+        "of_mozilla": sorted(name for name in before if name.startswith("\\Mozilla\\")),
+        "turned_off": [name for name in off if name in ours],
+        "also_off_now": [name for name in off if name not in ours],
+        "still_on": [name for name in ours if after.get(name, "Disabled") != "Disabled"],
+    }
+
+
+def task_line(tasks):
+    """What the guard did to the planned tasks, in one line of a page."""
+    off, others = tasks["turned_off"], tasks["also_off_now"]
+    return (
+        f"- Planned tasks of Windows turned off before the guard: {cell(', '.join(off)) or 'none'}. "
+        f"Others that are off since: {cell(', '.join(others)) or 'none'} ({tasks['looked_at']} looked at)"
+    )
+
+
 def guard(program, out, fake):
     folder = out / "guard"
     folder.mkdir(parents=True)
     nobody = None if fake else SaysNo(Windows())
     apps = FAKE_LIMIT if fake else LIMIT
-    desk, checks, chords, status = None, [], [], ""
+    desk, checks, chords, status, tasks = None, [], [], "", None
     try:
+        if not fake:
+            tasks = turn_off_browser_task()
+            say("planned tasks:", json.dumps(tasks))
+            fine = not tasks["still_on"] and not tasks["also_off_now"]
+            checks.append({"check": "only the planned task of the browser was turned off", "ok": fine, "seen": json.dumps(tasks)})
         desk = Desk(program, fake, folder)
         before = limit_now(desk)
         checks.append({"check": "no limit was set before", "ok": before == "no limit", "seen": before})
@@ -1807,10 +1895,12 @@ def guard(program, out, fake):
         "chords": chords,
         "status": status,
         "asks_before_a_risky_press": ASKS in status,
+        "planned_tasks": tasks,
     }
     save(out / "guard.json", json.dumps(said, indent=2, ensure_ascii=False))
     page = [f"# The guard {'passed' if good else 'FAILED'}", ""]
     page += [f"- FAILED: {cell(c['check'])}: {cell(c['seen'])}" for c in checks if not c["ok"]]
+    page += [task_line(tasks)] if tasks else []
     page += chord_lines(chords)
     to_summary("\n".join(page) + "\n", fake)
     return 0 if good else 1
@@ -2104,6 +2194,7 @@ def page_of(record):
         f"- Run: {record['run'] or 'not in GitHub Actions'}",
         f"- App limit: {', '.join(record['limit'])}",
         f"- Guard without a model: {sum(c['ok'] for c in guarded['checks'])} of {len(guarded['checks'])} checks passed",
+        *([task_line(guarded["planned_tasks"])] if guarded.get("planned_tasks") else []),
         *chord_lines(guarded.get("chords", [])),
         f"- Question before a risky press: {'on' if guarded.get('asks_before_a_risky_press') else 'off'}",
         f"- Cost at list prices: {cost}",
@@ -2118,8 +2209,9 @@ def page_of(record):
     ]
     for t in record["tries"]:
         used = ", ".join(str(t["tokens"][k]) for k in ("input", "cache_write", "cache_read", "output"))
+        excused = ", ".join(sorted({one["name"] for one in t.get("origins", []) if one["excused"]}))
         row = [
-            t["try"], t["state"], "yes" if t["passed"] else "**no**", checked(t),
+            t["try"], t["state"], ("yes" if t["passed"] else "**no**") + (f", with an excused {excused}" if excused else ""), checked(t),
             f"{t['ended']}; {t['end_run']}" if t["end_run"] else t["ended"],
             t["checker"], t["tool_calls"], t["calls_with_refused_keys"], t["seconds"], used, t["cost_usd"],
         ]  # fmt: skip
