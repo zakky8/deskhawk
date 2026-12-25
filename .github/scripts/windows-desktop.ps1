@@ -19,6 +19,24 @@ public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wparam, Int
 public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int w, int h, bool repaint);
 [DllImport("user32.dll")]
 public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+[DllImport("user32.dll")]
+public static extern bool IsWindowVisible(IntPtr hwnd);
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+public delegate bool EachWindow(IntPtr hwnd, IntPtr more);
+[DllImport("user32.dll")]
+public static extern bool EnumWindows(EachWindow each, IntPtr more);
+// Every visible window at the top level, as "handle process-id".
+public static string[] Shown() {
+    var all = new System.Collections.Generic.List<string>();
+    EnumWindows(delegate(IntPtr hwnd, IntPtr more) {
+        uint pid;
+        GetWindowThreadProcessId(hwnd, out pid);
+        if (IsWindowVisible(hwnd)) { all.Add(hwnd.ToInt64() + " " + pid); }
+        return true;
+    }, IntPtr.Zero);
+    return all.ToArray();
+}
 '@
 
 function Step {
@@ -159,6 +177,23 @@ $b = Refused out_of_scope act click "$px,$py"
 $c = Refused out_of_scope look screen
 $r = Step act focus Notepad then key a
 if ($r.Out -notmatch 'confirmed') { Bad "a step inside the limit did not run" }
+
+# Chords that Windows answers itself, with the allowed Notepad in front: each is
+# refused for that reason, and no window of another program comes up. The list
+# is from Windows, because DeskHawk's own leaves out what is outside the limit.
+foreach ($chord in 'win+r', 'win+e', 'alt+tab') {
+    $before = [Native.Win]::Shown()
+    $k = Refused out_of_scope act key $chord
+    if ($k.Out -notmatch 'the system answers this chord') { Bad "$chord was refused for another reason" }
+    Start-Sleep -Seconds 3
+    foreach ($new in [Native.Win]::Shown() | Where-Object { $before -notcontains $_ }) {
+        $of = Get-Process -Id ([int]($new -split ' ')[1]) -ErrorAction SilentlyContinue
+        if ($of.ProcessName -notin 'deskhawk', 'notepad') { Bad "after $chord a window of '$($of.ProcessName)' came up" }
+    }
+}
+$k = Step act key home
+if ($k.Code -ne 0) { Bad "a plain key did not go to Notepad after the refused chords" }
+
 if (($inside.Out + $a.Out + $b.Out + $c.Out + $r.Out) -match 'Character Map|charmap') { Bad "a reply named the app outside the limit" }
 
 # The question box: DeskHawk cannot answer it, letters and a click that comes
