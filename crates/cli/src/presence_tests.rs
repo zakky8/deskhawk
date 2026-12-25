@@ -156,7 +156,7 @@ fn show() -> (Show, Recording) {
     let show = Show::new(
         Box::new(recording.clone()),
         Box::new(|| None),
-        "Ctrl+Alt+Shift+X stops".into(),
+        Box::new(|| "Ctrl+Alt+Shift+X stops".into()),
         false,
     );
     assert_eq!(recording.take(), ["tray Idle DeskHawk: idle"]);
@@ -1358,7 +1358,7 @@ fn the_line_of_a_step_that_writes_says_when_the_text_is_not_read() {
     ] {
         let recording = Recording::default();
         let limit = || Some("Chrome only".to_string());
-        let hint = "x stops".into();
+        let hint = Box::new(|| "x stops".to_string());
         let mut show = Show::new(Box::new(recording.clone()), Box::new(limit), hint, false);
         let now = Instant::now();
         show.begin(me(), "a".into(), View::of(&told), now);
@@ -1397,7 +1397,7 @@ fn nothing_follows_the_words_that_a_text_is_not_read() {
             for role in ["", "edit"] {
                 let recording = Recording::default();
                 let limit = || Some("Chrome only".to_string());
-                let hint = "x stops".into();
+                let hint = Box::new(|| "x stops".to_string());
                 let mut show = Show::new(Box::new(recording.clone()), Box::new(limit), hint, false);
                 let told = StepNotice {
                     name: name.into(),
@@ -2827,7 +2827,7 @@ fn the_end_of_a_window_step_is_marked_where_the_window_is_now() {
         ..Default::default()
     };
     let screen = Box::new(recording.clone());
-    let mut show = Show::new(screen, Box::new(|| None), String::new(), false);
+    let mut show = Show::new(screen, Box::new(|| None), Box::new(String::new), false);
     let step = notice(arrange(Arrange::Maximize), "", "Notes");
     show.begin(me(), "a".into(), View::of(&step), now);
     recording.take();
@@ -3537,7 +3537,7 @@ fn after_a_stop_nothing_else_is_said_or_marked() {
 #[test]
 fn a_stop_wins_over_every_other_state() {
     let recording = Recording::default();
-    let hint = "x stops".into();
+    let hint = Box::new(|| "x stops".to_string());
     let mut show = Show::new(Box::new(recording.clone()), Box::new(|| None), hint, true);
     assert_eq!(recording.take(), ["tray Stopped DeskHawk: stopped"]);
     show.icon(State::Acting);
@@ -3575,7 +3575,12 @@ fn a_host_that_starts_while_stopped_says_so_once() {
 fn the_stop_line_of_the_start_goes_like_every_other() {
     let recording = Recording::default();
     let boxed = Box::new(recording.clone());
-    let mut show = Show::new(boxed, Box::new(|| None), "x stops".into(), true);
+    let mut show = Show::new(
+        boxed,
+        Box::new(|| None),
+        Box::new(|| "x stops".into()),
+        true,
+    );
     let now = Instant::now();
     show.say_stopped(now);
     assert_eq!(
@@ -4481,7 +4486,7 @@ fn a_place_outside_the_screen_never_reaches_the_drawing() {
     let mut show = Show::new(
         Box::new(recording.clone()),
         Box::new(|| None),
-        String::new(),
+        Box::new(String::new),
         false,
     );
     let now = Instant::now();
@@ -4928,7 +4933,7 @@ fn a_status_does_not_wait_for_a_screen_that_hangs() {
         events,
         health: health.clone(),
     };
-    let report = Report::shown(&settings("on", "fast"), drawing, true);
+    let report = Report::shown(&settings("on", "fast"), drawing, key_works());
     let begun = Instant::now();
     // Nobody reads the queue: what was known last is the answer.
     assert!(report.line().ends_with("; visible to screen capture)"));
@@ -4954,6 +4959,44 @@ fn watched(pace: &str, screen: &Recording) -> (Report, Presence, Arc<AtomicUsize
         }),
     );
     (report, presence.expect("presence"), told)
+}
+
+fn key_works() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(true))
+}
+
+/// The engine takes the stop key later than at its start when another program
+/// lets it go then.
+#[test]
+fn a_stop_key_that_comes_or_goes_changes_what_is_said() {
+    let screen = Recording::default();
+    let (report, presence, _) = watched("fast", &screen);
+    let engine = |keys: &[&str]| deskhawk_core::Status {
+        platform: "windows".into(),
+        capabilities: keys.iter().map(|k| k.to_string()).collect(),
+        ..FakeDesktop::new().status()
+    };
+    let badge = || {
+        let step = StepNotice::new(&open("notepad"), false, false);
+        presence.watcher().begins(&step);
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let calls = screen.take();
+            if let Some(call) = calls.iter().rev().find(|c| c.starts_with("badge ")) {
+                return call.clone();
+            }
+            assert!(Instant::now() < until, "no badge");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    presence.follow(&engine(&["see"]));
+    assert!(badge().ends_with("| Stop: tray icon"));
+    presence.follow(&engine(&["see", "stop_key"]));
+    assert!(badge().ends_with("| Ctrl+Alt+Shift+X stops"));
+    screen.fail();
+    assert_eq!(report.line(), STOPPED_LINE);
+    presence.follow(&engine(&["see"]));
+    assert!(report.line().ends_with(r#"(stop with "deskhawk stop")"#));
 }
 
 fn fields(report: &Report) -> Value {
@@ -4992,7 +5035,7 @@ fn a_status_says_when_the_drawing_has_stopped_and_goes_on_saying_so() {
 
     // Where the stop key does not work, the line does not say that it does.
     let no_key = Report {
-        stop_key: false,
+        stop_key: Arc::default(),
         ..report
     };
     assert!(no_key.line().ends_with(r#"(stop with "deskhawk stop")"#));
@@ -5049,7 +5092,7 @@ fn a_drawing_that_is_busy_for_seconds_has_stopped() {
         // and so does a status.
         let health = Arc::new(begun_ago(ago));
         let drawing = Drawing { events, health };
-        let report = Report::shown(&settings("on", "fast"), drawing, true);
+        let report = Report::shown(&settings("on", "fast"), drawing, key_works());
         assert_eq!(report.line() == STOPPED_LINE, !alive);
     }
     // One that waits for something to do is never busy.

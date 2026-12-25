@@ -239,8 +239,8 @@ pub struct Report {
     detail: String,
     /// While something is shown.
     drawing: Option<Drawing>,
-    /// Does the stop key work?
-    stop_key: bool,
+    /// Does the stop key work now? See [`Presence::follow`].
+    stop_key: Arc<AtomicBool>,
 }
 
 /// The way to ask the drawing how it is. The system can refuse to leave a
@@ -361,11 +361,11 @@ impl Report {
             word: "off",
             detail: why.to_string(),
             drawing: None,
-            stop_key: true,
+            stop_key: Arc::default(),
         }
     }
 
-    fn shown(settings: &Settings, drawing: Drawing, stop_key: bool) -> Self {
+    fn shown(settings: &Settings, drawing: Drawing, stop_key: Arc<AtomicBool>) -> Self {
         let (word, more) = match settings.mode {
             Mode::Record => ("record", "; screen recordings show it too"),
             _ => ("on", ""),
@@ -390,7 +390,7 @@ impl Report {
                 NoScreen::Failed(why) => format::plain(why, 200),
             },
             drawing: None,
-            stop_key: true,
+            stop_key: Arc::default(),
         }
     }
 
@@ -418,7 +418,7 @@ impl Report {
     pub fn line(&self) -> String {
         let health = self.health();
         if health.is_some_and(|health| !health.alive()) {
-            let stop = if self.stop_key {
+            let stop = if self.stop_key.load(Ordering::SeqCst) {
                 "the stop key still works"
             } else {
                 "stop with \"deskhawk stop\""
@@ -1879,7 +1879,8 @@ struct Show {
     screen: Box<dyn Screen>,
     /// The app limit in a few words, asked again for every badge.
     note: Box<dyn Fn() -> Option<String> + Send>,
-    stop_hint: String,
+    /// How the person stops everything, asked again for every badge too.
+    stop_hint: Box<dyn Fn() -> String + Send>,
     /// One step of each caller that acts, in the order they began. The last
     /// one is on the screen.
     running: Vec<Running>,
@@ -1917,7 +1918,7 @@ impl Show {
     fn new(
         screen: Box<dyn Screen>,
         note: Box<dyn Fn() -> Option<String> + Send>,
-        stop_hint: String,
+        stop_hint: Box<dyn Fn() -> String + Send>,
         stopped: bool,
     ) -> Self {
         let mut show = Self {
@@ -1970,7 +1971,7 @@ impl Show {
         } else if state == State::Stopped {
             (state, text, String::new())
         } else {
-            (state, text, self.stop_hint.clone())
+            (state, text, (self.stop_hint)())
         };
         // What says that a text is not shown must not be cut for the limit.
         let note = if text.ends_with(UNREAD) {
@@ -2720,6 +2721,8 @@ impl StepWatcher for Presenter {
 /// Presence while the host runs. Dropping it takes everything off the screen.
 pub struct Presence {
     desktop: Arc<dyn Desktop>,
+    /// Does the stop key work? What is shown and the report read it.
+    stop_key: Arc<AtomicBool>,
     watcher: Arc<Presenter>,
 }
 
@@ -2729,8 +2732,18 @@ impl Presence {
         self.watcher.clone()
     }
 
+    /// Bring what is shown in line with the state of the engine: is it
+    /// stopped, and does the stop key work, which can change while it runs?
+    pub fn follow(&self, status: &deskhawk_core::Status) {
+        let works = !format::stop_key_inactive(status);
+        self.stop_key.store(works, Ordering::SeqCst);
+        if status.state == RunState::Stopped {
+            self.stopped();
+        }
+    }
+
     /// The engine is stopped. Said more than once it is said once.
-    pub fn stopped(&self) {
+    fn stopped(&self) {
         self.watcher
             .health
             .send(&self.watcher.events, Event::Stopped);
@@ -2787,8 +2800,9 @@ pub fn start(
         Err(why) => return failed(why),
     };
     let status = desktop.status();
-    let stop_key = !format::stop_key_inactive(&status);
-    let hint = stop_hint(stop_key);
+    let stop_key = Arc::new(AtomicBool::new(!format::stop_key_inactive(&status)));
+    let works = stop_key.clone();
+    let hint = Box::new(move || stop_hint(works.load(Ordering::SeqCst)));
     let stopped = status.state == RunState::Stopped;
     let (events, queue) = mpsc::sync_channel(QUEUE);
     let health = Arc::new(Health::new(screen.in_capture(), on_death));
@@ -2813,6 +2827,7 @@ pub fn start(
     }
     let presence = Presence {
         desktop: desktop.clone(),
+        stop_key: stop_key.clone(),
         watcher: Arc::new(Presenter {
             events,
             health,

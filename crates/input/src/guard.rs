@@ -72,9 +72,19 @@ fn idle_ms() -> Option<u64> {
 struct Shared {
     stopped: AtomicBool,
     reason: Mutex<Option<String>>,
+    /// The thread has the stop hotkey now.
+    hotkey_registered: AtomicBool,
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            stopped: AtomicBool::new(false),
+            reason: Mutex::new(None),
+            hotkey_registered: AtomicBool::new(false),
+        }
+    }
+
     fn reason(&self) -> MutexGuard<'_, Option<String>> {
         // A panic while the lock was held cannot leave the reason half-written.
         self.reason
@@ -137,7 +147,6 @@ fn hotkey_parts(chord: &str) -> Result<Option<(u32, u32)>> {
 pub struct Guard {
     shared: Arc<Shared>,
     pause_ms: u64,
-    hotkey_registered: bool,
     #[cfg(windows)]
     worker: Mutex<imp::Worker>,
 }
@@ -146,23 +155,20 @@ impl Guard {
     /// Start the guard. An unparsable `stop_hotkey` is `Invalid`. A hotkey
     /// that another program holds is tried again for
     /// [`deskhawk_core::stop_key::WAIT`]. That it stays held is not an error:
-    /// see [`Guard::hotkey_registered`].
+    /// the guard then goes on trying every [`deskhawk_core::stop_key::RETRY`],
+    /// and [`Guard::hotkey_registered`] tells how it is.
     pub fn start(config: GuardConfig) -> Result<Arc<Guard>> {
         let hotkey = hotkey_parts(&config.stop_hotkey)?;
-        let shared = Arc::new(Shared {
-            stopped: AtomicBool::new(false),
-            reason: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new());
         // Start the clock before any hook can read it.
         now_ms();
         #[cfg(windows)]
         {
-            let started = imp::start(hotkey, config.watch_input, shared.clone())?;
+            let worker = imp::start(hotkey, config.watch_input, shared.clone())?;
             Ok(Arc::new(Guard {
                 shared,
                 pause_ms: config.pause_ms,
-                hotkey_registered: started.hotkey_registered,
-                worker: Mutex::new(started.worker),
+                worker: Mutex::new(worker),
             }))
         }
         #[cfg(not(windows))]
@@ -191,11 +197,11 @@ impl Guard {
         self.shared.reason().clone()
     }
 
-    /// True when the stop hotkey is in force. False when the configuration
-    /// has none or when another program holds the same hotkey; the guard then
+    /// True when the stop hotkey is in force now. False when the configuration
+    /// has none or while another program holds the same hotkey; the guard then
     /// still runs and [`Guard::stop`] still works, but the key does nothing.
     pub fn hotkey_registered(&self) -> bool {
-        self.hotkey_registered
+        self.shared.hotkey_registered.load(Ordering::SeqCst)
     }
 
     /// How many mouse and keyboard events the guard's hooks have been shown
@@ -272,10 +278,10 @@ mod imp {
         RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
-        UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_UP,
-        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY,
-        WM_QUIT, WM_USER,
+        CallNextHookEx, GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer,
+        SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+        LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
+        WM_HOTKEY, WM_QUIT, WM_TIMER, WM_USER,
     };
 
     use super::{note_key, now_ms, Shared, EVENTS_SEEN, LAST_USER_INPUT, STOP_KEY_REASON};
@@ -287,11 +293,6 @@ mod imp {
     pub(super) struct Worker {
         thread_id: u32,
         handle: Option<JoinHandle<()>>,
-    }
-
-    pub(super) struct Started {
-        pub worker: Worker,
-        pub hotkey_registered: bool,
     }
 
     impl Worker {
@@ -330,19 +331,16 @@ mod imp {
         hotkey: Option<(u32, u32)>,
         watch_input: bool,
         shared: Arc<Shared>,
-    ) -> Result<Started> {
-        let (tx, rx) = mpsc::channel::<Result<(u32, bool)>>();
+    ) -> Result<Worker> {
+        let (tx, rx) = mpsc::channel::<Result<u32>>();
         let handle = std::thread::Builder::new()
             .name("deskhawk-guard".into())
             .spawn(move || run(hotkey, watch_input, shared, tx))
             .map_err(|e| Error::os(format!("could not start the guard thread: {e}")))?;
         match rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok((thread_id, hotkey_registered))) => Ok(Started {
-                worker: Worker {
-                    thread_id,
-                    handle: Some(handle),
-                },
-                hotkey_registered,
+            Ok(Ok(thread_id)) => Ok(Worker {
+                thread_id,
+                handle: Some(handle),
             }),
             Ok(Err(e)) => {
                 let _ = handle.join();
@@ -352,13 +350,38 @@ mod imp {
         }
     }
 
+    /// One try to take the hotkey for this thread.
+    fn register((modifiers, vk): (u32, u32)) -> Try<()> {
+        // SAFETY: a hotkey for this thread (no window); `run` removes it.
+        match unsafe {
+            RegisterHotKey(
+                None,
+                HOTKEY_ID,
+                HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
+                vk,
+            )
+        } {
+            Ok(()) => Try::Taken(()),
+            // The guard runs without it too; `hotkey_registered` tells the
+            // caller.
+            Err(e) => {
+                debug(|| format!("stop hotkey not registered: {}", e.message()));
+                if e.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
+                    Try::Held
+                } else {
+                    Try::Refused
+                }
+            }
+        }
+    }
+
     /// The guard thread: set up, tell `start` how it went, pump messages
     /// until WM_QUIT, clean up.
     fn run(
         hotkey: Option<(u32, u32)>,
         watch_input: bool,
         shared: Arc<Shared>,
-        ready: mpsc::Sender<Result<(u32, bool)>>,
+        ready: mpsc::Sender<Result<u32>>,
     ) {
         let mut msg = MSG::default();
         // SAFETY: `msg` is a valid MSG. The call makes this thread's message
@@ -367,34 +390,10 @@ mod imp {
         // SAFETY: no arguments.
         let thread_id = unsafe { GetCurrentThreadId() };
 
-        // Before the hooks: all input would wait for this thread's pauses.
-        let registered = hotkey.is_some_and(|(modifiers, vk)| {
-            // An engine host that is just ending can still hold it.
-            stop_key::take(|| {
-                // SAFETY: a hotkey for this thread (no window); removed below.
-                match unsafe {
-                    RegisterHotKey(
-                        None,
-                        HOTKEY_ID,
-                        HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
-                        vk,
-                    )
-                } {
-                    Ok(()) => Try::Taken(()),
-                    // The guard runs without it too; `hotkey_registered` tells
-                    // the caller.
-                    Err(e) => {
-                        debug(|| format!("stop hotkey not registered: {}", e.message()));
-                        if e.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
-                            Try::Held
-                        } else {
-                            Try::Refused
-                        }
-                    }
-                }
-            })
-            .is_some()
-        });
+        // Before the hooks: all input would wait for this thread's pauses. An
+        // engine host that is just ending can still hold the key.
+        let registered = hotkey.is_some_and(|key| stop_key::take(|| register(key)).is_some());
+        shared.hotkey_registered.store(registered, Ordering::SeqCst);
 
         let mut hooks: Vec<HHOOK> = Vec::new();
         let mut failure = None;
@@ -420,17 +419,38 @@ mod imp {
         let failed = failure.is_some();
         let _ = ready.send(match failure {
             Some(e) => Err(e),
-            None => Ok((thread_id, registered)),
+            None => Ok(thread_id),
         });
 
         if !failed {
+            // A key that is still held is tried again from the loop below,
+            // because a hotkey belongs to the thread that registers it. One
+            // try is a single call, so no input waits for it.
+            let mut missing = hotkey.filter(|_| !registered);
+            let mut timer = 0;
+            if missing.is_some() {
+                // SAFETY: a timer of this thread, without window or callback.
+                timer = unsafe { SetTimer(None, 0, stop_key::RETRY.as_millis() as u32, None) };
+            }
             // SAFETY: `msg` is a valid MSG; the loop runs on the thread that
             // owns the hooks and the hotkey. The hooks are called from inside
             // GetMessageW.
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
                 if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
                     shared.stop(STOP_KEY_REASON);
+                } else if msg.message == WM_TIMER && msg.wParam.0 == timer {
+                    let taken = missing.is_some_and(|key| register(key) == Try::Taken(()));
+                    if taken {
+                        missing = None;
+                        shared.hotkey_registered.store(true, Ordering::SeqCst);
+                        // SAFETY: the timer set above, on its own thread.
+                        let _ = unsafe { KillTimer(None, timer) };
+                    }
                 }
+            }
+            if missing.is_some() && timer != 0 {
+                // SAFETY: as above; it still runs.
+                let _ = unsafe { KillTimer(None, timer) };
             }
         }
 
@@ -438,7 +458,7 @@ mod imp {
             // SAFETY: a hook this thread installed.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
-        if registered {
+        if shared.hotkey_registered.swap(false, Ordering::SeqCst) {
             // SAFETY: the hotkey this thread registered.
             let _ = unsafe { UnregisterHotKey(None, HOTKEY_ID) };
         }
@@ -527,10 +547,7 @@ mod tests {
 
     #[test]
     fn the_first_stop_reason_is_kept() {
-        let shared = Shared {
-            stopped: AtomicBool::new(false),
-            reason: Mutex::new(None),
-        };
+        let shared = Shared::new();
         assert!(!shared.stopped.load(Ordering::SeqCst));
         shared.stop("first");
         shared.stop("second");

@@ -21,6 +21,7 @@
 //! person's either.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,8 +32,8 @@ use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
-    ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, ModMask,
-    WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
+    EventMask, GrabMode, ModMask, WindowClass,
 };
 use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
@@ -57,13 +58,19 @@ const MOD4: u16 = 1 << 6;
 pub struct Watch {
     /// The person's input is seen.
     pub guard: bool,
-    /// The stop key is held.
-    pub stop_key: bool,
+    /// The thread has the stop key now.
+    stop_key: Arc<AtomicBool>,
     wake_window: u32,
     done: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl Watch {
+    /// Is the stop key in force now? It can come later than the start: see
+    /// [`stop_key::RETRY`].
+    pub fn stop_key(&self) -> bool {
+        self.stop_key.load(Ordering::SeqCst)
+    }
+
     /// End the thread: `x` sends its window a message, which wakes it.
     pub fn shutdown(&self, x: &X) {
         let Some(done) = lock(&self.done).take() else {
@@ -146,22 +153,22 @@ fn grab_stop_key(conn: &RustConnection, root: u32, hot: &Hotkey) -> Try<StopKey>
     let Some((key, masks)) = find_stop_key(conn, hot) else {
         return Try::Refused;
     };
+    let (mut held, mut refused) = (false, false);
     let mut cookies = Vec::with_capacity(masks.len());
     for mask in &masks {
-        let Ok(cookie) = conn.grab_key(
+        match conn.grab_key(
             false,
             root,
             ModMask::from(*mask),
             key.code,
             GrabMode::ASYNC,
             GrabMode::ASYNC,
-        ) else {
-            return Try::Refused;
-        };
-        cookies.push(cookie);
+        ) {
+            Ok(cookie) => cookies.push(cookie),
+            Err(_) => refused = true,
+        }
     }
     // A grab that another client holds is refused with an Access error.
-    let (mut held, mut refused) = (false, false);
     for cookie in cookies {
         match cookie.check() {
             Ok(()) => {}
@@ -238,7 +245,12 @@ struct State {
     root: u32,
     wake_window: u32,
     list_atoms: [u32; 3],
+    /// The stop key that is asked for, if any,
+    hot: Option<Hotkey>,
+    /// and the same once it is taken.
     stop_key: Option<StopKey>,
+    /// While it is not taken, [`remind`] runs until this is dropped.
+    reminder: Option<mpsc::Sender<()>>,
     /// The XTEST devices, when input is watched.
     xtest: Option<HashSet<u16>>,
 }
@@ -261,11 +273,47 @@ impl State {
     }
 }
 
-fn run(conn: RustConnection, hub: Arc<Hub>, mut state: State, done: mpsc::Sender<()>) {
+/// The first number in the message that asks the thread to try for the stop
+/// key. [`X::wake`], which ends the thread, sends zeros.
+const TRY_KEY: u32 = 1;
+
+/// Ask the thread every [`stop_key::RETRY`] to try for the stop key again,
+/// until the other end of `until` is gone. The thread itself can only wait
+/// for events, so it is sent one.
+fn remind(conn: &RustConnection, window: u32, until: &mpsc::Receiver<()>) {
+    while let Err(mpsc::RecvTimeoutError::Timeout) = until.recv_timeout(stop_key::RETRY) {
+        let event = ClientMessageEvent::new(32, window, AtomEnum::STRING, [TRY_KEY, 0, 0, 0, 0]);
+        let sent = conn.send_event(false, window, EventMask::NO_EVENT, event);
+        if sent.is_err() || conn.flush().is_err() {
+            return;
+        }
+    }
+}
+
+fn run(
+    conn: &RustConnection,
+    hub: Arc<Hub>,
+    mut state: State,
+    key_taken: &AtomicBool,
+    done: mpsc::Sender<()>,
+) {
     // A broken connection ends the watch.
     while let Ok(event) = conn.wait_for_event() {
         match event {
-            Event::ClientMessage(m) if m.window == state.wake_window => break,
+            Event::ClientMessage(m) if m.window == state.wake_window => {
+                if m.data.as_data32()[0] != TRY_KEY {
+                    break;
+                }
+                let (None, Some(hot)) = (state.stop_key, &state.hot) else {
+                    continue;
+                };
+                if let Try::Taken(key) = grab_stop_key(conn, state.root, hot) {
+                    state.stop_key = Some(key);
+                    state.reminder = None;
+                    key_taken.store(true, Ordering::SeqCst);
+                    crate::debug(|| "x11 watch: the stop key was let go and is held now".into());
+                }
+            }
             Event::PropertyNotify(p)
                 if p.window == state.root && state.list_atoms.contains(&p.atom) =>
             {
@@ -291,13 +339,14 @@ fn run(conn: RustConnection, hub: Arc<Hub>, mut state: State, done: mpsc::Sender
             | Event::XinputRawButtonRelease(e)
             | Event::XinputRawMotion(e) => state.input(&hub, e.sourceid, None),
             Event::XinputHierarchy(_) if state.xtest.is_some() => {
-                if let Some(now) = xtest_devices(&conn) {
+                if let Some(now) = xtest_devices(conn) {
                     state.xtest = Some(now);
                 }
             }
             _ => {}
         }
     }
+    key_taken.store(false, Ordering::SeqCst);
     crate::debug(|| {
         format!(
             "x11 watch ended after {} input events",
@@ -343,17 +392,30 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
     .check()
     .map_err(x_error)?;
 
-    // An engine host that is just ending can still hold the key. This comes
-    // before the input is watched, so that no input waits for it.
-    let stop_key = hot.and_then(|hot| stop_key::take(|| grab_stop_key(&conn, root, &hot)));
+    // First of all, so that the input during the tries for the key is seen:
+    // the events wait in the connection until the thread reads them. No input
+    // waits for this program.
     let xtest = if cfg.watch_input {
         watch_input(&conn, root)
     } else {
         None
     };
+    // An engine host that is just ending can still hold the key.
+    let stop_key = hot.and_then(|hot| stop_key::take(|| grab_stop_key(&conn, root, &hot)));
     conn.flush().map_err(x_error)?;
 
+    let conn = Arc::new(conn);
     let (guard, stops) = (xtest.is_some(), stop_key.is_some());
+    let mut reminder = None;
+    if hot.is_some() && !stops {
+        let (tx, until) = mpsc::channel();
+        let conn = Arc::clone(&conn);
+        let spawned = std::thread::Builder::new()
+            .name("deskhawk-x11-stop-key".into())
+            .spawn(move || remind(&conn, wake_window, &until));
+        // Without this thread the engine runs on, and has no stop key.
+        reminder = spawned.is_ok().then_some(tx);
+    }
     let state = State {
         root,
         wake_window,
@@ -362,18 +424,22 @@ pub fn start(hub: Arc<Hub>, cfg: &GuardConfig, hot: Option<Hotkey>) -> Result<Wa
             atoms.client_list_stacking,
             atoms.active_window,
         ],
+        hot,
         stop_key,
+        reminder,
         xtest,
     };
+    let key_taken = Arc::new(AtomicBool::new(stops));
+    let taken = Arc::clone(&key_taken);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("deskhawk-x11-watch".into())
-        .spawn(move || run(conn, hub, state, tx))
+        .spawn(move || run(&conn, hub, state, &taken, tx))
         .map_err(|_| deskhawk_core::Error::os("the X11 watch thread could not be started"))?;
     crate::debug(|| format!("x11 watch: input seen {guard}, stop key held {stops}"));
     Ok(Watch {
         guard,
-        stop_key: stops,
+        stop_key: key_taken,
         wake_window,
         done: Mutex::new(Some(rx)),
     })

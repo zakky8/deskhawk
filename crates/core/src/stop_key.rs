@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 pub const WAIT: Duration = Duration::from_secs(2);
 /// The pause between two tries.
 const PAUSE: Duration = Duration::from_millis(50);
+/// An engine that still has no stop key after that goes on trying for as long
+/// as it runs, with this pause between two tries.
+pub const RETRY: Duration = Duration::from_secs(3);
 
 /// What one try to take the key gave.
 #[derive(Debug, PartialEq, Eq)]
@@ -18,12 +21,12 @@ pub enum Try<T> {
     Taken(T),
     /// Another program holds it now, and may let it go.
     Held,
-    /// It cannot be taken, and trying again does not help.
+    /// It cannot be taken, and trying again at once does not help.
     Refused,
 }
 
 /// Take the key, again and again for [`WAIT`] at most while it is held.
-/// `None` when it was not to be had.
+/// `None` when it was not to be had in that time: see [`RETRY`].
 pub fn take<T>(one_try: impl FnMut() -> Try<T>) -> Option<T> {
     take_within(WAIT, one_try)
 }
