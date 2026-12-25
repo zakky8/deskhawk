@@ -5,7 +5,7 @@ name: Retry
 # alone.
 on:
   workflow_run:
-    workflows: [CI, Release, Install]
+    workflows: [CI, Release, Install, "Windows desktop", "macOS desktop", "Linux desktop"]
     types: [completed]
 
 permissions:
