@@ -974,8 +974,8 @@ mod tests {
 
     /// The pipe says nothing about the process, which can hold the stop key
     /// for longer. The process here is this test program, run once more: it
-    /// lives until its input ends. Nobody asks for its end before the last
-    /// line, so on macOS and Linux it then keeps its number.
+    /// lives until its input ends. Nobody asks for its end before the wait is
+    /// over, so on macOS and Linux it then keeps its number.
     #[test]
     fn a_host_has_gone_only_when_its_process_has_ended() {
         const AGAIN: &str = "DESKHAWK_TEST_ENDING";
@@ -1002,9 +1002,15 @@ mod tests {
         assert!(host.pipe_gone());
         let process = host.process.as_ref().expect("the process runs");
         assert!(!process.ended_within(Duration::from_millis(200)));
-        drop(child.stdin.take());
+        let input = child.stdin.take();
+        let end = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(input);
+        });
         assert!(host.process_gone());
-        assert!(child.wait().unwrap().success());
+        let ended = child.try_wait().unwrap();
+        assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
+        end.join().unwrap();
     }
 
     #[test]
