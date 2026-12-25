@@ -1,14 +1,14 @@
 ---
 title: "Architecture: engine host and backends"
 description: How DeskHawk is built in Rust. One contract crate, a backend per system, an engine host on a local pipe, and the command line, skill and pilot on top.
-last_modified_at: 2026-12-24
+last_modified_at: 2026-12-25
 ---
 
 # DeskHawk architecture
 
 DeskHawk is a Rust workspace. One contract crate defines what a desktop can do; each platform backend implements it; the engine host, the command line and the voice pilot are written against the contract only.
 
-This page describes version 0.2.1. The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack.
+This page describes version 0.2.1. What is newer is marked "after 0.2.1". The [changelog](https://github.com/zakky8/deskhawk/blob/main/CHANGELOG.md) lists what older versions lack.
 
 ## The parts
 
@@ -52,7 +52,7 @@ The order of a `paste`, its waits and the way the old content comes back are wri
 4. It sends one call with the caller's name (`--client`, default `cli`).
 5. The host runs the call on the engine. For `act`, `invoke`, `set`, `toggle`, `select` and `expand` run the control's own accessibility action, and `click`, `hover`, `drag`, `type`, `key` and `hold` are real input. So is `paste`, which presses the paste keys with its text on the clipboard. `scroll` uses the control's own scrolling where it has one, otherwise the wheel. Before real input, and all through a `drag` or a `hold`, the guard checks that the person is not using the mouse or keyboard. Right before the input goes out the engine also checks that the window which gets it is still the one the step was meant for. The steps that place a window or open its menus, and a `scroll` that uses the control's own scrolling, wait for the person and for their turn in the same way. On Wayland such a `scroll` does not wait for the person, whose input cannot be seen there. On an X server without XInput 2.1 it cannot be seen either. There real input does not wait for the person, and neither does such a `scroll`. After the step the engine waits for the screen to settle and collects the changes the step caused.
 6. The host writes one audit line per step, then replies with the changes since this caller's last call and the result of each step.
-7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error or the condition of `wait` was not met in time.
+7. The program prints the reply as text, or as JSON with `--json`, and exits with code 0, or 1 when the operation reported an error. After 0.2.1 (not released yet) it is also 1 when the condition of `wait` was not met in time; in 0.2.1 and older it is 0 then.
 
 The host exits after 600 seconds with no connection and no call (`--idle-exit-s`, `DESKHAWK_IDLE_EXIT_S`; `0` is never). On X11 it stays longer when it hands out what the person had copied before a `paste`. Refs, the timeline and each caller's position live in the host, so they outlive a single command.
 
@@ -71,7 +71,7 @@ After 0.2.1 (not released yet), on macOS and Linux the socket's folder is `deskh
 
 On Linux the session in the socket's name is the one that `XDG_SESSION_ID` names, and a process without that variable has the name `main`. One thing was added after 0.2.1: when no host listens on `main` and exactly one session of the user has a host that answers, a process without the variable uses that host and does not start a second one. With hosts in several sessions it has `main` as before. A process that has the variable is unchanged, so it still does not find a host that listens on `main`.
 
-`deskhawk stop` is the one command that looks further. After its own place it asks these other folders: the user's own folder also when that one is not private, the folder that `XDG_RUNTIME_DIR` or the temporary folder names for the command itself, and `/tmp`. It makes none of them, and checks each as above before it connects. In each it asks for the name it has itself; without `DESKHAWK_PIPE` and `XDG_SESSION_ID` that is `main`, or every session that has a socket there when no host is on `main`. When something at `main` does not take the connection within a second, it asks that one and every session. The stop goes on record before any of this, or right after it when the system has no thread for the writing. Then the command takes about 10 seconds at most: 5 for its own place, and 5 for all the others together. Only an answer that says that the engine is stopped counts.
+After 0.2.1 `deskhawk stop` is the one command that looks further. After its own place it asks these other folders: the user's own folder also when that one is not private, the folder that `XDG_RUNTIME_DIR` or the temporary folder names for the command itself, and `/tmp`. It makes none of them, and checks each as above before it connects. In each it asks for the name it has itself; without `DESKHAWK_PIPE` and `XDG_SESSION_ID` that is `main`, or every session that has a socket there when no host is on `main`. When something at `main` does not take the connection within a second, it asks that one and every session. The stop goes on record before any of this, or right after it when the system has no thread for the writing. Then the command takes about 10 seconds at most: 5 for its own place, and 5 for all the others together. Only an answer that says that the engine is stopped counts.
 
 The new folder and the rule about the session ran on 2026-12-24 on Ubuntu 24.04 with the fake desktop. On 2026-12-24 the same socket code also ran with real apps on GitHub's hosted machines: the workflow "macOS desktop" passed with the system Calculator ([run](https://github.com/zakky8/deskhawk/actions/runs/51609624857)), and the workflow "Linux desktop" passed with a GTK app on X11 and with one on Wayland ([run](https://github.com/zakky8/deskhawk/actions/runs/51609628047)). The socket was in a folder under the system's temporary folder for the user on macOS and under `/run/user/<user id>` on Linux, also on Wayland, where the run's script had set `XDG_RUNTIME_DIR` to a new folder ([script](https://github.com/zakky8/deskhawk/blob/main/.github/scripts/linux-wayland.sh)). Those runs did not call `deskhawk stop` (the stop tried there was the stop key), did not change `TMPDIR` on macOS and did not cover the rule about `XDG_SESSION_ID`. With the fake desktop, two temporary folders led to one host ([record](https://github.com/zakky8/deskhawk/blob/main/records/2026-12-24-agent-programs-linux.md)). That record is of a build at commit `46676e8`, which is not in the history of this code; [what has changed since](agents.md#the-programs) is on the page about agent programs. A stop of a host whose socket is in another folder has automatic tests with that desktop, and no run is on record. `deskhawk status` names the place in its last line, `engine host listens on:`.
 
