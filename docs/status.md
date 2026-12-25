@@ -26,14 +26,19 @@ Built in CI on an Ubuntu runner, where the unit tests and the engine host with t
 
 ## The stop command and the audit log on hosted desktops
 
-The scripts of the three desktop workflows ([Windows](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml), [macOS](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-macos.yml), [Linux](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-linux.yml)) use the real engine on GitHub's hosted machines. They have these cases:
+The scripts of the three desktop workflows ([Windows](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-windows.yml), [macOS](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-macos.yml), [Linux](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/desktop-linux.yml)) use the real engine on GitHub's hosted machines. The cases are for the source after 0.2.1 (not released yet):
 
 - `deskhawk stop` with a running engine host: the exit code, the time, the reason in `deskhawk status`, and a step that must be refused. Then the script answers Yes in the box of `deskhawk resume`, and a step must run again.
 - The same with no engine host running. The host that starts next must come up stopped.
-- `deskhawk stop` against a host that the script has frozen: the command must end in time with exit code 3 and say that the stop is on record. The host runs again after that and must obey the record.
-- A `type` and a `set` step with a text that is nowhere else: the text must not be in the audit log, and its length must be.
+- `deskhawk stop` against a host that the script has frozen: the command must end in time with exit code 3 and say that the stop is on record, and the record must be there while the host is still frozen. The host runs again after that and must obey it.
+- `deskhawk stop` while a `type` step sends a long text into the test app (Windows, macOS and X11): the step must end early and say how much went out, the app must not hold more than that, and the next `type` step must be refused.
+- A `type` and a `set` step with a text that is nowhere else: the text must not be in the audit log, nor the characters it begins with, and its length must be.
 
-A case that differs fails the job. The log of a run has one line for each case that begins with `stop-proof:` and ends with `ok`, says what differed, or says `SKIPPED` and why. In the Wayland job nobody can answer the question box, so `deskhawk resume` is skipped there. Real input is not supported on Wayland, so there the `type` step is refused, and so is the `set` step, which names a button; the case looks at the log lines of the two refused steps. This page names no run of these cases yet.
+A case that differs fails the job. The log of a run has one line for each case that begins with `stop-proof:` and ends with `ok`, says what differed, or says `SKIPPED` and why. In the Wayland job nobody can answer the question box, so `deskhawk resume` is skipped there. Real input is not supported on Wayland, so there the `type` step is refused, and so is the `set` step, which names a button; the case looks at the log lines of the two refused steps.
+
+On 2026-12-25 the cases ran from the branch of this change, before it was merged. Three things were added after those runs: the stop while a step types, the look at the record while the host is still frozen, and the search of the log for the beginning of a text. The rest ended with `ok` on [Windows](https://github.com/zakky8/deskhawk/actions/runs/51701074695), [macOS](https://github.com/zakky8/deskhawk/actions/runs/51701070829) and [Linux](https://github.com/zakky8/deskhawk/actions/runs/51703683674), there on X11 and on Wayland, with `resume` skipped on Wayland. An [earlier Linux run](https://github.com/zakky8/deskhawk/actions/runs/51701066760) failed on X11: the script's search for the question box broke off, so nobody pressed Yes. The script now looks again. That is one full pass for each of Windows, macOS and X11. This page names no run of the three additions yet.
+
+No case types into a password field, and none has a second place that does not answer, so the second half of the 10 seconds has run only in automated tests.
 
 ## Engine host transport
 
