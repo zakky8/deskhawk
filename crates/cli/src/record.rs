@@ -140,7 +140,7 @@ fn open_to_read(path: &Path) -> io::Result<fs::File> {
 /// Is this open file one on a disk? Windows gives a named pipe, which a link
 /// can lead to, the attributes of a file, and to read one can wait for ever.
 #[cfg(windows)]
-fn on_a_disk(file: &fs::File) -> bool {
+pub(crate) fn on_a_disk(file: &fs::File) -> bool {
     use std::os::windows::io::AsRawHandle as _;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};

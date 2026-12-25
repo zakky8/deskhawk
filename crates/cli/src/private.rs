@@ -101,8 +101,9 @@ fn only_the_user(mode: u32) -> fs::Permissions {
 /// Open a file that is written in its place, the log or the list of questions,
 /// with these `options`. On macOS and Linux only the user can read it: a new
 /// file is made that way, and one of an older version loses its wider rights
-/// before anything is written. All that is not a regular file is refused there.
-/// A link at that place is refused on every system.
+/// before anything is written. A link at that place, and all else that is not a
+/// regular file, is refused on every system. The opening itself does not follow
+/// a link, so one that comes in at the last moment is refused too.
 pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::Result<fs::File> {
     let is_a_link = || {
         io::Error::other(format!(
@@ -110,6 +111,7 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
             path.display()
         ))
     };
+    let not_regular = || io::Error::other(format!("{} is not a regular file", path.display()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -117,7 +119,6 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
         options
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let not_regular = || io::Error::other(format!("{} is not a regular file", path.display()));
         let file = options.open(path).map_err(|e| match e.raw_os_error() {
             Some(libc::ELOOP) => is_a_link(),
             // A named pipe that nobody reads, and a socket.
@@ -139,12 +140,27 @@ pub(crate) fn open_in_place(options: &mut fs::OpenOptions, path: &Path) -> io::R
         }
         Ok(file)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        if fs::symlink_metadata(path).is_ok_and(|now| now.file_type().is_symlink()) {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        // This opens a link itself and not what it leads to. What was opened is
+        // judged, and not the place: something else can be there by then.
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
+        let link_there =
+            || fs::symlink_metadata(path).is_ok_and(|now| now.file_type().is_symlink());
+        let file = options.open(path).map_err(|e| match link_there() {
+            true => is_a_link(),
+            false => e,
+        })?;
+        let now = file.metadata()?;
+        if now.file_type().is_symlink() {
             return Err(is_a_link());
         }
-        options.open(path)
+        if !now.is_file() || !crate::record::on_a_disk(&file) {
+            return Err(not_regular());
+        }
+        Ok(file)
     }
 }
 
@@ -207,7 +223,7 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::tests::link_file;
+    use crate::record::tests::{link_file, never_through_a_link};
 
     /// A new folder of this test.
     fn folder(name: &str) -> std::path::PathBuf {
@@ -552,6 +568,21 @@ mod tests {
             assert!(fs::symlink_metadata(path).unwrap().is_file());
         }
         assert!(pace().may_ask("a title").is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// The place is not looked at first and opened then: a link that comes in
+    /// between would be followed.
+    #[test]
+    fn a_link_that_comes_in_between_is_not_followed() {
+        let base = folder("private-swap");
+        let (place, target) = (base.join("place"), base.join("target"));
+        never_through_a_link(&place, &target, "mine", &|| {
+            let mut options = fs::OpenOptions::new();
+            if let Ok(mut file) = open_in_place(options.create(true).append(true), &place) {
+                let _ = file.write_all(b"a line");
+            }
+        });
         let _ = fs::remove_dir_all(&base);
     }
 

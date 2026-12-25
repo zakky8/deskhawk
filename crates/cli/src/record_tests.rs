@@ -42,6 +42,47 @@ pub(crate) fn link_file(link: &Path, target: &Path) -> bool {
     }
 }
 
+/// Call `write` for a second, while a thread puts by turns a file with the
+/// text `text` and a link to `target` in the place `place`. Nothing may come
+/// through the link, also when it comes between a look at the place and the
+/// opening of it.
+pub(crate) fn never_through_a_link(place: &Path, target: &Path, text: &str, write: &dyn Fn()) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    fs::write(target, text).unwrap();
+    let next = place.with_extension("next");
+    if !link_file(&next, target) {
+        return;
+    }
+    let done = AtomicBool::new(false);
+    let links = std::thread::scope(|scope| {
+        let swaps = scope.spawn(|| {
+            let mut links = 0;
+            while !done.load(Ordering::Relaxed) {
+                // Windows can refuse one of these while the place is open.
+                links += u32::from(fs::rename(&next, place).is_ok());
+                let _ = fs::remove_file(&next);
+                if fs::write(&next, text).is_ok() {
+                    let _ = fs::rename(&next, place);
+                }
+                let _ = fs::remove_file(&next);
+                link_file(&next, target);
+            }
+            links
+        });
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(1)
+            && fs::read_to_string(target).is_ok_and(|now| now == text)
+        {
+            write();
+        }
+        done.store(true, Ordering::Relaxed);
+        swaps.join().unwrap()
+    });
+    assert_eq!(fs::read_to_string(target).unwrap(), text, "{links} links");
+    assert!(links > 0, "no link was ever in the place");
+}
+
 /// Say that this test, or the rest of it, did not run. Written to stderr
 /// itself, because what `eprintln` prints is not shown when a test passes.
 fn skipped(why: &str) {
