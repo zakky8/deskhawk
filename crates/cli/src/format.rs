@@ -672,7 +672,13 @@ pub fn status_text(
         state_word(st.state)
     );
     if let Some(reason) = &st.reason {
-        let _ = write!(s, " ({})", plain(reason, 200));
+        // A stop has the caller's own words. What is missing to be ready is the
+        // engine's: one sentence for each permission, all worth reading.
+        let most = match st.state {
+            RunState::Stopped => 200,
+            _ => 600,
+        };
+        let _ = write!(s, " ({})", plain(reason, most));
     }
     let _ = write!(
         s,
@@ -1603,6 +1609,12 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
             status_text(&keyed, Some("C:\\audit"), Some("C:\\state"), false),
             "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act stop_key\naudit log: C:\\audit\nstate folder: C:\\state\nstopped: every action is refused until the person at the PC resumes it\n"
         );
+        // Every missing permission is shown whole; a stop's words are cut.
+        let mut missing = keyed.clone();
+        missing.reason = Some("m".repeat(450));
+        assert!(!status_text(&missing, None, None, false).contains(&"m".repeat(450)));
+        missing.state = RunState::Ready;
+        assert!(status_text(&missing, None, None, false).contains(&"m".repeat(450)));
         // The fake desktop has no stop key to miss.
         let mut fake = st.clone();
         fake.platform = "fake".into();

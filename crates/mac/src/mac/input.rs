@@ -15,8 +15,8 @@ use objc2_core_graphics::{
     CGEventType, CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
 };
 
-use crate::engine::NO_ACCESSIBILITY;
 use crate::keycodes::MacKey;
+use crate::permission::no_accessibility;
 use crate::plan::{self, InputEvent};
 use crate::INPUT_TAG;
 
@@ -155,7 +155,7 @@ fn post(source: Option<&CGEventSource>, ev: &InputEvent) -> bool {
 /// held down is let go before the error is returned.
 pub(crate) fn send(events: &[InputEvent]) -> Result<()> {
     if !CGPreflightPostEventAccess() {
-        return Err(Error::new(ErrorCode::NoAccess, NO_ACCESSIBILITY));
+        return Err(Error::new(ErrorCode::NoAccess, no_accessibility()));
     }
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
     let source = source.as_deref();

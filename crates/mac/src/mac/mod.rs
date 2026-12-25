@@ -37,10 +37,11 @@ use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_graphics::{CGPreflightListenEventAccess, CGPreflightScreenCaptureAccess};
 
 use crate::desk::KeptFree;
-use crate::engine::{lock, NO_ACCESSIBILITY};
+use crate::engine::lock;
 use crate::guard::{Guard, Watch};
 use crate::keycodes::MacKey;
 use crate::open::OpenTarget;
+use crate::permission::no_accessibility;
 use crate::plan::InputEvent;
 use crate::sys::{
     EventSink, Handle, HeldWindows, Keys, PatternOp, Permissions, ReadOut, Shot, Sys,
@@ -119,7 +120,7 @@ impl MacSys {
         if self.permissions().accessibility {
             Ok(())
         } else {
-            Err(Error::new(ErrorCode::NoAccess, NO_ACCESSIBILITY))
+            Err(Error::new(ErrorCode::NoAccess, no_accessibility()))
         }
     }
 }
