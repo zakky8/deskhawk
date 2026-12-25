@@ -1,13 +1,13 @@
 {
-    "version": "0.2.1",
-    "description": "Open-source computer use tool for AI agents on Windows. It reads apps as text, clicks and types, and reports what changed after each step.",
+    "version": "0.2.2",
+    "description": "Open-source computer use for AI agents: your agent reads a Windows app as text, with no screenshot sent by default, then clicks, types and gets back what changed.",
     "homepage": "https://github.com/zakky8/deskhawk",
     "license": "MIT|Apache-2.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/zakky8/deskhawk/releases/download/v0.2.1/deskhawk-0.2.1-windows-x64.zip",
-            "hash": "3033ccd02f33514fdfa2cc376e58b980e54f4a5e9771d925a93ac9fc1f940f1f",
-            "extract_dir": "deskhawk-0.2.1-windows-x64"
+            "url": "https://github.com/zakky8/deskhawk/releases/download/v0.2.2/deskhawk-0.2.2-windows-x64.zip",
+            "hash": "1d1927e659be41a0d7d9265a3330b21923d87ea58fa0f047a7fecab86aeb353d",
+            "extract_dir": "deskhawk-0.2.2-windows-x64"
         }
     },
     "bin": [
