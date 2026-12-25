@@ -8,6 +8,7 @@ one that DESKHAWK_UNDER_TEST names, and is skipped without one. It uses only
 """
 
 import ast
+import base64
 import contextlib
 import importlib.util
 import io
@@ -31,7 +32,16 @@ spec = importlib.util.spec_from_file_location("live_run", HERE / "live_run.py")
 live = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(live)
 
-IDENTITY = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0In0.c2lnbmF0dXJl"
+def made_up_token():
+    """A text with the shape of a signed token, built here so that no line of this file holds one."""
+
+    def part(fields):
+        return base64.urlsafe_b64encode(json.dumps(fields).encode()).decode().rstrip("=")
+
+    return ".".join((part({"alg": "none"}), part({"sub": "test"}), "signature"))
+
+
+IDENTITY = made_up_token()
 ACCESS = "sk-ant-" + "oat01-only-a-test-value"
 SECRETS = {
     "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "request-token-of-the-test",
@@ -544,7 +554,7 @@ class SignIn(Quiet):
                     self.assertNotIn(secret, shown)
             self.assertNotIn(IDENTITY, shown)
             self.assertNotIn(ACCESS, shown)
-        self.assertNotIn("sk-ant-", live.Hide().clean("a key sk-ant-api03-abcdef here"))
+        self.assertNotIn("sk-ant-", live.Hide().clean("a key " + "sk-ant-" + "of-a-test here"))
 
     def test_no_secret_is_in_any_file_of_a_whole_run(self):
         folder = self.folder / "run"
