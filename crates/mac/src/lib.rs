@@ -126,7 +126,8 @@ pub struct MacConfig {
     pub window_poll_ms: u64,
     /// Ask an app whose window is read for its full accessibility tree, when
     /// it has the switch that Electron documents (`AXManualAccessibility`),
-    /// and take that back at the end.
+    /// and take that back at the end. Off by default: it changes something in
+    /// another app and has not run on a Mac yet.
     pub full_tree: bool,
     /// An app that does not say that its switch is on is given this long
     /// before its tree is looked at, in milliseconds. Electron's current code
@@ -147,7 +148,7 @@ impl Default for MacConfig {
             track_events: true,
             timeline_capacity: 4096,
             window_poll_ms: 250,
-            full_tree: true,
+            full_tree: false,
             full_tree_delay_ms: 2200,
             full_tree_wait_ms: 4000,
         }

@@ -5,7 +5,7 @@
 //! (<https://www.electronjs.org/docs/latest/tutorial/accessibility>). This
 //! module keeps the books: which running apps were asked, which of them this
 //! engine switched, and which are still building their tree. An app is asked
-//! once, and only when one of its windows is read. An app that does not have
+//! once, and only when one of its windows is read and the setting is on. An app that does not have
 //! the attribute, or says that it is on already, is left as it is. At the end
 //! the switched ones that still run are switched back.
 //!
@@ -193,7 +193,8 @@ impl Waker {
                 }
             }
             for call in calls {
-                // A panic in one must not keep the program from ending.
+                // A panic in one must not keep the program from ending. That
+                // app may stay switched on until it quits.
                 let _ = call.join();
             }
         });

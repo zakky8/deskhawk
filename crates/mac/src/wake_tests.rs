@@ -154,6 +154,7 @@ fn config() -> MacConfig {
         settle_deadline_ms: 150,
         window_poll_ms: 20,
         read_deadline_ms: 500,
+        full_tree: true,
         full_tree_delay_ms: 100,
         full_tree_wait_ms: 10_000,
         ..MacConfig::default()
@@ -371,6 +372,29 @@ fn a_panic_while_an_app_is_asked_does_not_hold_up_the_end() {
     end(&desk);
     // Nobody is asking any more, so there is nothing to wait for.
     assert!(started.elapsed() < Duration::from_millis(1_500));
+}
+
+#[test]
+fn by_default_no_app_is_asked() {
+    let (sys, desk) = desktop(MacConfig::default(), vec![(NOTES, electron(1))]);
+    assert!(!has_deep(&desk));
+    assert!(sys.lock().switches.asked.is_empty());
+    end(&desk);
+    assert!(turned(&sys).is_empty());
+}
+
+#[test]
+fn a_panic_while_one_is_switched_back_stops_neither_the_end_nor_the_others() {
+    let (sys, desk) = desktop(config(), vec![(NOTES, electron(1)), (8, electron(2))]);
+    add_mail(&sys, 2);
+    names(&desk);
+    desk.see(&WindowSel::Id(2), &SeeOptions::default()).unwrap();
+    // Whichever app is asked first: its call panics. Its switch may stay on.
+    sys.lock().switches.meanwhile = Some(Box::new(|| panic!("while it is switched back")));
+    end(&desk);
+    let mut back = turned(&sys).split_off(2);
+    back.sort_unstable();
+    assert_eq!(back, [(NOTES, false), (8, false)]);
 }
 
 #[test]
