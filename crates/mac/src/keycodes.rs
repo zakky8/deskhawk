@@ -158,28 +158,11 @@ pub fn mac_key(key: Key) -> Result<MacKey> {
     )))
 }
 
-/// Write the Mac names of modifiers the way the shared parser knows them:
-/// `option` and `opt` are `alt`, `command` is `cmd`.
-fn with_shared_names(chord: &str) -> String {
-    if chord.trim() == "+" {
-        return chord.to_string();
-    }
-    chord
-        .split('+')
-        .map(|name| match name.trim().to_ascii_lowercase().as_str() {
-            "option" | "opt" => "alt",
-            "command" => "cmd",
-            _ => name,
-        })
-        .collect::<Vec<&str>>()
-        .join("+")
-}
-
 /// Parse a chord such as "cmd+shift+s", "ctrl+alt+shift+x" or "enter" into
 /// macOS keys, modifiers first. `ctrl` is Control, `alt` (or `option`) is
 /// Option, `win`, `meta` and `cmd` (or `command`) are Command.
 pub fn parse_chord(chord: &str) -> Result<Vec<MacKey>> {
-    keys::parse_chord(&with_shared_names(chord))?
+    keys::parse_chord(&with_mac_names(chord))?
         .into_iter()
         .map(mac_key)
         .collect()
@@ -187,7 +170,7 @@ pub fn parse_chord(chord: &str) -> Result<Vec<MacKey>> {
 
 /// Parse the modifiers of a click, such as "cmd+shift".
 pub fn parse_modifiers(text: &str) -> Result<Vec<MacKey>> {
-    keys::parse_modifiers(&with_shared_names(text))?
+    keys::parse_modifiers(&with_mac_names(text))?
         .into_iter()
         .map(mac_key)
         .collect()

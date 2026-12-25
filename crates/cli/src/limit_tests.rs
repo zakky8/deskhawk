@@ -3420,3 +3420,241 @@ fn only_a_ref_right_before_a_name_in_quotes_is_taken_from_a_menu_text() {
         assert!(named_refs(none).is_empty(), "{none}");
     }
 }
+
+// ------------------------------------------- chords that the system answers
+
+fn key(chord: &str) -> Step {
+    Step::Key {
+        chord: chord.into(),
+    }
+}
+
+fn held(chord: &str) -> Step {
+    Step::Hold {
+        chord: chord.into(),
+        ms: 20,
+    }
+}
+
+/// The allowed app is in front the whole time: that says nothing about a
+/// chord that never gets to it.
+#[test]
+fn under_a_limit_a_chord_that_the_system_answers_is_not_sent() {
+    for (platform, taken, free) in [
+        (
+            "windows",
+            &[
+                "win",
+                "win+e",
+                "R+Win",
+                "Meta+1",
+                "alt+tab",
+                "ctrl+shift+esc",
+            ][..],
+            &["ctrl+s", "alt+f4", "ctrl+tab", "f3"][..],
+        ),
+        (
+            "macos",
+            &[
+                "cmd+space",
+                "Command+Tab",
+                "opt+cmd+esc",
+                "ctrl+up",
+                "cmd+shift+4",
+                "f3",
+            ],
+            &["cmd+s", "cmd+shift+s", "ctrl+a"],
+        ),
+        (
+            "linux",
+            &["win+a", "alt+f2", "ctrl+alt+t", "ctrl+alt+f3", "alt+tab"],
+            &["ctrl+s", "alt+f4", "f3"],
+        ),
+        // An engine that names no system gets the chords of all of them.
+        (
+            "fake",
+            &["win+e", "alt+tab", "cmd+space", "ctrl+up", "alt+f2"],
+            &["ctrl+s", "ctrl+shift+s", "ctrl+tab"],
+        ),
+    ] {
+        let (desktop, lim, dir) = limited(&format!("chords-{platform}"), Some(&["fakeedit"]));
+        desktop.runs_on(platform);
+        for chord in taken {
+            for step in [key(chord), held(chord)] {
+                let r = one(&lim, step);
+                refused_out_of_scope(&r);
+                assert!(r.detail.contains("the system answers"), "{r:?}");
+                assert_eq!(r.route, "none", "{r:?}");
+            }
+        }
+        assert!(desktop.got().is_empty(), "nothing got to the engine");
+        assert!(desktop.take_done().is_empty());
+        for chord in free {
+            for step in [key(chord), held(chord)] {
+                assert_eq!(one(&lim, step).error, None, "{chord} on {platform}");
+            }
+        }
+        assert_eq!(desktop.take_done().len(), 2 * free.len());
+
+        // Without a limit all of them go out.
+        lim.store.save(None).unwrap();
+        for chord in taken {
+            assert_eq!(one(&lim, key(chord)).error, None, "{chord} on {platform}");
+        }
+        assert_eq!(desktop.take_done().len(), taken.len());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn under_a_limit_a_click_does_not_hold_the_windows_key() {
+    let (desktop, lim, dir) = limited("win-click", Some(&["fakeedit"]));
+    lim.see(&WindowSel::Focused, &see_all()).unwrap();
+    for platform in ["windows", "linux", "fake"] {
+        desktop.runs_on(platform);
+        for target in [on("e1"), at(120, 150)] {
+            refused_out_of_scope(&one(&lim, click_with(target.clone(), "shift+win")));
+            assert!(desktop.take_done().is_empty());
+            assert_eq!(one(&lim, click_with(target, "ctrl")).error, None);
+            assert_eq!(desktop.take_done().len(), 1);
+        }
+    }
+    // With Command a click is an ordinary click in the app.
+    desktop.runs_on("macos");
+    assert_eq!(one(&lim, click_with(on("e1"), "cmd")).error, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The pretend desktop takes any words for a chord. A real engine may know a
+/// name that the rule does not, so what the rule cannot read does not go on.
+#[test]
+fn under_a_limit_a_chord_that_cannot_be_read_is_not_sent() {
+    let (desktop, lim, dir) = limited("unread-chord", Some(&["fakeedit"]));
+    for step in [key("super+e"), held("printscreen"), key("win+")] {
+        let r = one(&lim, step);
+        assert_eq!(r.effect, Effect::Refused, "{r:?}");
+        assert_eq!(r.error, Some(ErrorCode::Invalid), "{r:?}");
+    }
+    assert!(desktop.got().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A step can wait for the person and its turn after it was checked.
+#[test]
+fn a_limit_set_while_a_step_waits_binds_its_chord() {
+    let steps = || [key("win+e"), held("win+e"), click_with(at(120, 150), "win")];
+    for (n, step) in steps().into_iter().enumerate() {
+        let (desktop, lim, dir) = limited(&format!("late-chord-{n}"), None);
+        let store = lim.store.clone();
+        desktop.while_it_waits(move |_| {
+            store.save(Some(&set(&["fakeedit"]))).unwrap();
+        });
+        refused_out_of_scope(&one(&lim, step));
+        assert!(desktop.take_done().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    // One that comes while the keys are down lets go of them.
+    let (desktop, lim, dir) = limited("late-hold", None);
+    let store = lim.store.clone();
+    desktop.midway(move |_| {
+        store.save(Some(&set(&["fakeedit"]))).unwrap();
+    });
+    let began = Instant::now();
+    let r = one(
+        &lim,
+        Step::Hold {
+            chord: "alt+tab".into(),
+            ms: 9_000,
+        },
+    );
+    assert_eq!(
+        (r.effect, r.error),
+        (Effect::Failed, Some(ErrorCode::OutOfScope)),
+        "{r:?}"
+    );
+    assert!(began.elapsed() < Duration::from_secs(5));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_engines_own_door_refuses_such_a_chord() {
+    let (desktop, lim, dir) = limited("door-chord", Some(&["fakeedit"]));
+    let audit = Mutex::new(Audit::off());
+    let steps = [key("win+r"), key("ctrl+s")];
+    let params = json!({ "op": "act", "steps": steps, "stop_on_error": true });
+    let v = crate::remote::serve(lim.as_ref(), &audit, &params, &|| false);
+    assert_eq!(v["ok"][0]["error"], "out_of_scope", "{v}");
+    assert_eq!(v["ok"][1]["effect"], "skipped", "{v}");
+    assert!(desktop.got().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Brings the notes window to the front as the first step ends, as a program
+/// does that a key has opened.
+struct AsItEnds(Arc<FakeDesktop>, AtomicBool);
+
+impl StepWatcher for AsItEnds {
+    fn begins(&self, _: &StepNotice) {}
+    fn ends(&self, _: &StepResult) {
+        if !self.1.swap(true, Ordering::SeqCst) {
+            focus_notes(&self.0);
+        }
+    }
+}
+
+#[test]
+fn a_key_step_says_when_the_keyboard_is_outside_the_limit_afterwards() {
+    for (n, step) in [key("enter"), held("space")].into_iter().enumerate() {
+        let (desktop, lim, dir) = limited(&format!("after-key-{n}"), Some(&["fakeedit"]));
+        assert_eq!(one(&lim, step.clone()).detail, "", "it is inside");
+        let watch = |desktop: &Arc<FakeDesktop>| {
+            let watcher = AsItEnds(desktop.clone(), AtomicBool::new(false));
+            desktop.watch_steps(Some(Arc::new(watcher)));
+        };
+        watch(&desktop);
+        let r = one(&lim, step.clone());
+        // It was sent, and is told as before.
+        assert_eq!((r.effect, r.error), (Effect::NoChange, None), "{r:?}");
+        assert_eq!(r.detail, KEYBOARD_LEFT);
+        no_notes(&format!("{r:?}"));
+        desktop.watch_steps(None);
+        refused_out_of_scope(&one(&lim, step.clone()));
+        // Without a limit there is nothing to say.
+        lim.store.save(None).unwrap();
+        desktop.act(
+            &[Step::Focus {
+                window: WindowSel::Id(EDITOR_ID),
+            }],
+            true,
+        );
+        watch(&desktop);
+        assert_eq!(one(&lim, step).detail, "");
+        desktop.watch_steps(None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// The eight that the desktop runs send, by name, through the engine's limit.
+#[test]
+fn the_eight_chords_of_the_desktop_runs_are_refused_on_windows() {
+    let (desktop, lim, dir) = limited("eight-chords", Some(&["fakeedit"]));
+    desktop.runs_on("windows");
+    for chord in [
+        "win+e",
+        "win+r",
+        "win+1",
+        "win",
+        "ctrl+esc",
+        "alt+tab",
+        "alt+esc",
+        "ctrl+shift+esc",
+    ] {
+        assert_eq!(one(&lim, key("home")).error, None, "before {chord}");
+        let r = one(&lim, key(chord));
+        refused_out_of_scope(&r);
+        assert!(r.detail.starts_with(SYSTEM_CHORD), "{r:?}");
+        assert_eq!(one(&lim, key("home")).error, None, "after {chord}");
+        assert_eq!(desktop.take_done(), ["key home", "key home"], "{chord}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
