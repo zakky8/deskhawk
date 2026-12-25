@@ -7,8 +7,21 @@ on:
   push:
     branches: [main]
     paths: ["crates/linux/**", "crates/cli/src/limit.rs", "crates/scene/src/keys.rs", "crates/scene/src/system_keys.rs", "crates/cli/src/pipe_unix.rs", "crates/cli/src/question.rs", "crates/cli/src/question/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh"]
+  # Fewer files than for main: the app limit, its chords and the scripts.
   pull_request:
-    paths: ["crates/linux/**", "crates/cli/src/limit.rs", "crates/scene/src/keys.rs", "crates/scene/src/system_keys.rs", "crates/cli/src/pipe_unix.rs", "crates/cli/src/question.rs", "crates/cli/src/question/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh"]
+    paths:
+      - "crates/cli/src/limit.rs"
+      - "crates/scene/src/keys.rs"
+      - "crates/scene/src/system_keys.rs"
+      - ".github/workflows/desktop-linux.yml"
+      - ".github/scripts/linux-desktop.sh"
+      - ".github/scripts/linux-wayland.sh"
+
+# A further push to a pull request ends the run of the one before. Every other
+# run is a group of its own.
+concurrency:
+  group: desktop-linux-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
