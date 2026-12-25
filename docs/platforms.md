@@ -103,7 +103,7 @@ The ignored tests in `crates/win/tests/desktop.rs` move a window of Notepad and 
 - From macOS 15.4 on the system may ask the person before a program reads the pasteboard. How `paste` and `clipboard` go together with that has not been tried.
 - `apps` lists the app bundles in `/Applications`, `/System/Applications`, their `Utilities` folders and `~/Applications`, and one folder deeper. The app limit knows an app by the name that the app gives itself. That the window list uses the same name for every app is assumed and not checked.
 
-**Permissions**, granted by hand in System Settings > Privacy & Security. The backend never asks for a permission and never opens System Settings. The entry in the list is the program that started it, usually the terminal app (not checked on a Mac).
+**Permissions**, granted by hand in System Settings > Privacy & Security. The backend never asks for a permission and never opens System Settings. Which program macOS lists there has not been checked on a Mac: probably the terminal app, and perhaps `deskhawk` itself. On macOS 27 the entry Accessibility has [another name](install.md#macos-and-linux-from-a-release).
 
 | Permission | Needed for |
 |---|---|
