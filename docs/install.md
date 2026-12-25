@@ -109,9 +109,18 @@ The [latest release](https://github.com/zakky8/deskhawk/releases/latest) has `de
 
 These programs are built in CI. The same source has run against a real calculator app in CI on macOS and on a virtual X11 desktop (see [Status](status.md)), but no person has reported using them on their own desktop. They are not signed or notarised, so macOS can stop a downloaded copy until you allow it ([below](#when-macos-stops-the-program)); building from source avoids that. The Linux programs are built on Ubuntu 22.04, and `deskhawk-pilot` needs the ALSA library (`libasound2`) at run time. See the [platforms page](platforms.md) before you try them.
 
-**The Accessibility permission on macOS.** DeskHawk cannot read a window without it. You turn it on by hand in System Settings > Privacy & Security. Which program macOS lists there for a command that you run in a terminal has not been checked on a Mac: probably the terminal app, and perhaps `deskhawk` itself. If neither is in the list, Apple's page says how to add an app ([Apple](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac), read 2026-12-25). The other permissions are on the [platforms page](platforms.md#macos).
+### Mac permission
 
-**On macOS 27 the entry has another name.** On 27.0 to 27.2 it is shown as Device Control and Data Access ([Microsoft's page for its own Mac program](https://learn.microsoft.com/en-us/purview/endpoint-dlp-macos-27-changes)). In 27.3 Apple split it into two entries, System & App Protection Override and Accessibility, and says that apps it already knows are not affected for now, without naming them ([Apple](https://developer.apple.com/news/?id=oqng0zjk); all read 2026-12-25). Nobody has checked on a Mac which entry DeskHawk needs on 27.3. If Accessibility alone is not enough there, please say so in [issue 29](https://github.com/zakky8/deskhawk/issues/29).
+DeskHawk cannot read a window without the Accessibility permission. You turn it on by hand in System Settings > Privacy & Security. Which program macOS lists there for a command that you run in a terminal has not been checked on a Mac: probably the terminal app, and perhaps `deskhawk` itself. If neither is in the list, Apple's page says how to add an app ([Apple](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac), read 2026-12-25). The other permissions are on the [platforms page](platforms.md#macos).
+
+On macOS 27 the entry has another name. On 27.0 to 27.2 it is shown as Device Control and Data Access ([Microsoft's page for its own Mac program](https://learn.microsoft.com/en-us/purview/endpoint-dlp-macos-27-changes)). In 27.3 Apple split it into two entries, System & App Protection Override and Accessibility, and says that apps it already knows are not affected for now, without naming them ([Apple](https://developer.apple.com/news/?id=oqng0zjk)). Its page about 27.3 says that the access gets the name System & App Protection Override for apps without an entitlement to provide assistive technologies ([Apple](https://support.apple.com/en-us/148830); all read 2026-12-25). DeskHawk has no such entitlement, but nobody has checked on a Mac which entry it needs on 27.3.
+
+On 27.3 and later:
+
+1. Allow it under **Accessibility** first, run `deskhawk serve --shutdown`, open the terminal again and run `deskhawk status`.
+2. If that is not enough, the safe choice is to stop there and say so in [issue 29](https://github.com/zakky8/deskhawk/issues/29).
+3. To go on, use System & App Protection Override only if macOS lets you pick single apps (**Choose Apps**). Do it for the terminal only, pick only the app that you want to try, such as the calculator, and choose **Ask First** ([Apple's steps](https://support.apple.com/en-us/149699)). If you cannot pick only that app, turn off again what you turned on there.
+4. Never click **Bypass System Protections**. Apple says that an app can then fully control your Mac and apps.
 
 ### When macOS stops the program
 

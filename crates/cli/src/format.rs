@@ -197,6 +197,16 @@ pub fn hint(code: ErrorCode) -> Option<&'static str> {
     }
 }
 
+/// The hint for an error with this message. A message about a permission or a
+/// switch that is off says itself what to turn on, and no window belongs to a
+/// more privileged process then.
+fn hint_with(code: ErrorCode, message: &str) -> Option<&'static str> {
+    match code {
+        ErrorCode::NoAccess if message.contains("turn it on") => None,
+        code => hint(code),
+    }
+}
+
 /// Is it one of the steps for a window, or a menu step?
 fn is_for_a_window(r: &StepResult) -> bool {
     let name = r.step.split(' ').next().unwrap_or_default();
@@ -221,7 +231,7 @@ pub fn step_hint(r: &StepResult) -> Option<&'static str> {
         Some(ErrorCode::Paused) if is_for_a_window(r) => {
             Some("hint: the person is using the mouse or keyboard; wait a moment and try again")
         }
-        code => code.and_then(hint),
+        code => code.and_then(|code| hint_with(code, &r.detail)),
     }
 }
 
@@ -616,7 +626,7 @@ pub fn error_line(out: &mut String, code: ErrorCode, message: &str) {
 /// `error not_found: ...` and a hint line when there is one.
 pub fn error_lines(out: &mut String, code: ErrorCode, message: &str) {
     error_line(out, code, message);
-    if let Some(h) = hint(code) {
+    if let Some(h) = hint_with(code, message) {
         out.push_str(h);
         out.push('\n');
     }
@@ -1595,6 +1605,40 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
     }
 
     #[test]
+    fn a_permission_that_is_off_is_not_called_a_more_privileged_process() {
+        let refused = |detail: &str| StepResult {
+            index: 0,
+            step: "invoke e3".into(),
+            effect: Effect::Refused,
+            route: "none".into(),
+            detail: detail.into(),
+            error: Some(ErrorCode::NoAccess),
+            changes: vec![],
+            ms: 1.0,
+            window: None,
+        };
+        for message in [
+            "Accessibility is off: turn it on in System Settings > Privacy & Security > Accessibility.",
+            "Screen Recording is off for this app: turn it on in System Settings > Privacy & Security > Screen Recording.",
+            "the desktop's accessibility switch is off, so apps do not publish their controls; turn it on with: busctl",
+        ] {
+            let mut out = String::new();
+            error_lines(&mut out, ErrorCode::NoAccess, message);
+            assert_eq!(out, format!("error no_access: {message}\n"));
+            let wrapped = format!("not pressed: it could not be read ({message})");
+            for detail in [message, &wrapped] {
+                assert_eq!(step_hint(&refused(detail)), None, "{detail}");
+            }
+        }
+        // A window of a program that runs with more rights still gets it.
+        let denied = step_hint(&refused("read: access denied"));
+        assert_eq!(denied, hint(ErrorCode::NoAccess));
+        let mut out = String::new();
+        error_lines(&mut out, ErrorCode::NoAccess, "read: access denied");
+        assert!(out.contains("more privileged process"), "{out}");
+    }
+
+    #[test]
     fn status_and_look_text() {
         let st = Status {
             version: "0.1.0".into(),
@@ -1627,7 +1671,9 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         let mut mac = keyed.clone();
         assert!(!status_text(&mac, None, None, false).contains("full tree"));
         mac.platform = "macos".into();
-        assert!(status_text(&mac, None, None, false).contains("\nfull tree of Electron apps: off ("));
+        assert!(
+            status_text(&mac, None, None, false).contains("\nfull tree of Electron apps: off (")
+        );
         mac.capabilities.push("full_tree".into());
         assert!(status_text(&mac, None, None, false).contains("\nfull tree of Electron apps: on ("));
         // The fake desktop has no stop key to miss.
