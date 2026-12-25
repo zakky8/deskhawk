@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["crates/linux/**", "crates/cli/src/limit.rs", "crates/cli/src/pipe_unix.rs", "crates/cli/src/question.rs", "crates/cli/src/question/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh"]
+    paths: ["crates/linux/**", "crates/cli/src/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh", ".github/scripts/stop-proof.sh"]
 
 permissions:
   contents: read

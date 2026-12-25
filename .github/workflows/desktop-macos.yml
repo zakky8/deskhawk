@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["crates/mac/**", "crates/cli/src/limit.rs", "crates/cli/src/pipe_unix.rs", "crates/cli/src/question.rs", "crates/cli/src/question/**", ".github/workflows/desktop-macos.yml", ".github/scripts/macos-desktop.sh"]
+    paths: ["crates/mac/**", "crates/cli/src/**", ".github/workflows/desktop-macos.yml", ".github/scripts/macos-desktop.sh", ".github/scripts/stop-proof.sh"]
 
 permissions:
   contents: read
