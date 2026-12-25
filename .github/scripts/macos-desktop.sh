@@ -172,7 +172,10 @@ grep -q 'key 1 -> confirmed' key2.txt || { echo "a key press did not run five se
 step status | tee st0.txt
 grep -q 'stop_key' st0.txt || { echo "the stop key is not active"; fail=1; }
 # Ctrl+Option+Shift+X, pressed from outside DeskHawk.
-osascript -e 'tell application "System Events" to keystroke "x" using {control down, option down, shift down}'
+proof_press_key() {
+  osascript -e 'tell application "System Events" to keystroke "x" using {control down, option down, shift down}'
+}
+proof_press_key
 sleep 2
 step status | tee st1.txt
 grep -q '^stopped:' st1.txt || { echo "the stop key did not stop the engine"; fail=1; }
@@ -254,6 +257,7 @@ typing_chars() {
 }
 proof_log textedit
 proof_stop_running
+proof_stop_key
 proof_stop_typing
 proof_stop_no_host
 proof_stop_frozen

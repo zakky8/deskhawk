@@ -62,6 +62,8 @@ public static string Words(IntPtr hwnd) {
 public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint key);
 [DllImport("user32.dll")]
 public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+[DllImport("user32.dll")]
+public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 [DllImport("ntdll.dll")]
 public static extern int NtSuspendProcess(IntPtr process);
 [DllImport("ntdll.dll")]
@@ -545,6 +547,17 @@ function Resume-Yes([string]$folder, [string]$name) {
     if ($s.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "the host that resume started has no stop key" }
     $r = Step act focus Notepad then key a
     Want $r 0 'confirmed'
+    return $s
+}
+
+# That status lists the stop key is not all: a press of Ctrl+Alt+Shift+X from
+# outside DeskHawk must stop this host too.
+function Test-Stop-Key($before) {
+    foreach ($vk in 0x11, 0x12, 0x10, 0x58) { [Native.Win]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
+    foreach ($vk in 0x58, 0x10, 0x12, 0x11) { [Native.Win]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
+    Start-Sleep -Seconds 2
+    $after = Test-Stopped 'stop key'
+    if ($after.Engine -ne $before.Engine) { Differs "another host answered after the press of the stop key" }
 }
 
 function Read-Log([string]$folder) {
@@ -608,7 +621,12 @@ if ($r.Out.Contains('not on record')) { Differs "the reply says that the stop is
 Test-Record $s.State 'stop-proof-running'
 $after = Test-Stopped 'stop-proof-running'
 if ($after.Engine -ne $s.Engine) { Differs "another host answered after the stop" }
-Resume-Yes $s.State 'resume-running'
+$fresh = Resume-Yes $s.State 'resume-running'
+End-Case
+
+Start-Case 'stop key after a resume'
+Test-Stop-Key $fresh
+$null = Resume-Yes $s.State 'resume-key'
 End-Case
 
 # One `act` with 31 `type` steps of 10,000 characters. By the pauses between its
@@ -667,7 +685,7 @@ for ($try = 1; $try -le 3; $try++) {
     if ($grown -gt $told) { Differs "more was typed than the reply says" }
     if ($grown -lt $told) { Write-Host "note: Notepad did not take all that was sent" }
     Test-No-Text $s.Audit
-    Resume-Yes $s.State "resume-typing-$try"
+    $null = Resume-Yes $s.State "resume-typing-$try"
     if ($cut -ge 0 -or $script:proofBad) { break }
     Write-Host "try $($try): the stop fell between two type steps"
 }
@@ -686,30 +704,35 @@ Test-Record $s.State 'stop-proof-no-host'
 # The status in here starts a host, which has only the record to go by.
 $after = Test-Stopped 'stop-proof-no-host'
 if ($after.Engine -eq $s.Engine) { Differs "no fresh host was started" }
-Resume-Yes $s.State 'resume-no-host'
+$null = Resume-Yes $s.State 'resume-no-host'
 End-Case
 
 # This script holds the stop key while a host starts, as an old host that is
-# just ending can: first all the time, then for 1.5 seconds. A host that tries
-# to take the key only once fails the second part.
+# just ending can, until the host itself says that it has no stop key. So its
+# first tries were all in vain. Once the script lets go, the same host must take
+# the key, and a press must stop it.
 Start-Case 'stop key held while a host starts'
-foreach ($part in 'all the time', 'for a moment') {
-    $p = Start-Off 'shutdown' @('serve', '--shutdown')
-    $r = End-Off $p 'shutdown'
-    Want $r 0 'has exited'
-    # Ctrl+Alt+Shift+X
-    if (-not [Native.Win]::RegisterHotKey([IntPtr]::Zero, 1, 0x7, 0x58)) { Differs "test setup: the script could not take the stop key"; break }
-    try {
-        $p = Start-Off 'held' @('status')
-        if ($part -eq 'for a moment') { Start-Sleep -Milliseconds 1500 } else { $null = $p.WaitForExit(20000) }
-    }
+$p = Start-Off 'shutdown' @('serve', '--shutdown')
+$r = End-Off $p 'shutdown'
+Want $r 0 'has exited'
+# Ctrl+Alt+Shift+X
+if (-not [Native.Win]::RegisterHotKey([IntPtr]::Zero, 1, 0x7, 0x58)) { Differs "test setup: the script could not take the stop key" }
+else {
+    try { $held = Read-Status }
     finally { $null = [Native.Win]::UnregisterHotKey([IntPtr]::Zero, 1) }
-    Write-Host "the script held the stop key $($part)"
-    $r = End-Off $p 'held'
-    if ($part -eq 'for a moment') {
-        if ($r.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "the key was let go, and the host has no stop key" }
+    if (-not $held.Out.Contains('stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)')) {
+        Differs "the host does not say that the stop key is held"
     }
-    else { Want $r 0 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)' }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 1
+        $s = Read-Status
+        $has = $s.Out -match '(?m)^capabilities:.* stop_key\b'
+    } until ($has -or $clock.Elapsed.TotalSeconds -gt 10)
+    if (-not $has) { Differs "the key was let go, and the host has no stop key" }
+    if ($s.Engine -ne $held.Engine) { Differs "another host answered than the one that had no key" }
+    Test-Stop-Key $held
+    $null = Resume-Yes $s.State 'resume-held'
 }
 End-Case
 
