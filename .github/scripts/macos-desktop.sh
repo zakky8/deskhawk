@@ -90,6 +90,28 @@ refused out_of_scope see --window TextEdit
 refused out_of_scope look screen
 step act invoke "$seven" | tee in.txt
 grep -q 'confirmed' in.txt || { echo "a step inside the limit did not run"; fail=1; }
+
+# Chords that macOS answers itself, with the allowed app in front: each is
+# refused for that reason, and the same apps stay open and in front. Which
+# chords these are is decided from Apple's documentation: what they do without
+# a limit is not tried here.
+shown() {
+  osascript -e 'tell application "System Events"' \
+    -e 'set open_apps to name of (every process whose visible is true)' \
+    -e 'set in_front to name of (first process whose frontmost is true)' \
+    -e 'end tell' -e "set AppleScript's text item delimiters to \", \"" \
+    -e 'return (open_apps as text) & "; in front: " & in_front' 2>&1
+}
+step act focus Calculator
+sleep 1
+for chord in cmd+space cmd+tab ctrl+up; do
+  before=$(shown)
+  refused 'out_of_scope.*the system answers this chord' act key "$chord"
+  sleep 2
+  after=$(shown)
+  echo "before: $before"
+  [ "$before" = "$after" ] || { echo "after $chord the apps are not the same: $before / $after"; fail=1; }
+done
 if grep -qi textedit w3.txt refused.txt in.txt; then echo "a reply named the app outside the limit"; fail=1; fi
 
 # The question box. Pressing its buttons from this script needs the runner's
