@@ -100,6 +100,7 @@ proof_stop_running() {
   proof stop stop-proof-running
   want_code 0
   want 'stopped (stop-proof-running)'
+  want_not 'not on record'
   want_in_time
   proof_on_record stop-proof-running
   proof_stopped stop-proof-running
