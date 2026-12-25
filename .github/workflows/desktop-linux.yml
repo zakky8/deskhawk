@@ -6,16 +6,20 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["crates/linux/**", "crates/cli/src/limit.rs", "crates/scene/src/keys.rs", "crates/scene/src/system_keys.rs", "crates/cli/src/pipe_unix.rs", "crates/cli/src/question.rs", "crates/cli/src/question/**", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh"]
-  # Fewer files than for main: the app limit, its chords and the scripts.
+    paths: ["crates/linux/**", "crates/cli/src/**", "crates/scene/src/keys.rs", "crates/scene/src/system_keys.rs", ".github/workflows/desktop-linux.yml", ".github/scripts/linux-desktop.sh", ".github/scripts/linux-wayland.sh", ".github/scripts/stop-proof.sh"]
+  # Fewer files than for main: the app limit, its chords, the stop and the
+  # scripts.
   pull_request:
     paths:
+      - "crates/cli/src/host.rs"
       - "crates/cli/src/limit.rs"
+      - "crates/cli/src/stop.rs"
       - "crates/scene/src/keys.rs"
       - "crates/scene/src/system_keys.rs"
       - ".github/workflows/desktop-linux.yml"
       - ".github/scripts/linux-desktop.sh"
       - ".github/scripts/linux-wayland.sh"
+      - ".github/scripts/stop-proof.sh"
 
 # A further push to a pull request ends the run of the one before. Every other
 # run is a group of its own.
