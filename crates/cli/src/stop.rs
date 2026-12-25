@@ -1079,8 +1079,6 @@ mod tests {
         assert_eq!(Heard::default().stop_key(), here);
     }
 
-    /// Later failures are often the same one again. The first is the one of
-    /// the command's own place when that failed.
     /// Whatever stands in the place of the record, the command does not wait,
     /// writes through no link, and says that the stop is on record. The next
     /// host reads one there.
@@ -1143,6 +1141,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Later failures are often the same one again. The first is the one of
+    /// the command's own place when that failed.
     #[test]
     fn a_stop_ends_with_its_first_failure() {
         let mut heard = Heard::default();
