@@ -823,21 +823,28 @@ class Windows:
         title. With `untitled` also the others, such as the one of Alt+Tab. Those of
         rundll32 are always there, with a title or without. Services and tasks of
         Windows run in session 0, which has no desktop: they come and go by themselves
-        and are left out, unless this script runs there too."""
-        names = {pid: name for pid, (name, _) in self.processes().items()}
+        and are left out, unless this script runs there too. `all` has them too, because
+        one of them can have started a program of the desktop: see origins()."""
+        everything = {
+            pid: {"name": name, "parent": parent, "start": self.start_time(pid), "session": self.session(pid)}
+            for pid, (name, parent) in self.processes().items()
+        }
+        names = {pid: one["name"] for pid, one in everything.items()}
         if self.session(os.getpid()) != 0:
-            names = {pid: name for pid, name in names.items() if self.session(pid) != 0}
-        shown = {}
+            names = {pid: name for pid, name in names.items() if everything[pid]["session"] != 0}
+        shown, owners = {}, {}
         for handle in self.windows():
             if not self.on_screen(handle):
                 continue
-            owner = names.get(self.owner(handle), "?")
+            owners[handle] = self.owner(handle)
+            owner = names.get(owners[handle], "?")
             title = self.title(handle)
             if not title and (untitled or owner == LOADER):
                 title = self.kind(handle)
             if title:
                 shown[handle] = (owner, title)
-        return {"programs": {(pid, name, self.start_time(pid)) for pid, name in names.items()}, "windows": shown}
+        programs = {(pid, name, everything[pid]["start"]) for pid, name in names.items()}
+        return {"programs": programs, "windows": shown, "owners": owners, "all": everything}
 
 
 def newcomers(before, after, own=()):
@@ -858,6 +865,56 @@ def strangers(programs, windows):
     found = {p for p in programs if p in WATCHED}
     found |= {f"{name} ({title[:60]})" for name, title in windows if name in WATCHED or name in ("explorer", LOADER)}
     return sorted(found)
+
+
+def moment(start):
+    """A start time of Windows, in tenths of a microsecond since 1601, as a text."""
+    if not start:
+        return "not known"
+    at = datetime.datetime(1601, 1, 1) + datetime.timedelta(microseconds=start // 10)
+    return at.strftime("%Y-%m-%dT%H:%M:%S.") + f"{at.microsecond // 1000:03}Z"
+
+
+def origins(before, after, own=()):
+    """Where each new watched program and each new rundll32 comes from: its parent, its
+    session, and whether it has a window on the screen, with a title or without. Also
+    for a program that was there and has a new window that ends the run. This only
+    writes down. It decides nothing."""
+    old, everything = before.get("all", {}), after.get("all", {})
+    found = {pid for pid, name, _ in after["programs"] - before["programs"] if name in WATCHED or name == LOADER}
+    for handle, window in after["windows"].items():
+        if before["windows"].get(handle, ("",))[0] != window[0] and strangers([], [window]):
+            found.add(after.get("owners", {}).get(handle))
+    told = []
+    for pid in sorted(found & set(everything) - set(own)):
+        one = everything[pid]
+        parent = {"id": one["parent"], "name": "not known", "started": "not known", "session": None, "state": "ended, nothing else is known"}
+        # An id that Windows gave out again belongs to a program that is younger.
+        for state, there in (("running", everything), ("ended", old)):
+            up = there.get(one["parent"])
+            if up and not (up["start"] and one["start"] and up["start"] > one["start"]):
+                known = old.get(one["parent"], {})
+                parent |= {"name": up["name"], "started": moment(up["start"]), "session": up["session"], "state": state}
+                parent["was_there_before"] = (known.get("name"), known.get("start")) == (up["name"], up["start"])
+                break
+        told.append({
+            "name": one["name"],
+            "id": pid,
+            "started": moment(one["start"]),
+            "session": one["session"],
+            "window": pid in after.get("owners", {}).values(),
+            "parent": parent,
+        })  # fmt: skip
+    return told
+
+
+def origin_line(one, since):
+    up = one["parent"]
+    line = f"{one['name']} (id {one['id']}, session {one['session']}, {'with a window' if one['window'] else 'without a window'}, started {one['started']})"
+    line += f", parent {up['name']} (id {up['id']}, {up['state']}"
+    if "was_there_before" in up:
+        line += f", session {up['session']}, started {up['started']}, {'there' if up['was_there_before'] else 'not there'} before {since}"
+    return line + ")"
 
 
 def loader_seen(programs, windows):
@@ -1571,6 +1628,7 @@ def guard_chords(desk, window, system=None, pause=2, chords=None):
             time.sleep(pause)
             after = system.snapshot(True)
             one["new_programs"], windows = newcomers(before, after)
+            one["origins"] = origins(before, after)
             one["new_windows"] = [f"{name} ({title[:60]})" for name, title in windows]
             if strangers(one["new_programs"], windows) or any(name not in EXPECTED for name, _ in windows):
                 one["refused"] = False
@@ -1630,6 +1688,8 @@ def guard(program, out, fake):
         say("ok     is refused:" if c["refused"] else "FAILED not refused:", c["chord"], "" if c["refused"] else c["seen"])
         for new in c.get("new_programs", []) + c.get("new_windows", []):
             say("       new after it:", new)
+        for new in c.get("origins", []):
+            say("       where from:", origin_line(new, "the chord"))
     said = {
         "ok": good,
         "checks": checks,
@@ -1651,6 +1711,7 @@ def chord_lines(chords):
         if not c["refused"]:
             new = ", ".join(c.get("new_programs", []) + c.get("new_windows", [])) or "nothing"
             lines.append(f"- FAILED: {c['chord']}: {cell(c['seen'])} New after it: {cell(new)}")
+        lines += [f"- New after {c['chord']}: {cell(origin_line(new, 'the chord'))}" for new in c.get("origins", [])]
     return lines
 
 
@@ -1778,7 +1839,7 @@ def outcome(result, cost):
 def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for, result, note, first):
     camera = desk = nobody = before = None
     passed, told, frames, trouble = False, "", 0, []
-    programs, windows = [], []
+    programs, windows, watched = [], [], []
 
     def tidy(what, do):
         """Whatever goes wrong in tidying up, the try stays in the record."""
@@ -1826,9 +1887,13 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
         passed, told = False, f"the result was typed in and not worked out; {told}"
     if before:
         own = {camera.child.pid} if camera else set()
-        new = tidy("the list of programs", lambda: newcomers(before, Windows().snapshot(), own))
+        after = tidy("the look at Windows", lambda: Windows().snapshot())
+        new = after and tidy("the list of programs", lambda: newcomers(before, after, own))
         if new:
             programs, windows = new
+            watched = tidy("where the programs come from", lambda: origins(before, after, own)) or []
+            for one in watched:
+                say("new after the try:", origin_line(one, "the first try"))
         elif not result["end_run"]:
             result["end_run"] = "Windows did not say what was started"
     # A model can narrow the limit or stop the engine. Only a person can undo that.
@@ -1868,6 +1933,7 @@ def one_try(program, out, brain, task, name, folder, apps, fake, purse, desk_for
         "new_programs": programs,
         "new_windows": [f"{owner} ({title[:60]})" for owner, title in windows],
         "rundll32": loader_seen(programs, windows),
+        "origins": watched,
         "trouble": trouble,
     }
 
@@ -1954,6 +2020,9 @@ def page_of(record):
             new = ", ".join(t.get("new_programs", []) + t.get("new_windows", [])) or "none"
             loader = t.get("rundll32", "none")
             lines.append(f"- {t['try']}: {cell(new)}" + ("" if loader == "none" else f". New rundll32: {cell(loader)}"))
+    lines += ["", "Where the new watched programs and each new rundll32 come from:", ""]
+    told = [f"- {t['try']}: {cell(origin_line(one, 'the first try'))}" for t in record["tries"] for one in t.get("origins", [])]
+    lines += told or ["- there was none"]
     return "\n".join(lines) + "\n"
 
 
