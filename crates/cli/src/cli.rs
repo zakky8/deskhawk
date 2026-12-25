@@ -636,10 +636,9 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
                 "the stop record is removed, but the old engine host has not exited; run `deskhawk serve --shutdown`".into(),
             ));
         }
-        // The stop is lifted either way, so a fresh host starts either way.
-        if !old.process_gone() {
-            print("the old engine host is still ending; see in `deskhawk status` whether the stop key is active\n");
-        }
+        // The stop is lifted, so a fresh host starts also when the old process
+        // still runs. The reply then says whether that one has the stop key.
+        old.process_gone();
         place = Some(old.place);
     }
     let fresh = match place {
@@ -647,14 +646,34 @@ fn resume(rest: &[String], mut common: Common) -> Result<i32, Fail> {
         None => Door::open(common.fake, &name),
     };
     match fresh {
-        Ok(door) => print(&format!(
-            "resumed: a fresh engine host is running (process {})\n",
-            door.host["pid"].as_u64().unwrap_or(0)
-        )),
+        Ok(mut door) => print(&resumed(&mut door)),
         Err(_) => print("resumed: the next command starts the engine host\n"),
     }
     Ok(0)
 }
+
+/// What `resume` says about the fresh host. The person is at the PC now, so
+/// they are told here when their stop key does not work.
+fn resumed(door: &mut Door) -> String {
+    let mut said = format!(
+        "resumed: a fresh engine host is running (process {})\n",
+        door.host["pid"].as_u64().unwrap_or(0)
+    );
+    let status = door.call("status", json!({})).unwrap_or_default();
+    let status = &status["structuredContent"];
+    // The fake desktop never has one.
+    let missing = status["platform"] != "fake"
+        && status["capabilities"]
+            .as_array()
+            .is_some_and(|all| all.iter().all(|c| c != "stop_key"));
+    if missing {
+        said.push_str(NO_STOP_KEY_AFTER_RESUME);
+    }
+    said
+}
+
+const NO_STOP_KEY_AFTER_RESUME: &str =
+    "the stop key does not work now: `deskhawk status` says why, and `deskhawk stop` still stops the engine\n";
 
 /// The words of `deskhawk limit`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1016,6 +1035,55 @@ mod tests {
         let ended = child.try_wait().unwrap();
         assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
         end.join().unwrap();
+    }
+
+    /// `resume` itself says when the fresh host has no stop key. A stand-in
+    /// for a host answers with the status given here.
+    #[test]
+    fn resume_says_when_the_fresh_host_has_no_stop_key() {
+        use std::io::Write as _;
+
+        let name = pipe::name_for(&format!("test-resumed-{}", std::process::id())).unwrap();
+        let mut listener = pipe::Listener::bind(&name).unwrap();
+        let real = |keys: &[&str]| json!({ "platform": "windows", "capabilities": keys });
+        let cases = [
+            (real(&["see", "act"]), true),
+            (real(&["see", "stop_key"]), false),
+            (
+                json!({ "platform": "fake", "capabilities": ["see"] }),
+                false,
+            ),
+            // An answer that does not tell is no reason to alarm anybody.
+            (json!({}), false),
+        ];
+        let answers = cases.clone();
+        let host = std::thread::spawn(move || {
+            for (status, _) in answers {
+                let stream = listener.accept(20_000).unwrap().expect("a client");
+                let (reader, mut writer) = stream.split().unwrap();
+                let lines = std::io::BufRead::lines(std::io::BufReader::new(reader));
+                for line in lines.map_while(Result::ok) {
+                    let ask: Value = serde_json::from_str(&line).unwrap();
+                    let result = match ask["method"].as_str() {
+                        Some("deskhawk/hello") => json!({ "pid": 7 }),
+                        _ => json!({ "structuredContent": status }),
+                    };
+                    let reply = json!({ "jsonrpc": "2.0", "id": ask["id"], "result": result });
+                    writeln!(writer, "{reply}").unwrap();
+                }
+            }
+        });
+        for (status, missing) in cases {
+            let mut door = Door::existing_at("test", &name).ok().flatten().unwrap();
+            let first = "resumed: a fresh engine host is running (process 7)\n";
+            let more = if missing {
+                NO_STOP_KEY_AFTER_RESUME
+            } else {
+                ""
+            };
+            assert_eq!(resumed(&mut door), format!("{first}{more}"), "{status}");
+        }
+        host.join().unwrap();
     }
 
     #[test]

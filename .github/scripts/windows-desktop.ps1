@@ -709,7 +709,7 @@ foreach ($part in 'all the time', 'for a moment') {
     if ($part -eq 'for a moment') {
         if ($r.Out -notmatch '(?m)^capabilities:.* stop_key\b') { Differs "the key was let go, and the host has no stop key" }
     }
-    else { Want $r 0 'stop key: not active (another program holds Ctrl+Alt+Shift+X)' }
+    else { Want $r 0 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)' }
 }
 End-Case
 

@@ -634,9 +634,10 @@ pub fn state_word(state: RunState) -> &'static str {
 pub const STOP_KEY: &str = "Ctrl+Alt+Shift+X";
 
 /// The line that says the person's stop key does not work, because another
-/// program has it.
+/// program has it. That can be an engine host too, one under another name or
+/// one that is just ending.
 const STOP_KEY_INACTIVE: &str =
-    "stop key: not active (another program holds Ctrl+Alt+Shift+X); use the stop command or the stop tool";
+    "stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X); use the stop command or the stop tool";
 /// The same on Wayland, where no program can take a key.
 const NO_STOP_KEY_ON_WAYLAND: &str =
     "stop key: not available on Wayland; use deskhawk stop or the stop tool";
@@ -1592,7 +1593,7 @@ window 0x30 \"Notes\" notepad [640,300 960x600]
         };
         assert_eq!(
             status_text(&st, None, None, false),
-            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstate folder: none\nstop key: not active (another program holds Ctrl+Alt+Shift+X); use the stop command or the stop tool\nstopped: every action is refused until the person at the PC resumes it\n"
+            "deskhawk 0.1.0 on windows: stopped (stop key)\ntimeline at #414, 2 tracked windows\ncapabilities: see act\naudit log: off\nstate folder: none\nstop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X); use the stop command or the stop tool\nstopped: every action is refused until the person at the PC resumes it\n"
         );
         // With the stop key registered there is no such line.
         let mut keyed = st.clone();
