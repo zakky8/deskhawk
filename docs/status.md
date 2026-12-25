@@ -32,6 +32,7 @@ The scripts of the three desktop workflows ([Windows](https://github.com/zakky8/
 - The same with no engine host running. The host that starts next must come up stopped.
 - `deskhawk stop` against a host that the script has frozen: the command must end in time with exit code 3 and say that the stop is on record, and the record must be there while the host is still frozen. The host runs again after that and must obey it.
 - `deskhawk stop` while a `type` step sends a long text into the test app (Windows, macOS and X11): the step must end early and say how much went out, the app must not hold more than that, and the next `type` step must be refused.
+- On Windows, the script takes the stop key itself while an engine host starts. When it keeps the key, `deskhawk status` must say that the stop key is not active; when it lets go after 1.5 seconds, the host must have the key.
 - A `type` and a `set` step with a text that is nowhere else: the text must not be in the audit log, nor the characters it begins with, and its length must be.
 
 A case that differs fails the job. The log of a run has one line for each case that begins with `stop-proof:` and ends with `ok`, says what differed, or says `SKIPPED` and why. In the Wayland job nobody can answer the question box, so `deskhawk resume` is skipped there. Real input is not supported on Wayland, so there the `type` step is refused, and so is the `set` step, which names a button; the case looks at the log lines of the two refused steps.
