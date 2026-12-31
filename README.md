@@ -201,3 +201,5 @@ What is being worked on, what is planned and what is not: [Roadmap](docs/roadmap
 [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md) · [Report a security problem](SECURITY.md)
 
 MIT OR Apache-2.0, at your option: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE).
+
+Made by ZAKKY, [teamzakky.com](https://teamzakky.com/deskhawk).
