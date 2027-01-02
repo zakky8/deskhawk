@@ -245,6 +245,7 @@ proof_key_given_up() {
   want_not 'stopped'
   want 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)'
   first=$proof_host
+  [ "$first" != "$second" ] || differs "test setup: there is no second host"
   second_host
   proof stop stop-proof-holder
   want_code 0
@@ -277,6 +278,7 @@ proof_key_passed_on() {
   first_host
   proof_status
   want_not 'stopped'
+  [ "$proof_host" != "$second" ] || differs "test setup: there is no second host"
   proof serve --shutdown
   want_code 0
   [ ! -e "$proof_state/stopped" ] || differs "test setup: a stop is on record in $proof_state"
