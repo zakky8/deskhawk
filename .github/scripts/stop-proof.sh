@@ -7,7 +7,7 @@
 #   proof_no_box   why nobody can answer the box of `resume`; empty when
 #                  proof_yes PID presses Yes twice for that resume
 # After each resume the fresh host must hold the stop key.
-# For proof_stop_key and proof_key_let_go it also has:
+# For proof_stop_key and the cases with a second host it also has:
 #   proof_press_key  press Ctrl+Alt+Shift+X from outside DeskHawk
 # For proof_stop_typing it also has, for the window that is typed into:
 #   typing_open N  open it for the Nth try; sets typing_window, and
@@ -210,7 +210,7 @@ proof_key_left_alone() {
   proof serve --shutdown
   want_code 0
   # Two of its tries would come in this time.
-  sleep 7
+  sleep 3
   second_host
   proof_status
   want 'stopped (stop-proof-second)'
@@ -225,6 +225,122 @@ proof_key_left_alone() {
   want_code 0
   first_host
   proof_done
+}
+# The host that has the key is stopped by a command, which the other one does
+# not hear of. It must give the key up: the host that runs takes it by itself,
+# and one press must stop that one. Not for macOS, where both have the key.
+proof_key_given_up() {
+  proof_case 'stop key of a stopped host'
+  # So that the key is free for the second host.
+  proof serve --shutdown
+  want_code 0
+  second_state=$(mktemp -d)
+  second_host
+  proof_status
+  want_not 'stopped'
+  has_stop_key || differs "test setup: the second host has no stop key"
+  second=$proof_host
+  first_host
+  proof_status
+  want_not 'stopped'
+  want 'stop key: not active (another program or another DeskHawk engine host holds Ctrl+Alt+Shift+X)'
+  first=$proof_host
+  second_host
+  proof stop stop-proof-holder
+  want_code 0
+  want 'stopped (stop-proof-holder)'
+  want 'stop key: not active in this engine host, which is stopped'
+  first_host
+  proof_until 10 has_stop_key || differs "the host that runs has no stop key while a stopped one is there"
+  want_not 'stopped'
+  proof_press_key
+  proof_until 5 key_stopped || differs "a press of the stop key did not stop the host that runs"
+  proof_stopped 'stop key'
+  [ "$proof_host" = "$first" ] || differs "another host answered than the one that had no key"
+  second_host
+  proof_status
+  want 'stopped (stop-proof-holder)'
+  [ "$proof_host" = "$second" ] || differs "the stopped host is not there any more"
+  first_host
+  proof_resume
+  proof_done
+}
+# The host that the case before has stopped is now the only one. X11 shows it a
+# press all the same, and it must put the person's stop on record for every
+# host.
+proof_key_passed_on() {
+  proof_case 'press of the stop key with a stopped host only'
+  second_host
+  proof_status
+  want 'stopped (stop-proof-holder)'
+  second=$proof_host
+  first_host
+  proof_status
+  want_not 'stopped'
+  proof serve --shutdown
+  want_code 0
+  [ ! -e "$proof_state/stopped" ] || differs "test setup: a stop is on record in $proof_state"
+  proof_press_key
+  until_s=$((SECONDS + 5))
+  until [ -e "$proof_state/stopped" ] || [ $SECONDS -ge $until_s ]; do sleep 0.2; done
+  proof_on_record 'stop key'
+  proof_stopped 'stop key'
+  second_host
+  proof_status
+  want 'stopped (stop-proof-holder)'
+  [ "$proof_host" = "$second" ] || differs "another host answered than the stopped one"
+  proof serve --shutdown
+  want_code 0
+  first_host
+  proof_resume
+  proof_done
+}
+# A host that starts with a stop on record has no use for the key either,
+# whether it starts beside a host that has it or while it is free.
+proof_key_start_stopped() {
+  proof_case 'stop key and a host that starts stopped'
+  proof_status
+  want_not 'stopped'
+  has_stop_key || differs "test setup: the first host has no stop key"
+  first=$proof_host
+  second_state=$(mktemp -d)
+  second_host
+  proof stop stop-proof-on-record
+  want_code 0
+  want 'no engine host was found; the stop is on record'
+  starts_stopped
+  first_host
+  proof_status
+  [ "$proof_host" = "$first" ] || differs "another host answered than the first one"
+  has_stop_key || differs "the host that runs has no stop key any more"
+  proof serve --shutdown
+  want_code 0
+  second_host
+  proof serve --shutdown
+  want_code 0
+  starts_stopped
+  first_host
+  proof_until 10 has_stop_key || differs "a host that started stopped keeps the key from one that runs"
+  want_not 'stopped'
+  first=$proof_host
+  proof_press_key
+  proof_until 5 key_stopped || differs "a press of the stop key did not stop the host that runs"
+  proof_stopped 'stop key'
+  [ "$proof_host" = "$first" ] || differs "another host answered after the stop"
+  second_host
+  proof_status
+  [ "$proof_host" = "$second" ] || differs "the host that started stopped is not there any more"
+  proof serve --shutdown
+  want_code 0
+  first_host
+  proof_resume
+  proof_done
+}
+starts_stopped() { # this status starts a host, which says how it is
+  proof_status
+  second=$proof_host
+  want 'stopped (stop-proof-on-record)'
+  want 'stop key: not active in this engine host, which is stopped'
 }
 second_host() {
   export DESKHAWK_PIPE=stop-proof-second DESKHAWK_STATE_DIR="$second_state"

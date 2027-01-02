@@ -758,7 +758,7 @@ try {
     $r = End-Off $p 'shutdown-first'
     Want $r 0 'has exited'
     # Two of its tries would come in this time.
-    Start-Sleep -Seconds 7
+    Start-Sleep -Seconds 3
     Use-Second $true
     $after = Read-Status
     if (-not $after.Out.Contains('stop key: not active in this engine host, which is stopped')) { Differs "the stopped host does not say that it has no stop key" }
@@ -771,6 +771,99 @@ finally {
     Use-Second $true
     $p = Start-Off 'shutdown-second' @('serve', '--shutdown')
     $r = End-Off $p 'shutdown-second'
+    Use-Second $false
+}
+End-Case
+
+function Has-Key($s) { return $s.Out -match '(?m)^capabilities:.* stop_key\b' }
+# Ask the host that runs for its status until it has the stop key.
+function Wait-Key {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Has-Key ($s = Read-Status)) -and $clock.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Seconds 1 }
+    if (-not (Has-Key $s)) { Differs "the host that runs has no stop key while a stopped one is there" }
+    if ($s.Out -match 'stopped') { Differs "the host that should run is stopped" }
+    return $s
+}
+function Shut-Down([string]$name) {
+    $p = Start-Off $name @('serve', '--shutdown')
+    $r = End-Off $p $name
+    Want $r 0 'has exited'
+}
+# The second host is there, stopped for this reason and without the stop key,
+# which is no fault of another program.
+function Test-Second([string]$reason) {
+    $s = Read-Status
+    if (-not $s.Out.Contains("stopped ($reason)")) { Differs "the second host does not say: stopped ($reason)" }
+    if (-not $s.Out.Contains('stop key: not active in this engine host, which is stopped')) { Differs "the stopped host does not say that it has no stop key" }
+    return $s
+}
+
+# The host that has the key is stopped by a command, which the other one does
+# not hear of. It must give the key up: the host that runs takes it by itself,
+# and one press must stop that one.
+Start-Case 'stop key of a stopped host'
+$secondState = Join-Path $env:TEMP 'stop-proof-holder'
+# So that the key is free for the second host.
+Shut-Down 'shutdown-for-holder'
+try {
+    Use-Second $true
+    $second = Read-Status
+    if ($second.Out -match 'stopped' -or -not (Has-Key $second)) { Differs "test setup: the second host does not run with the stop key" }
+    Use-Second $false
+    $s = Read-Status
+    if (-not $s.Out.Contains('stop key: not active (another program or another DeskHawk engine host holds')) { Differs "the first host does not say that the stop key is held" }
+    Use-Second $true
+    $r = Step stop stop-proof-holder
+    Want $r 0 'stopped (stop-proof-holder)'
+    Want $r 0 'stop key: not active in this engine host, which is stopped'
+    Use-Second $false
+    $runs = Wait-Key
+    if ($runs.Engine -ne $s.Engine) { Differs "another host answered than the one that had no key" }
+    Test-Stop-Key $runs
+    Use-Second $true
+    $after = Test-Second 'stop-proof-holder'
+    if ($after.Engine -ne $second.Engine) { Differs "the stopped host is not there any more" }
+    Use-Second $false
+    $null = Resume-Yes $runs.State 'resume-holder'
+}
+finally {
+    Use-Second $true
+    Shut-Down 'shutdown-holder'
+    Use-Second $false
+}
+End-Case
+
+# A host that starts with a stop on record has no use for the key either,
+# whether it starts beside a host that has it or while it is free.
+Start-Case 'stop key and a host that starts stopped'
+$secondState = Join-Path $env:TEMP 'stop-proof-on-record'
+$first = Read-Status
+if ($first.Out -match 'stopped' -or -not (Has-Key $first)) { Differs "test setup: the first host does not run with the stop key" }
+try {
+    Use-Second $true
+    $r = Step stop stop-proof-on-record
+    Want $r 0 'no engine host was found; the stop is on record'
+    # Each of these two starts the second host.
+    $null = Test-Second 'stop-proof-on-record'
+    Use-Second $false
+    $s = Read-Status
+    if ($s.Engine -ne $first.Engine -or -not (Has-Key $s)) { Differs "the host that runs has no stop key any more" }
+    Shut-Down 'shutdown-first-again'
+    Use-Second $true
+    Shut-Down 'shutdown-on-record'
+    $second = Test-Second 'stop-proof-on-record'
+    Use-Second $false
+    $runs = Wait-Key
+    Test-Stop-Key $runs
+    Use-Second $true
+    $after = Test-Second 'stop-proof-on-record'
+    if ($after.Engine -ne $second.Engine) { Differs "the host that started stopped is not there any more" }
+    Use-Second $false
+    $null = Resume-Yes $runs.State 'resume-on-record'
+}
+finally {
+    Use-Second $true
+    Shut-Down 'shutdown-on-record-2'
     Use-Second $false
 }
 End-Case
