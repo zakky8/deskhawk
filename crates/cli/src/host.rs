@@ -219,7 +219,8 @@ impl Host {
         }
         let reason = status.reason.unwrap_or_else(|| "stopped".to_string());
         let presses = self.desktop.stop_key_presses();
-        if self.presses_seen.swap(presses, Ordering::SeqCst) != presses {
+        // Another thread can have seen a later press already.
+        if self.presses_seen.fetch_max(presses, Ordering::SeqCst) < presses {
             self.person_stopped();
         }
         let persons = *locked(&self.persons_stop).get_or_insert_with(|| {

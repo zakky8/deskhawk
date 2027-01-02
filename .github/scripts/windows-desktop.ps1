@@ -555,7 +555,8 @@ function Resume-Yes([string]$folder, [string]$name) {
 function Test-Stop-Key($before) {
     foreach ($vk in 0x11, 0x12, 0x10, 0x58) { [Native.Win]::keybd_event($vk, 0, 0, [UIntPtr]::Zero) }
     foreach ($vk in 0x58, 0x10, 0x12, 0x11) { [Native.Win]::keybd_event($vk, 0, 2, [UIntPtr]::Zero) }
-    Start-Sleep -Seconds 2
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Read-Status).Out.Contains('stopped (stop key)') -and $clock.Elapsed.TotalSeconds -lt 5) { Start-Sleep -Milliseconds 500 }
     $after = Test-Stopped 'stop key'
     if ($after.Engine -ne $before.Engine) { Differs "another host answered after the press of the stop key" }
 }
@@ -812,6 +813,7 @@ try {
     Use-Second $false
     $s = Read-Status
     if (-not $s.Out.Contains('stop key: not active (another program or another DeskHawk engine host holds')) { Differs "the first host does not say that the stop key is held" }
+    if ($s.Engine -eq $second.Engine) { Differs "test setup: there is no second host" }
     Use-Second $true
     $r = Step stop stop-proof-holder
     Want $r 0 'stopped (stop-proof-holder)'
@@ -844,7 +846,8 @@ try {
     $r = Step stop stop-proof-on-record
     Want $r 0 'no engine host was found; the stop is on record'
     # Each of these two starts the second host.
-    $null = Test-Second 'stop-proof-on-record'
+    $second = Test-Second 'stop-proof-on-record'
+    if ($second.Engine -eq $first.Engine) { Differs "test setup: there is no second host" }
     Use-Second $false
     $s = Read-Status
     if ($s.Engine -ne $first.Engine -or -not (Has-Key $s)) { Differs "the host that runs has no stop key any more" }
@@ -854,6 +857,7 @@ try {
     $second = Test-Second 'stop-proof-on-record'
     Use-Second $false
     $runs = Wait-Key
+    if ($runs.Engine -eq $second.Engine) { Differs "test setup: there is no host that runs" }
     Test-Stop-Key $runs
     Use-Second $true
     $after = Test-Second 'stop-proof-on-record'
