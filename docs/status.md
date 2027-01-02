@@ -162,7 +162,7 @@ No model has used DeskHawk through Cursor or any other agent program. On 2026-12
 
 Each release has programs for Windows x64, macOS (arm64 and x64) and Linux x64, built in CI, with SHA-256 checksums. None is code-signed or notarised. The CI desktop runs build from source, so the macOS and Linux release archives themselves have not been run on a desktop.
 
-From 0.1.5 on, the [release workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/release.yml) also signs build provenance for every archive, a record of where and how it was built. `gh attestation verify` was run on the four archives of 0.1.5, and it failed, as it should, for a copy with one byte added. GitHub lists an attestation for every archive of 0.1.5, 0.1.6, 0.2.0 and 0.2.1 (read 2026-12-25). For the archives after 0.1.5 no run of `gh attestation verify` is recorded. How to run it: [Install](install.md#with-the-install-script).
+From 0.1.5 on, the [release workflow](https://github.com/zakky8/deskhawk/blob/main/.github/workflows/release.yml) also signs build provenance for every archive, a record of where and how it was built. `gh attestation verify` was run on the four archives of 0.1.5, and it failed, as it should, for a copy with one byte added. GitHub lists an attestation for every archive of 0.1.5, 0.1.6, 0.2.0 and 0.2.1 (read 2026-12-25), and of 0.2.2 (read 2027-01-02). `gh attestation verify` was also run on the four 0.2.2 archives on 2027-01-02 and passed for each. For the archives of 0.1.6, 0.2.0 and 0.2.1 no run of `gh attestation verify` is recorded. How to run it: [Install](install.md#with-the-install-script).
 
 ## Measurements
 
