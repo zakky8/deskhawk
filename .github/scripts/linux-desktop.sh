@@ -251,6 +251,9 @@ proof_stop_typing
 proof_stop_no_host
 proof_key_left_alone
 proof_key_let_go
+proof_key_given_up
+proof_key_passed_on
+proof_key_start_stopped
 proof_stop_frozen
 
 "$D" serve --shutdown
