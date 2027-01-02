@@ -269,6 +269,10 @@ impl Desktop for MacDesktop {
         self.engine.stop(reason)
     }
 
+    fn stop_key_presses(&self) -> u64 {
+        self.engine.guard.stop_key_presses()
+    }
+
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most);
         // The engine host ends with this call; it drops no engine that another

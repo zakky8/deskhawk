@@ -318,6 +318,10 @@ impl Engine {
         }
     }
 
+    pub fn stop_key_presses(&self) -> u64 {
+        self.guard.as_ref().map_or(0, |g| g.hotkey_presses())
+    }
+
     /// `Some(reason)` once stopped.
     pub fn stopped(&self) -> Option<String> {
         match &self.guard {
@@ -347,7 +351,8 @@ impl Engine {
         if let Some(guard) = &self.guard {
             capabilities.push("guard".to_string());
             // Only when the key is really in force: another program may hold
-            // the same hotkey, or the configuration may have none.
+            // the same hotkey, the configuration may have none, and a stopped
+            // guard has given it up.
             if guard.hotkey_registered() {
                 capabilities.push("stop_key".to_string());
             }

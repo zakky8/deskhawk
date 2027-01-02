@@ -230,6 +230,10 @@ impl Desktop for WinDesktop {
         self.engine.stop(reason)
     }
 
+    fn stop_key_presses(&self) -> u64 {
+        self.engine.stop_key_presses()
+    }
+
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most)
     }

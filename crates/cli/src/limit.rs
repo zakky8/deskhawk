@@ -3191,6 +3191,10 @@ impl Desktop for Limited {
         self.inner.stop(reason)
     }
 
+    fn stop_key_presses(&self) -> u64 {
+        self.inner.stop_key_presses()
+    }
+
     fn end_input(&self, most: Duration) {
         self.inner.end_input(most)
     }

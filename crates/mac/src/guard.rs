@@ -74,6 +74,8 @@ pub struct Guard {
     persons_keys: [AtomicBool; 128],
     stopped: AtomicBool,
     reason: Mutex<Option<String>>,
+    /// How often the stop key was pressed.
+    presses: AtomicU64,
     watch: Mutex<Watch>,
 }
 
@@ -96,6 +98,7 @@ impl Guard {
             persons_keys: [const { AtomicBool::new(false) }; 128],
             stopped: AtomicBool::new(false),
             reason: Mutex::new(None),
+            presses: AtomicU64::new(0),
             watch: Mutex::new(Watch::NotWanted),
         })
     }
@@ -149,6 +152,8 @@ impl Guard {
                 && ev.keycode == code
                 && ev.flags & FLAG_MODIFIERS == flags
             {
+                // It counts also when something else has stopped it already.
+                self.presses.fetch_add(1, Ordering::SeqCst);
                 self.stop(STOP_KEY_REASON);
             }
         }
@@ -187,6 +192,10 @@ impl Guard {
             *slot = Some(reason.to_string());
         }
         self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    pub fn stop_key_presses(&self) -> u64 {
+        self.presses.load(Ordering::SeqCst)
     }
 
     pub fn stop_reason(&self) -> Option<String> {
@@ -394,6 +403,16 @@ mod tests {
         g.stop("asked by the agent");
         g.on_event(&key(X, CHORD));
         assert_eq!(g.stop_reason().as_deref(), Some("asked by the agent"));
+    }
+
+    #[test]
+    fn a_press_of_the_stop_key_counts_also_after_another_stop() {
+        let g = guard();
+        g.stop("asked by the agent");
+        g.on_event(&key(0x06, CHORD));
+        assert_eq!(g.stop_key_presses(), 0);
+        g.on_event(&key(X, CHORD));
+        assert_eq!(g.stop_key_presses(), 1);
     }
 
     #[test]

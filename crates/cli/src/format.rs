@@ -685,7 +685,8 @@ pub(crate) const NO_STOP_KEY_ON_WAYLAND: &str =
     "stop key: not available on Wayland; use deskhawk stop or the stop tool";
 
 /// The same for an engine that is stopped already, so a press has nothing to
-/// stop in it. It does not try for the key, which can be free.
+/// stop in it. It has given the key up, or never had it, and does not try for
+/// it: an engine host that runs can have it.
 const NO_STOP_KEY_WHILE_STOPPED: &str =
     "stop key: not active in this engine host, which is stopped and does not try for it";
 

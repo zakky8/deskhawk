@@ -224,9 +224,9 @@ impl Heard {
     /// The command's own host says whether it holds the stop key. One that
     /// does not hold it leaves open whether another one does. One that does
     /// has stopped already, or there would be no answer. A press then reaches
-    /// other hosts on macOS only, where each host listens for the key by
-    /// itself. On Windows and X11 one program has it, and a press in a host
-    /// that has stopped changes nothing.
+    /// other hosts on macOS, where each host listens for the key by itself. On
+    /// Windows and X11 one program has it, and a host of 0.2.2 or older keeps
+    /// it when it has stopped. A press there changes nothing.
     fn stop_key(&self) -> StopKey {
         let told = self
             .answer

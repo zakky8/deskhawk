@@ -1057,6 +1057,12 @@ impl System for LinuxSystem {
         }
     }
 
+    fn give_stop_key_up(&self) {
+        if let Some(watch) = &self.watch {
+            watch.give_stop_key_up();
+        }
+    }
+
     fn shutdown(&self) {
         if let Some(events) = &self.events {
             events.shutdown();

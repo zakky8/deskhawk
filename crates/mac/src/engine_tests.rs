@@ -767,6 +767,7 @@ fn the_stop_key_refuses_every_later_step() {
     let status = desk.status();
     assert_eq!(status.state, RunState::Stopped);
     assert_eq!(status.reason.as_deref(), Some("stop key"));
+    assert_eq!(desk.stop_key_presses(), 1);
     assert!(sys.lock().patterns.is_empty());
 }
 
