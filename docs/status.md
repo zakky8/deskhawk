@@ -1,7 +1,7 @@
 ---
 title: "Status: what has been tested and what has not"
 description: The dated record of what was tested on Windows, macOS and Linux, on which machines, and what remains unverified.
-last_modified_at: 2026-12-25
+last_modified_at: 2027-01-02
 ---
 
 # What has been tested in DeskHawk, and what has not
@@ -47,6 +47,8 @@ On 2026-12-25 the cases ran from the branch of this change, before it was merged
 In each of the two later Windows runs above, one host that `resume` had started had no stop key, and the scripts did not look for it ([what it was](safety.md#what-the-person-at-the-pc-controls)). On 2026-12-25 the scripts that do look ran with the fix, from its branch and before it was merged, and ended with `ok`: [Windows](https://github.com/zakky8/deskhawk/actions/runs/51719206994), [macOS](https://github.com/zakky8/deskhawk/actions/runs/51719207022) (second attempt; the first got no machine) and [Linux with X11](https://github.com/zakky8/deskhawk/actions/runs/51719206895). On each system all four hosts that `resume` started listed the stop key. On Windows the host also got the key that the script had held for 1.5 seconds; that case was another one than the one in the list above, and passes too when the host starts slowly. The fault did not come up after every `resume` before the fix, so these runs alone do not show that it is gone.
 
 The cases with a press of the stop key (two on Windows and on X11, one on macOS) ran on 2026-12-25 on the last commit of a later change, before it was merged, and ended with `ok`: [Windows](https://github.com/zakky8/deskhawk/actions/runs/51744572000), [macOS](https://github.com/zakky8/deskhawk/actions/runs/51744572028) (third attempt) and [Linux with X11](https://github.com/zakky8/deskhawk/actions/runs/51744572052). The first attempt on macOS got no machine. The second failed in the case of a stop while a step types: for 40 seconds the script read no typed text in TextEdit, and after its stop it waited 3 seconds for the typing command and then ended it. The third passed without a change to the code. One press stopped the host that `resume` had started, on all three systems. On Windows and X11 a host that had started without the key took it within 10 seconds after it was let go, and one press stopped it. The press was made by software; no person has pressed the key.
+
+The cases marked "after 0.2.2", three on X11 and two of them on Windows, ran on 2027-01-02 from the branch of that change, before it was merged, and ended with `ok`: [Windows](https://github.com/zakky8/deskhawk/actions/runs/53290833986) and [Linux with X11](https://github.com/zakky8/deskhawk/actions/runs/53290833828). One press stopped the host that ran, and the stopped one kept its own reason. Without the change the same cases failed on the same day ([Windows](https://github.com/zakky8/deskhawk/actions/runs/53288817097), [Linux with X11](https://github.com/zakky8/deskhawk/actions/runs/53288817146)): after 10 seconds the host that ran still had no stop key, and the press did not stop it. On X11 a stopped host sees the press too, so the runs there do not tell whether the press or the record of the stopped host reached the engine that ran first. The press was made by software. These cases do not run on macOS, and no desktop run there has had two hosts side by side.
 
 No case types into a password field, and none has a second place that does not answer, so the second half of the 10 seconds has run only in automated tests.
 
@@ -210,4 +212,4 @@ Each safety control and what has tested it. The full safety model and its table 
 - `paste` puts the old clipboard content back however it ends, unless the engine host itself is ended by force, and is refused when that content could not be put back whole. When another program keeps the clipboard busy, putting it back is tried for up to ten seconds on Windows; if that fails the reply says so and the content is lost. `deskhawk clipboard` prints the text on the clipboard only after a Yes from the person at the PC, for one reading. What has run is under [paste, the clipboard and installed programs](#paste-the-clipboard-and-installed-programs). See [safety.md](safety.md#the-clipboard).
 - Screen text is marked as untrusted data in every reply. That lowers the risk of text on screen steering an agent; it does not remove it.
 
-Last updated: 2026-12-25
+Last updated: 2027-01-02

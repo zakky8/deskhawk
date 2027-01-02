@@ -1,7 +1,7 @@
 ---
 title: "Safety: what limits an AI agent on your desktop"
 description: The controls DeskHawk gives the person at the PC (stop key, pause on input, app limit, audit log), what they do not cover, and how each was checked.
-last_modified_at: 2026-12-25
+last_modified_at: 2027-01-02
 ---
 
 # DeskHawk safety model
