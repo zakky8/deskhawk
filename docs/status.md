@@ -1,7 +1,7 @@
 ---
 title: "Status: what has been tested and what has not"
 description: The dated record of what was tested on Windows, macOS and Linux, on which machines, and what remains unverified.
-last_modified_at: 2026-12-25
+last_modified_at: 2027-01-02
 ---
 
 # What has been tested in DeskHawk, and what has not
@@ -207,4 +207,4 @@ Each safety control and what has tested it. The full safety model and its table 
 - `paste` puts the old clipboard content back however it ends, unless the engine host itself is ended by force, and is refused when that content could not be put back whole. When another program keeps the clipboard busy, putting it back is tried for up to ten seconds on Windows; if that fails the reply says so and the content is lost. `deskhawk clipboard` prints the text on the clipboard only after a Yes from the person at the PC, for one reading. What has run is under [paste, the clipboard and installed programs](#paste-the-clipboard-and-installed-programs). See [safety.md](safety.md#the-clipboard).
 - Screen text is marked as untrusted data in every reply. That lowers the risk of text on screen steering an agent; it does not remove it.
 
-Last updated: 2026-12-25
+Last updated: 2027-01-02
