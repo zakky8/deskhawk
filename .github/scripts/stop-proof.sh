@@ -322,8 +322,11 @@ proof_key_start_stopped() {
   starts_stopped
   first_host
   proof_until 10 has_stop_key || differs "a host that started stopped keeps the key from one that runs"
+  # proof_until does not note which host answers.
+  proof_status
   want_not 'stopped'
   first=$proof_host
+  [ "$first" != "$second" ] || differs "test setup: there is no host that runs"
   proof_press_key
   proof_until 5 key_stopped || differs "a press of the stop key did not stop the host that runs"
   second_host
