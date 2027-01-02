@@ -1254,6 +1254,13 @@ pub trait Desktop: Send + Sync {
     /// Stop all actions. There is no `resume` on this trait on purpose.
     fn stop(&self, reason: &str);
 
+    /// How often the person's stop key was pressed, as far as this engine
+    /// heard it. A press counts too when the engine is stopped already and it
+    /// changes nothing here: the person wants every engine to stop.
+    fn stop_key_presses(&self) -> u64 {
+        0
+    }
+
     /// The program is about to end, and every step with it. Wait, at most
     /// this long, until no step has a key or a button down or its own text on
     /// the clipboard, and let none send input after that.

@@ -294,6 +294,7 @@ impl Engine {
 
     pub fn stop(&self, reason: &str) {
         self.hub.guard.stop(reason);
+        self.sys.give_stop_key_up();
     }
 
     /// `Some(reason)` once stopped.

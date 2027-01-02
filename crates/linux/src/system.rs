@@ -267,6 +267,10 @@ pub trait System: Send + Sync {
     fn track(&self, _id: u64) {}
     fn untrack(&self, _id: u64) {}
 
+    /// The engine is stopped: leave the stop key to one that runs, where a
+    /// press stops something. `caps().stop_key` is false then.
+    fn give_stop_key_up(&self) {}
+
     /// End the system's threads. Called once.
     fn shutdown(&self) {}
 

@@ -255,13 +255,13 @@ proof_key_given_up() {
   want_not 'stopped'
   proof_press_key
   proof_until 5 key_stopped || differs "a press of the stop key did not stop the host that runs"
-  proof_stopped 'stop key'
-  [ "$proof_host" = "$first" ] || differs "another host answered than the one that had no key"
   second_host
   proof_status
   want 'stopped (stop-proof-holder)'
   [ "$proof_host" = "$second" ] || differs "the stopped host is not there any more"
   first_host
+  proof_stopped 'stop key'
+  [ "$proof_host" = "$first" ] || differs "another host answered than the one that had no key"
   proof_resume
   proof_done
 }
@@ -284,7 +284,6 @@ proof_key_passed_on() {
   until_s=$((SECONDS + 5))
   until [ -e "$proof_state/stopped" ] || [ $SECONDS -ge $until_s ]; do sleep 0.2; done
   proof_on_record 'stop key'
-  proof_stopped 'stop key'
   second_host
   proof_status
   want 'stopped (stop-proof-holder)'
@@ -292,6 +291,8 @@ proof_key_passed_on() {
   proof serve --shutdown
   want_code 0
   first_host
+  # This status starts a host, which has only the record to go by.
+  proof_stopped 'stop key'
   proof_resume
   proof_done
 }
@@ -325,14 +326,14 @@ proof_key_start_stopped() {
   first=$proof_host
   proof_press_key
   proof_until 5 key_stopped || differs "a press of the stop key did not stop the host that runs"
-  proof_stopped 'stop key'
-  [ "$proof_host" = "$first" ] || differs "another host answered after the stop"
   second_host
   proof_status
   [ "$proof_host" = "$second" ] || differs "the host that started stopped is not there any more"
   proof serve --shutdown
   want_code 0
   first_host
+  proof_stopped 'stop key'
+  [ "$proof_host" = "$first" ] || differs "another host answered after the stop"
   proof_resume
   proof_done
 }

@@ -245,6 +245,10 @@ impl Desktop for LinuxDesktop {
         self.engine.stop(reason)
     }
 
+    fn stop_key_presses(&self) -> u64 {
+        self.engine.hub.guard.stop_key_presses()
+    }
+
     fn end_input(&self, most: Duration) {
         self.engine.turn.end(most)
     }

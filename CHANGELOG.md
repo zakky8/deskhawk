@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows and Linux with X11: the stop key works when one engine host is stopped and another one runs. One host at a time can have the key there. Up to 0.2.2 a stopped host kept it until its process ended, and a host that started with a stop on record took it when it was free, so a press could stop nothing. Now a host gives the key up as soon as it is stopped, whatever stopped it, and a host that runs without the key tries for it every second (before: every 3 seconds). When a press still reaches a host that is stopped already, that host writes the stop to the default state folder, which stops every host that reads it, and keeps its own reason. The "Stop" in the menu of a stopped host's tray icon does the same. By the code macOS did not have this fault, because every host there sees the key by itself.
+
 ## [0.2.2] - 2026-12-25
 
 An app limit now also refuses key shortcuts that the system answers itself. `deskhawk stop` is put on record first, reaches more engine hosts and says when it did not reach one. Of a typed text the audit log holds only the length. **`deskhawk wait` now ends with exit code 1 when its condition was not met, so a script that relied on 0 must be changed.** A window that could not be read no longer counts as one without the control. When you upgrade, run `deskhawk serve --shutdown` once before it (on Windows `install.ps1` does it by itself), and after it install the skill again with `--force`.

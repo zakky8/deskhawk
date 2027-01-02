@@ -74,6 +74,8 @@ struct Shared {
     reason: Mutex<Option<String>>,
     /// The thread has the stop hotkey now.
     hotkey_registered: AtomicBool,
+    /// How often the stop hotkey was pressed.
+    presses: AtomicU64,
 }
 
 impl Shared {
@@ -82,6 +84,7 @@ impl Shared {
             stopped: AtomicBool::new(false),
             reason: Mutex::new(None),
             hotkey_registered: AtomicBool::new(false),
+            presses: AtomicU64::new(0),
         }
     }
 
@@ -99,6 +102,13 @@ impl Shared {
             *slot = Some(reason.to_owned());
         }
         self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// The stop hotkey was pressed. It counts also when something else has
+    /// stopped the guard already.
+    fn pressed(&self) {
+        self.presses.fetch_add(1, Ordering::SeqCst);
+        self.stop(STOP_KEY_REASON);
     }
 }
 
@@ -192,9 +202,19 @@ impl Guard {
         self.shared.stopped.load(Ordering::SeqCst)
     }
 
-    /// Stop all actions. The first reason given is the one kept.
+    /// Stop all actions. The first reason given is the one kept. The stop
+    /// hotkey is given up then, for a guard that still runs: there a press
+    /// stops something.
     pub fn stop(&self, reason: &str) {
         self.shared.stop(reason);
+        #[cfg(windows)]
+        if self.hotkey_registered() {
+            self.worker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .wake();
+            deskhawk_core::stop_key::given_up(|| self.hotkey_registered());
+        }
     }
 
     /// Why the guard stopped: `stop key` for the hotkey, otherwise the text
@@ -206,8 +226,15 @@ impl Guard {
     /// True when the stop hotkey is in force now. False when the configuration
     /// has none or while another program holds the same hotkey; the guard then
     /// still runs and [`Guard::stop`] still works, but the key does nothing.
+    /// False too once the guard is stopped and has given the hotkey up.
     pub fn hotkey_registered(&self) -> bool {
         self.shared.hotkey_registered.load(Ordering::SeqCst)
+    }
+
+    /// How often the stop hotkey was pressed, also while the guard was stopped
+    /// already and had not given it up yet.
+    pub fn hotkey_presses(&self) -> u64 {
+        self.shared.presses.load(Ordering::SeqCst)
     }
 
     /// How many mouse and keyboard events the guard's hooks have been shown
@@ -287,10 +314,10 @@ mod imp {
         CallNextHookEx, GetMessageW, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer,
         SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
         LLKHF_UP, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-        WM_HOTKEY, WM_QUIT, WM_TIMER, WM_USER,
+        WM_HOTKEY, WM_NULL, WM_QUIT, WM_TIMER, WM_USER,
     };
 
-    use super::{note_key, now_ms, Shared, EVENTS_SEEN, LAST_USER_INPUT, STOP_KEY_REASON};
+    use super::{note_key, now_ms, Shared, EVENTS_SEEN, LAST_USER_INPUT};
     use crate::{debug, winerr, Error, Result};
 
     const HOTKEY_ID: i32 = 0x5047; // "PG"
@@ -302,6 +329,28 @@ mod imp {
     }
 
     impl Worker {
+        /// Have the thread look whether the guard is stopped. A full queue
+        /// takes no message, and then the thread looks all the same: it does
+        /// so after each one that is in there.
+        pub(super) fn wake(&self) {
+            self.post(WM_NULL, 0);
+        }
+
+        /// The message that Windows sends for a press of the hotkey.
+        #[cfg(test)]
+        pub(super) fn press(&self) {
+            self.post(WM_HOTKEY, HOTKEY_ID as usize);
+        }
+
+        fn post(&self, message: u32, about: usize) {
+            if self.handle.is_some() {
+                // SAFETY: posts to a thread id; no pointers travel.
+                let _ = unsafe {
+                    PostThreadMessageW(self.thread_id, message, WPARAM(about), LPARAM(0))
+                };
+            }
+        }
+
         /// End the message loop and wait for the thread, which removes the
         /// hooks and the hotkey on its way out.
         pub(super) fn shut_down(&mut self) {
@@ -467,7 +516,7 @@ mod imp {
             // GetMessageW.
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
                 if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
-                    shared.stop(STOP_KEY_REASON);
+                    shared.pressed();
                 } else if msg.message == WM_TIMER && msg.wParam.0 == timer {
                     // A stopped guard never runs again, and leaves the key to
                     // one that does: there a press stops something.
@@ -485,6 +534,11 @@ mod imp {
                         timer = 0;
                     }
                 }
+                // Whatever stopped it. A press from before that is still in
+                // the queue, and counts when its turn comes.
+                if shared.stopped.load(Ordering::SeqCst) {
+                    let_go(&mut hotkey, &shared);
+                }
             }
             if timer != 0 {
                 // SAFETY: as above; it still runs.
@@ -496,10 +550,16 @@ mod imp {
             // SAFETY: a hook this thread installed.
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
-        if shared.hotkey_registered.swap(false, Ordering::SeqCst) {
+        let_go(&mut hotkey, &shared);
+    }
+
+    /// Give the hotkey up, if this thread has it.
+    fn let_go(hotkey: &mut Option<Hotkey>, shared: &Shared) {
+        if shared.hotkey_registered.load(Ordering::SeqCst) {
             if let Some(key) = hotkey.as_mut() {
                 (key.give_back)();
             }
+            shared.hotkey_registered.store(false, Ordering::SeqCst);
         }
     }
 
@@ -648,29 +708,80 @@ mod tests {
         assert!(begun.elapsed() < Duration::from_secs(2));
     }
 
-    /// Three guards want one hotkey, which only one of them can have. It is a
-    /// stand-in, so nothing is taken from the desktop.
+    /// A guard that wants the hotkey, which only one can have at a time:
+    /// `taken` says that one has it. It is a stand-in, so nothing is taken
+    /// from the desktop.
+    #[cfg(windows)]
+    fn guard_for(taken: &Arc<AtomicBool>) -> Arc<Guard> {
+        use deskhawk_core::stop_key::Try;
+
+        let (take, give_back) = (taken.clone(), taken.clone());
+        let hotkey = imp::Hotkey {
+            take: Box::new(move || match take.swap(true, Ordering::SeqCst) {
+                false => Try::Taken(()),
+                true => Try::Held,
+            }),
+            give_back: Box::new(move || give_back.store(false, Ordering::SeqCst)),
+        };
+        let config = GuardConfig {
+            watch_input: false,
+            ..GuardConfig::default()
+        };
+        Guard::start_with(Some(hotkey), &config).unwrap()
+    }
+
+    /// Whether this comes true in ten seconds.
+    #[cfg(windows)]
+    fn soon(what: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !what() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_guard_that_is_stopped_gives_the_hotkey_up_at_once() {
+        let taken = Arc::new(AtomicBool::new(false));
+        let holder = guard_for(&taken);
+        let runs = guard_for(&taken);
+        assert!(holder.hotkey_registered() && !runs.hotkey_registered());
+        holder.stop("a test");
+        // Done when the stop returns, and the one that runs takes it by itself.
+        assert!(!holder.hotkey_registered());
+        assert!(soon(|| runs.hotkey_registered()), "nobody has the key");
+        // The key itself stops it: that gives it up too.
+        runs.worker.lock().unwrap().press();
+        assert!(soon(|| runs.stopped() && !taken.load(Ordering::SeqCst)));
+        assert!(soon(|| !runs.hotkey_registered()));
+        assert_eq!(runs.stop_reason().as_deref(), Some(STOP_KEY_REASON));
+        assert_eq!((holder.hotkey_presses(), runs.hotkey_presses()), (0, 1));
+    }
+
+    /// Windows can have sent the press before the hotkey was given up.
+    #[cfg(windows)]
+    #[test]
+    fn a_press_that_still_reaches_a_stopped_guard_counts() {
+        let taken = Arc::new(AtomicBool::new(false));
+        let guard = guard_for(&taken);
+        guard.stop("a test");
+        guard.worker.lock().unwrap().press();
+        assert!(soon(|| guard.hotkey_presses() == 1), "the press was lost");
+        assert_eq!(guard.stop_reason().as_deref(), Some("a test"));
+    }
+
+    /// Three guards want one hotkey.
     #[cfg(windows)]
     #[test]
     fn a_stopped_guard_leaves_a_freed_hotkey_to_one_that_runs() {
-        use deskhawk_core::stop_key::{Try, RETRY};
+        use deskhawk_core::stop_key::RETRY;
 
         let taken = Arc::new(AtomicBool::new(false));
-        let start = || {
-            let (take, give_back) = (taken.clone(), taken.clone());
-            let hotkey = imp::Hotkey {
-                take: Box::new(move || match take.swap(true, Ordering::SeqCst) {
-                    false => Try::Taken(()),
-                    true => Try::Held,
-                }),
-                give_back: Box::new(move || give_back.store(false, Ordering::SeqCst)),
-            };
-            let config = GuardConfig {
-                watch_input: false,
-                ..GuardConfig::default()
-            };
-            Guard::start_with(Some(hotkey), &config).unwrap()
-        };
+        let start = || guard_for(&taken);
         let holder = start();
         assert!(holder.hotkey_registered());
         let stopped = start();

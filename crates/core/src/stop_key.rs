@@ -13,9 +13,12 @@ pub const WAIT: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_millis(50);
 /// An engine that still has no stop key after that goes on trying for as long
 /// as it runs, with this pause between two tries. Once it is stopped it does
-/// not: it stays stopped until its process ends, and another engine that runs
-/// can need the key.
-pub const RETRY: Duration = Duration::from_secs(3);
+/// not, and it gives the key up if it has it: it stays stopped until its
+/// process ends, and another engine that runs can need the key. For that one
+/// the pause is the longest time that the person is without a stop key.
+pub const RETRY: Duration = Duration::from_secs(1);
+/// How long a stop waits at most until the key is given up.
+const GIVE_UP_WAIT: Duration = Duration::from_millis(500);
 
 /// What one try to take the key gave.
 #[derive(Debug, PartialEq, Eq)]
@@ -45,9 +48,32 @@ fn take_within<T>(wait: Duration, mut one_try: impl FnMut() -> Try<T>) -> Option
     }
 }
 
+/// Wait until an engine that was just stopped has given its stop key up, so
+/// that what it says next about the key is right. Not for long: the stop
+/// itself holds already.
+pub fn given_up(mut has_it: impl FnMut() -> bool) {
+    let begun = Instant::now();
+    while has_it() && begun.elapsed() < GIVE_UP_WAIT {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_waits_for_the_key_to_be_given_up_and_not_for_long() {
+        let mut asked = 0;
+        given_up(|| {
+            asked += 1;
+            asked < 4
+        });
+        assert_eq!(asked, 4);
+        let begun = Instant::now();
+        given_up(|| true);
+        assert!(begun.elapsed() >= GIVE_UP_WAIT);
+    }
 
     #[test]
     fn a_key_that_is_let_go_soon_is_taken() {

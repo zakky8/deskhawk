@@ -213,7 +213,9 @@ grep -q '^note: Codex reads' prefer3.txt || { echo "the override file was not po
 # ---- typed text in the audit log, and `deskhawk stop` ----
 proof_app=galculator; proof_seven=7
 proof_yes() { press_yes "$1"; }
-proof_press_key() { xdotool key ctrl+alt+shift+x; }
+# The keys go down and up 50 ms apart. By itself xdotool takes 6, and a host
+# that only sees the raw events can ask too late which modifiers are down.
+proof_press_key() { xdotool key --delay 100 ctrl+alt+shift+x; }
 # Each try types into an empty file of its own. Ctrl+S, pressed from outside
 # DeskHawk, comes after all that was typed, so the saved file has all of it.
 typing_open() {

@@ -8,7 +8,8 @@
 //! A stop is written to the state folder, and the host does not end while
 //! it is stopped and the stop is not on record. A host with a real engine
 //! also writes the person's stop key to the default state folder and obeys
-//! a stop recorded there, so the person's stop reaches every engine. On
+//! a stop recorded there, so the person's stop reaches every engine. That
+//! holds for a press in a host that is stopped already too. On
 //! Windows it also obeys, and never writes, what an older version left in the
 //! folder that it used (see [`state::old_dir`]).
 //!
@@ -20,7 +21,7 @@
 use std::collections::HashMap;
 use std::io::BufReader;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -94,6 +95,8 @@ struct Host {
     /// Whether the stop is the person's (made with the stop key), settled
     /// when the host first sees the engine stopped.
     persons_stop: Mutex<Option<bool>>,
+    /// The presses of the stop key that the host knows of.
+    presses_seen: AtomicU64,
     /// The person's stop is written in the default state folder, or need not
     /// be (it came from a record).
     default_recorded: AtomicBool,
@@ -142,6 +145,7 @@ impl Host {
             stop_recorded: AtomicBool::new(false),
             record_problem: Mutex::new(None),
             persons_stop: Mutex::new(None),
+            presses_seen: AtomicU64::new(0),
             default_recorded: AtomicBool::new(false),
             default_problem: Mutex::new(None),
             stop_calls: AtomicUsize::new(0),
@@ -214,6 +218,10 @@ impl Host {
             return;
         }
         let reason = status.reason.unwrap_or_else(|| "stopped".to_string());
+        let presses = self.desktop.stop_key_presses();
+        if self.presses_seen.swap(presses, Ordering::SeqCst) != presses {
+            self.person_stopped();
+        }
         let persons = *locked(&self.persons_stop).get_or_insert_with(|| {
             reason == STOP_KEY_REASON && self.stop_calls.load(Ordering::SeqCst) == 0
         });
@@ -242,7 +250,8 @@ impl Host {
         if persons && !self.default_recorded.load(Ordering::SeqCst) {
             match self.default_dir.as_deref() {
                 None => self.default_recorded.store(true, Ordering::SeqCst),
-                Some(dir) => match state::write_stop(dir, &reason, SystemTime::now()) {
+                // Something else can have stopped this engine first.
+                Some(dir) => match state::write_stop(dir, STOP_KEY_REASON, SystemTime::now()) {
                     Ok(()) => self.default_recorded.store(true, Ordering::SeqCst),
                     Err(e) => {
                         let why = format!("cannot record the stop key in {}: {e}", dir.display());
@@ -255,6 +264,14 @@ impl Host {
                 },
             }
         }
+    }
+
+    /// The person stops every engine, whatever had stopped this one before:
+    /// that goes to the default state folder, also when an earlier stop is or
+    /// was on record there.
+    fn person_stopped(&self) {
+        *locked(&self.persons_stop) = Some(true);
+        self.default_recorded.store(false, Ordering::SeqCst);
     }
 
     /// Why the stop is not on record, while the engine is stopped and it is
@@ -283,6 +300,7 @@ impl Host {
     /// the stop key, on record in the same places.
     fn stop_from_menu(&self) {
         self.desktop.stop(STOP_KEY_REASON);
+        self.person_stopped();
         self.record_stop();
     }
 
@@ -566,9 +584,6 @@ pub fn run(
     let (report, presence);
     let _input_ends = InputEnds(desktop.clone());
     let first = desktop.status();
-    if let Some(note) = format::stop_key_note(&first, crate::on_wayland()) {
-        crate::warn(note);
-    }
     // Only a real engine shares the person's stop through the default folder.
     let real = first.platform != "fake";
     let default_dir = options.default_dir.filter(|_| real);
@@ -585,7 +600,12 @@ pub fn run(
                 crate::cli::ask_person_within(fake, title, question, wait)
             })),
     );
+    // A stop on record has the engine give the stop key up, and that is done
+    // before anyone is answered.
     host.obey_records();
+    if let Some(note) = format::stop_key_note(&desktop.status(), crate::on_wayland()) {
+        crate::warn(note);
+    }
     // Every connection reaches the engine through the limit. Points are
     // checked with the system's own hit test, except on the fake desktop.
     let limited = Arc::new(Limited::new(
@@ -807,6 +827,91 @@ mod tests {
         host.record_stop();
         assert_eq!(state::read_stop(&own).unwrap().reason, "stop key");
         assert_eq!(state::read_stop(&default), None);
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    /// The person presses for everything that runs. What had stopped this
+    /// host before, and that it says so, does not change.
+    #[test]
+    fn a_press_in_a_host_that_is_stopped_already_stops_the_others() {
+        let [own, default, others] =
+            ["own", "default", "others"].map(|n| scratch(&format!("late-{n}")));
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        let (other, others_desktop) = new_host(Some(&others), Some(&default));
+        host.stop_requested();
+        desktop.stop("an agent stopped it");
+        host.stop_request_done();
+        other.obey_shared_records();
+        assert_eq!(others_desktop.status().state, RunState::Ready);
+
+        desktop.press_stop_key();
+        host.record_stop();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
+        other.obey_shared_records();
+        assert_eq!(others_desktop.status().state, RunState::Stopped);
+        assert_eq!(reason(&others_desktop).as_deref(), Some(STOP_KEY_REASON));
+        assert_eq!(reason(&desktop).as_deref(), Some("an agent stopped it"));
+        let kept = state::read_stop(&own).unwrap().reason;
+        assert_eq!(kept, "an agent stopped it");
+
+        // The person resumes the other one. This host goes on and does not
+        // put the same press on record again, but it does so with the next.
+        fs::remove_dir_all(&default).unwrap();
+        host.record_stop();
+        assert_eq!(state::read_stop(&default), None);
+        desktop.press_stop_key();
+        host.record_stop();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
+        for dir in [own, default, others] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_press_while_a_stop_call_runs_is_the_persons() {
+        let (own, default) = (scratch("both-own"), scratch("both-default"));
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.stop_requested();
+        desktop.press_stop_key();
+        desktop.stop("an agent stopped it");
+        host.stop_request_done();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    /// Its engine can have the stop key for a moment before the host has read
+    /// the record.
+    #[test]
+    fn a_press_while_a_host_starts_with_a_stop_on_record_stops_the_others() {
+        let (own, default) = (scratch("early-own"), scratch("early-default"));
+        state::write_stop(&own, "an agent stopped it", SystemTime::now()).unwrap();
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        desktop.press_stop_key();
+        host.obey_records();
+        host.record_stop();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
+        let _ = fs::remove_dir_all(&own);
+        let _ = fs::remove_dir_all(&default);
+    }
+
+    #[test]
+    fn a_late_press_that_cannot_be_recorded_is_tried_again() {
+        let (own, default) = (scratch("retry-own"), scratch("retry-default"));
+        fs::create_dir_all(default.parent().unwrap()).unwrap();
+        fs::write(&default, "not a folder").unwrap();
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.stop_requested();
+        desktop.stop("an agent stopped it");
+        host.stop_request_done();
+        assert_eq!(*locked(&host.default_problem), None);
+        desktop.press_stop_key();
+        host.record_stop();
+        assert!(locked(&host.default_problem).is_some());
+        fs::remove_file(&default).unwrap();
+        host.record_stop();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
         let _ = fs::remove_dir_all(&own);
         let _ = fs::remove_dir_all(&default);
     }
@@ -1499,6 +1604,16 @@ mod tests {
         // On record where the stop key's stop is, so it holds for all hosts.
         for dir in [&own, &default] {
             assert_eq!(state::read_stop(dir).unwrap().reason, STOP_KEY_REASON);
+            let _ = fs::remove_dir_all(dir);
+        }
+        // Each host has an icon, also one that is stopped already.
+        let (host, desktop) = new_host(Some(&own), Some(&default));
+        host.stop_requested();
+        desktop.stop("an agent stopped it");
+        host.stop_request_done();
+        host.stop_from_menu();
+        assert_eq!(state::read_stop(&default).unwrap().reason, STOP_KEY_REASON);
+        for dir in [&own, &default] {
             let _ = fs::remove_dir_all(dir);
         }
     }

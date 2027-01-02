@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,9 @@ pub struct FakeDesktop {
     /// Set by [`Desktop::end_input`].
     #[cfg(test)]
     input_ended: Mutex<Option<Duration>>,
+    /// How often the stop key was pressed.
+    #[cfg(test)]
+    stop_key_presses: AtomicU64,
 }
 
 #[cfg(test)]
@@ -1282,6 +1285,8 @@ impl FakeDesktop {
             clipboard_reads: AtomicUsize::new(0),
             #[cfg(test)]
             input_ended: Mutex::new(None),
+            #[cfg(test)]
+            stop_key_presses: AtomicU64::new(0),
         }
     }
 
@@ -1536,6 +1541,13 @@ impl FakeDesktop {
     #[cfg(test)]
     pub(crate) fn input_ended(&self) -> Option<Duration> {
         *self.input_ended.lock().unwrap()
+    }
+
+    /// The person presses the stop key, as a real engine sees it.
+    #[cfg(test)]
+    pub(crate) fn press_stop_key(&self) {
+        self.stop_key_presses.fetch_add(1, Ordering::SeqCst);
+        self.stop("stop key");
     }
 
     /// How many drags and holds got as far as this engine.
@@ -2173,6 +2185,11 @@ impl Desktop for FakeDesktop {
         if g.stopped.is_none() {
             g.stopped = Some(reason.to_string());
         }
+    }
+
+    #[cfg(test)]
+    fn stop_key_presses(&self) -> u64 {
+        self.stop_key_presses.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]

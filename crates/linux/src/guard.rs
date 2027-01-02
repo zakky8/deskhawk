@@ -39,6 +39,8 @@ impl Default for GuardConfig {
 pub struct GuardState {
     stopped: AtomicBool,
     reason: Mutex<Option<String>>,
+    /// How often the stop key was pressed.
+    presses: AtomicU64,
     /// When the person last used the mouse or keyboard, in milliseconds
     /// since `epoch` plus one. 0 means no such input has been seen.
     last_input: AtomicU64,
@@ -55,6 +57,7 @@ impl GuardState {
         Self {
             stopped: AtomicBool::new(false),
             reason: Mutex::new(None),
+            presses: AtomicU64::new(0),
             last_input: AtomicU64::new(0),
             events_seen: AtomicU64::new(0),
             persons_keys: [const { AtomicBool::new(false) }; 256],
@@ -82,6 +85,17 @@ impl GuardState {
             *slot = Some(reason.to_owned());
         }
         self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// The stop key was pressed. It counts also when something else has
+    /// stopped the engine already.
+    pub fn stop_key_pressed(&self) {
+        self.presses.fetch_add(1, Ordering::SeqCst);
+        self.stop(STOP_KEY_REASON);
+    }
+
+    pub fn stop_key_presses(&self) -> u64 {
+        self.presses.load(Ordering::SeqCst)
     }
 
     pub fn stopped(&self) -> bool {
@@ -291,6 +305,19 @@ mod tests {
         g.stop("again");
         assert!(g.stopped());
         assert_eq!(g.stop_reason().as_deref(), Some("asked to"));
+    }
+
+    #[test]
+    fn a_press_of_the_stop_key_counts_also_after_another_stop() {
+        let g = GuardState::new(1500);
+        g.stop("asked to");
+        assert_eq!(g.stop_key_presses(), 0);
+        g.stop_key_pressed();
+        assert_eq!(g.stop_key_presses(), 1);
+        assert_eq!(g.stop_reason().as_deref(), Some("asked to"));
+        let g = GuardState::new(1500);
+        g.stop_key_pressed();
+        assert_eq!(g.stop_reason().as_deref(), Some(STOP_KEY_REASON));
     }
 
     #[test]

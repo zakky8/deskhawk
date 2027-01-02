@@ -1206,6 +1206,7 @@ fn stop_makes_wait_clear_return_stopped() {
     );
     assert!(!guard.stopped());
     assert_eq!(guard.stop_reason(), None);
+    let had_hotkey = guard.hotkey_registered();
 
     guard.stop("test");
     assert!(guard.stopped());
@@ -1218,16 +1219,16 @@ fn stop_makes_wait_clear_return_stopped() {
         "Stopped is returned at once"
     );
 
-    // Dropping the last Arc ends the thread and frees the hotkey: a second
-    // guard can register it again.
-    let had_hotkey = guard.hotkey_registered();
-    drop(guard);
+    // The stop has freed the hotkey: a second guard can register it while
+    // the first one is still there.
+    assert!(!guard.hotkey_registered());
     let again = Guard::start(GuardConfig::default()).expect("start a second guard");
     assert_eq!(
         again.hotkey_registered(),
         had_hotkey,
-        "the hotkey was not freed by the drop"
+        "the hotkey was not freed by the stop"
     );
+    drop(guard);
     assert!(!again.stopped(), "a new guard starts unstopped");
 
     // While one guard holds the hotkey, another still starts, without it.

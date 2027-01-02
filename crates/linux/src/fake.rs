@@ -364,6 +364,10 @@ impl System for Fake {
         self.state().caps
     }
 
+    fn give_stop_key_up(&self) {
+        self.state().caps.stop_key = false;
+    }
+
     fn list_windows(&self) -> Result<Vec<WindowInfo>> {
         self.answered();
         let mut s = self.state();
@@ -1226,6 +1230,20 @@ fn stop_refuses_every_step_and_keeps_its_first_reason() {
     assert_eq!(status.state, RunState::Stopped);
     assert_eq!(status.reason.as_deref(), Some("the person said stop"));
     assert!(fake.state().ops.is_empty());
+}
+
+#[test]
+fn a_stop_gives_the_stop_key_up_and_a_press_after_it_counts() {
+    let fake = editor();
+    let d = fake.desktop();
+    let has_key = || d.status().capabilities.iter().any(|c| c == "stop_key");
+    assert!(has_key());
+    d.stop("asked");
+    assert!(!has_key());
+    assert_eq!(d.stop_key_presses(), 0);
+    fake.hub.guard.stop_key_pressed();
+    assert_eq!(d.stop_key_presses(), 1);
+    assert_eq!(d.status().reason.as_deref(), Some("asked"));
 }
 
 #[test]
